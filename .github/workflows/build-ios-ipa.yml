@@ -1,0 +1,167 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      scheme:
+        description: Xcode Scheme
+        required: true
+        default: mtsk-SelfSigned
+        type: choice
+        options:
+          - mtsk-SelfSigned
+          - mtsk
+      configuration:
+        description: Build Configuration
+        required: true
+        default: SelfSigned
+        type: choice
+        options:
+          - SelfSigned
+          - Release
+          - Debug
+      strip_plugins:
+        description: Remove PlugIns (mtskWidgets.appex) for simpler free-account sideloading
+        required: false
+        default: false
+        type: boolean
+  push:
+    branches:
+      - main
+    paths:
+      - "mtsk/**"
+      - "mtskWidgets/**"
+      - "WidgetShared/**"
+      - "Config/**"
+      - "Vendor/**"
+      - "mtsk.xcodeproj/**"
+      - "tools/**"
+      - ".github/workflows/build-ios-ipa.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    name: Build Unsigned IPA (${{ inputs.configuration || 'SelfSigned' }})
+    runs-on: macos-latest
+
+    env:
+      SCHEME: ${{ inputs.scheme || 'mtsk-SelfSigned' }}
+      CONFIGURATION: ${{ inputs.configuration || 'SelfSigned' }}
+      STRIP_PLUGINS: ${{ inputs.strip_plugins || false }}
+      SPM_DIR: ${{ runner.temp }}/SourcePackages
+      ARCHIVE_PATH: ${{ runner.temp }}/mtsk.xcarchive
+      IPA_DIR: ${{ runner.temp }}/ipa
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode and Swift versions
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Cache Swift Package Manager dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SPM_DIR }}
+          key: spm-${{ runner.os }}-${{ hashFiles('mtsk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'Vendor/**/Package.swift') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Resolve Swift Packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project mtsk.xcodeproj \
+            -scheme "$SCHEME" \
+            -clonedSourcePackagesDirPath "$SPM_DIR"
+
+      - name: Build and archive iOS app (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project mtsk.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" \
+            -destination "generic/platform=iOS" \
+            -archivePath "$ARCHIVE_PATH" \
+            -clonedSourcePackagesDirPath "$SPM_DIR" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Verify archive build policy
+        run: |
+          case "$CONFIGURATION" in
+            SelfSigned)
+              python3 tools/premium_build_guard.py archive "$ARCHIVE_PATH" --channel self-signed
+              ;;
+            Release)
+              python3 tools/premium_build_guard.py archive "$ARCHIVE_PATH" --channel app-store
+              ;;
+            *)
+              echo "Skipping archive channel check for configuration: $CONFIGURATION"
+              ;;
+          esac
+
+      - name: Package IPA
+        id: package
+        run: |
+          APP_PATH="$ARCHIVE_PATH/Products/Applications/mtsk.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "error: mtsk.app not found at $APP_PATH" >&2
+            exit 1
+          fi
+
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist")
+          BUILD_NUM=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PATH/Info.plist")
+          SHORT_SHA="${GITHUB_SHA::7}"
+
+          SUFFIX=""
+          rm -rf "$IPA_DIR"
+          mkdir -p "$IPA_DIR/Payload"
+          cp -R "$APP_PATH" "$IPA_DIR/Payload/mtsk.app"
+
+          if [ "$STRIP_PLUGINS" = "true" ]; then
+            rm -rf "$IPA_DIR/Payload/mtsk.app/PlugIns"
+            SUFFIX="-no-widgets"
+          fi
+
+          IPA_NAME="mtsk-${CONFIGURATION}-v${VERSION}(${BUILD_NUM})-${SHORT_SHA}${SUFFIX}.ipa"
+          IPA_PATH="$IPA_DIR/$IPA_NAME"
+
+          (cd "$IPA_DIR" && zip -qr -y "$IPA_PATH" Payload)
+
+          SHA256=$(shasum -a 256 "$IPA_PATH" | awk '{print $1}')
+          SIZE=$(du -h "$IPA_PATH" | awk '{print $1}')
+
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
+          echo "ipa_path=$IPA_PATH" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### iOS IPA Build Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Scheme | \`$SCHEME\` |"
+            echo "| Configuration | \`$CONFIGURATION\` |"
+            echo "| Version | \`$VERSION ($BUILD_NUM)\` |"
+            echo "| Strip PlugIns | \`$STRIP_PLUGINS\` |"
+            echo "| File | \`$IPA_NAME\` |"
+            echo "| Size | \`$SIZE\` |"
+            echo "| SHA-256 | \`$SHA256\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.ipa_name }}
+          path: ${{ steps.package.outputs.ipa_path }}
+          retention-days: 14
