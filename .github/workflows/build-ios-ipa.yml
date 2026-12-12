@@ -58,6 +58,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Configure build paths
         run: |
@@ -193,17 +195,49 @@ jobs:
             TITLE="v${VERSION}(${BUILD_NUM})-${SHORT_SHA} (${CONFIGURATION})"
           fi
 
-          COMMIT_SUBJECT=$(git log -1 --pretty=%s "$GITHUB_SHA")
+          PREV_TAG=$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            RANGE="${PREV_TAG}..${GITHUB_SHA}"
+          else
+            RANGE="${GITHUB_SHA}~1..${GITHUB_SHA}"
+          fi
+
+          COMMIT_LIST=$(git log "$RANGE" --no-merges --pretty=format:'- %s (`%h`)')
+          if [ -z "$COMMIT_LIST" ]; then
+            COMMIT_LIST=$(git log -1 "$GITHUB_SHA" --pretty=format:'- %s (`%h`)')
+          fi
+
+          CHANGED_FILES=$(git diff --name-status "$RANGE" 2>/dev/null | head -n 30 || true)
+          CHANGED_TOTAL=$(git diff --name-only "$RANGE" 2>/dev/null | wc -l | tr -d ' ' || echo "0")
+
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           {
-            echo "### $TITLE"
+            echo "## 更新内容"
             echo ""
-            echo "- **Commit**: \`$SHORT_SHA\` — $COMMIT_SUBJECT"
-            echo "- **Scheme / Configuration**: \`$SCHEME\` / \`$CONFIGURATION\`"
-            echo "- **Strip PlugIns**: \`$STRIP_PLUGINS\`"
-            echo "- **File**: \`$IPA_NAME\` ($SIZE)"
-            echo "- **SHA-256**: \`$SHA256\`"
-            echo "- **Workflow Run**: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "$COMMIT_LIST"
+            echo ""
+            if [ -n "$CHANGED_FILES" ]; then
+              echo "## 修改范围（共 ${CHANGED_TOTAL} 个文件）"
+              echo ""
+              echo '```text'
+              echo "$CHANGED_FILES"
+              if [ "$CHANGED_TOTAL" -gt 30 ]; then
+                echo "... 其余 $((CHANGED_TOTAL - 30)) 个文件见下方完整变更对比"
+              fi
+              echo '```'
+              echo ""
+            fi
+            echo "## 构建信息"
+            echo ""
+            echo "- **版本**：\`$TITLE\`"
+            echo "- **Scheme / Configuration**：\`$SCHEME\` / \`$CONFIGURATION\`"
+            echo "- **移除小组件 (Strip PlugIns)**：\`$STRIP_PLUGINS\`"
+            echo "- **产物文件**：\`$IPA_NAME\`（$SIZE）"
+            echo "- **SHA-256**：\`$SHA256\`"
+            echo "- **构建记录**：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            if [ -n "$PREV_TAG" ]; then
+              echo "- **完整变更对比**：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/${PREV_TAG}...${TAG}"
+            fi
           } > "$NOTES_FILE"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
