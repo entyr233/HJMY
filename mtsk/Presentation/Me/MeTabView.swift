@@ -9,9 +9,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 import JavaScriptCore
 import UIKit
-#if canImport(AVFoundation)
-import AVFoundation
-#endif
 
 struct MeTabView: View {
     @EnvironmentObject private var container: DependencyContainer
@@ -22,14 +19,13 @@ struct MeTabView: View {
     @State private var selectedDestination: MeDestination?
     @State private var showsDictionaryRules = false
     @AppStorage("bs_autoAddOnRead") private var autoAddOnRead = false
-    @AppStorage("bs_shiDu") private var showTrialHint = false
     @AppStorage("changLiang") private var keepScreenOn = false
     @AppStorage("bs_sortType") private var sortTypeRaw = BookshelfSortMode.mixed.rawValue
     @AppStorage("bs_updateType") private var updateTypeRaw = BookshelfUpdatePolicy.everyHalfHour.rawValue
+    @AppStorage("bs_notifyOnUpdate") private var notifyOnUpdate = false
     @AppStorage("autoRead") private var autoRead = false
     @AppStorage("bs_tapCoverOpensDetail") private var tapCoverOpensDetail = false
     @AppStorage("bs_showUpdateBadge") private var showsUpdateBadge = true
-    @AppStorage("tr_useLongPress") private var longPressSelectText = true
     @AppStorage("sourceCheck.showBanner") private var showSourceCheckBanner = false
     @AppStorage(AppHaptics.userDefaultsKey) private var hapticsEnabled = true
     @AppStorage(BookOpenAnimationPreference.key) private var bookOpenAnimation = true
@@ -59,15 +55,13 @@ struct MeTabView: View {
             }
 
             Section("阅读") {
-                Toggle("试读提示", isOn: $showTrialHint)
                 Toggle("开始阅读自动加入书架", isOn: $autoAddOnRead)
                 Toggle("阅读时屏幕常亮", isOn: $keepScreenOn)
-                Toggle("文本阅读界面长按选择文字", isOn: $longPressSelectText)
                 Toggle(String(localized: "首页阅读统计"), isOn: $showHomeReadingStats)
                     .accessibilityIdentifier("settings.home.readingStatsTab")
             }
 
-            Section("书架与搜索") {
+            Section {
                 Picker("书架排序方式", selection: $sortTypeRaw) {
                     ForEach(BookshelfSortMode.allCases) { mode in
                         Text(mode.title).tag(mode.rawValue)
@@ -78,14 +72,28 @@ struct MeTabView: View {
                         Text(policy.title).tag(policy.rawValue)
                     }
                 }
+                .onChangeCompat(of: updateTypeRaw) { _ in
+                    BookshelfBackgroundRefreshScheduler.shared.scheduleFromCurrentSettings()
+                }
+                Toggle("新章节通知", isOn: $notifyOnUpdate)
+                    .accessibilityIdentifier("settings.bookshelf.notifyOnUpdate")
+                    .onChangeCompat(of: notifyOnUpdate) { enabled in
+                        if enabled {
+                            BookshelfUpdateNotificationService.shared.requestAuthorizationIfNeeded()
+                        }
+                    }
+                Toggle("显示书架更新标记", isOn: $showsUpdateBadge)
+                    .accessibilityIdentifier("settings.bookshelf.updateBadge")
                 Toggle("启动后继续上次阅读", isOn: $autoRead)
                 Toggle("点击书封进入详情页", isOn: $tapCoverOpensDetail)
                     .accessibilityIdentifier("settings.bookshelf.tapDetail")
-                Toggle("显示书架更新标记", isOn: $showsUpdateBadge)
-                    .accessibilityIdentifier("settings.bookshelf.updateBadge")
                 Toggle("打开书籍时播放翻书动画", isOn: $bookOpenAnimation)
                     .accessibilityIdentifier("settings.bookshelf.openAnimation")
                 settingsRow(title: String(localized: "书本搜索界面设置"), destination: .searchSettings)
+            } header: {
+                Text("书架与搜索")
+            } footer: {
+                Text("「新章节通知」按更新策略检测到新章节时发送系统通知；关闭通知不影响书架内显示更新标记。")
             }
 
             Section {
@@ -218,20 +226,7 @@ private struct ReaderSettingsPage: View {
     @AppStorage("reader.typography.headIndentCharacters") private var headIndentCharacters = 2.0
     @AppStorage("reader.alignment") private var alignmentRaw = ReaderLayoutPreset.defaultAlignmentRaw
     @AppStorage("reader.typeset.style") private var typesetStyleRaw = ReaderTypesetStyle.classic.rawValue
-    @AppStorage("tr_speakType") private var speakType = 0
-    @AppStorage("tr_speechRate") private var speechRate = 0.45
-    @AppStorage("tr_speechPitch") private var speechPitch = 1.0
     @ObservedObject private var ttsProfiles = TTSProfileStore.shared
-    @AppStorage("tr_speechEngine") private var speechEngine = 0
-    @AppStorage("tr_speechHTTPEndpoint") private var speechHTTPEndpoint = ""
-    @AppStorage("tr_speechHTTPMethod") private var speechHTTPMethod = CustomTTSHTTPMethod.post.rawValue
-    @AppStorage("tr_speechHTTPContentType") private var speechHTTPContentType = CustomTTSEnginePreset.genericJSON.contentType
-    @AppStorage("tr_speechHTTPAuthTemplate") private var speechHTTPAuthTemplate = ""
-    @State private var speechHTTPAuthToken = SensitiveCredentialMigration.loadSpeechHTTPAuthToken()
-    @AppStorage("tr_speechHTTPVoice") private var speechHTTPVoice = ""
-    @AppStorage("tr_speechHTTPVoiceListURL") private var speechHTTPVoiceListURL = ""
-    @AppStorage("tr_speechHTTPVoiceListCache") private var speechHTTPVoiceListCache = ""
-    @AppStorage("tr_speechHTTPBodyTemplate") private var speechHTTPBodyTemplate = CustomTTSEnginePreset.genericJSON.bodyTemplate
     @AppStorage("fanjianZi") private var fanjianMode = 0
     @AppStorage("tr_iPadDoubleCol") private var iPadDoubleCol = false
     @AppStorage("changLiang") private var keepScreenOn = false
@@ -251,10 +246,6 @@ private struct ReaderSettingsPage: View {
     @AppStorage("tr_showFProgress") private var showBookProgress = false
     @AppStorage("tr_useLongPress") private var longPressSelectText = true
     @AppStorage(ReaderPreferencesStore.readerTutorialNeverShowKey) private var hidesReaderTutorial = false
-    @State private var speechHTTPPreset = CustomTTSEnginePreset.genericJSON
-    @State private var speechHTTPVoices: [CustomTTSVoice] = []
-    @State private var isLoadingSpeechVoices = false
-    @State private var speechVoiceMessage: String?
 
     var body: some View {
         Form {
@@ -309,121 +300,27 @@ private struct ReaderSettingsPage: View {
                 }
             }
 
-            Section("朗读与转换") {
+            Section {
                 NavigationLink {
                     TTSConfigSettingsView()
                 } label: {
                     HStack {
                         Label("AI 听书与服务商配置 (BYOK)", systemImage: "headphones")
                         Spacer()
-                        Text(TTSProfileStore.shared.activeProfile.name)
+                        Text(ttsProfiles.activeProfile.name)
                             .appFont(size: 14)
                             .foregroundStyle(.secondary)
                     }
-                }
-
-                Picker("朗读模式", selection: $speakType) {
-                    Text("按段落无缝朗读").tag(0)
-                    Text("按全章朗读").tag(1)
-                }
-                Picker("朗读引擎", selection: $speechEngine) {
-                    Text("系统 TTS").tag(0)
-                    Text("自定义 HTTP").tag(1)
-                }
-                #if canImport(AVFoundation)
-                if speechEngine == 0 {
-                    SystemSpeechVoicePicker(identifier: Binding(
-                        get: { ttsProfiles.systemVoiceIdentifier },
-                        set: { ttsProfiles.updateSystemVoice($0) }
-                    ), defaultIdentifier: "")
-                    .accessibilityIdentifier("reader.settings.systemVoice")
-                }
-                #endif
-                if speechEngine == 1 {
-                    Picker("HTTP 预设", selection: $speechHTTPPreset) {
-                        ForEach(CustomTTSEnginePreset.allCases) { preset in
-                            Text(preset.title).tag(preset)
-                        }
-                    }
-                    Button {
-                        applySpeechHTTPPreset(speechHTTPPreset)
-                    } label: {
-                        Label("套用预设模板", systemImage: "wand.and.stars")
-                    }
-                    TextField("自定义 TTS 接口", text: $speechHTTPEndpoint)
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                        .keyboardType(.URL)
-                    Picker("请求方法", selection: $speechHTTPMethod) {
-                        ForEach(CustomTTSHTTPMethod.allCases) { method in
-                            Text(method.rawValue).tag(method.rawValue)
-                        }
-                    }
-                    TextField("Content-Type", text: $speechHTTPContentType)
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                    TextField("Header 模板，如 Authorization: Bearer {{token}}", text: $speechHTTPAuthTemplate)
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                    SecureField("鉴权 Token（不进入备份）", text: $speechHTTPAuthToken)
-                        .textContentType(.password)
-                    TextField("语音 ID", text: $speechHTTPVoice)
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                    if !speechHTTPVoices.isEmpty {
-                        Picker("远端语音", selection: $speechHTTPVoice) {
-                            Text("不指定").tag("")
-                            ForEach(speechHTTPVoices) { voice in
-                                Text(voice.title).tag(voice.id)
-                            }
-                        }
-                    }
-                    TextField("语音列表接口", text: $speechHTTPVoiceListURL)
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                        .keyboardType(.URL)
-                    Button {
-                        Task { await loadSpeechHTTPVoices() }
-                    } label: {
-                        if isLoadingSpeechVoices {
-                            HStack(spacing: AppSpacing.small) {
-                                ProgressView()
-                                Text("正在拉取语音列表…")
-                            }
-                        } else {
-                            Label("拉取远端语音列表", systemImage: "waveform")
-                        }
-                    }
-                    .disabled(isLoadingSpeechVoices || speechHTTPVoiceListURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    TextField("Body 模板", text: $speechHTTPBodyTemplate)
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                        .font(.system(.caption, design: .monospaced))
-                    if let speechVoiceMessage {
-                        Text(speechVoiceMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                HStack {
-                    Text("朗读语速")
-                    Slider(value: $speechRate, in: 0.25...0.65, step: 0.01)
-                    Text(String(format: "%.2f", speechRate))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                HStack {
-                    Text("朗读音调")
-                    Slider(value: $speechPitch, in: 0.5...2.0, step: 0.1)
-                    Text(String(format: "%.1f", speechPitch))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
                 }
                 Picker("繁简转换", selection: $fanjianMode) {
                     ForEach(ReaderChineseConversionMode.allCases) { mode in
                         Text(mode.title).tag(mode.rawValue)
                     }
                 }
+            } header: {
+                Text("朗读与转换")
+            } footer: {
+                Text("系统语音、云端服务商、语音包与语速设置已统一至「AI 听书与服务商配置」。")
             }
 
             Section("设备行为") {
@@ -483,70 +380,8 @@ private struct ReaderSettingsPage: View {
         }
         .inkScrollBackground()
         .navigationTitle("设置")
-        .onAppear(perform: loadCachedSpeechHTTPVoices)
-        .onChange(of: speechHTTPAuthToken) { token in
-            _ = SensitiveCredentialMigration.saveSpeechHTTPAuthToken(token)
-        }
         .pageLifecycleLog("ReaderSettingsPage") {
             "fontSize=\(Int(fontSize)) lineSpacing=\(Int(lineSpacing)) headIndent=\(Int(headIndentCharacters))"
-        }
-    }
-
-    private func applySpeechHTTPPreset(_ preset: CustomTTSEnginePreset) {
-        speechHTTPMethod = preset.method.rawValue
-        speechHTTPContentType = preset.contentType
-        speechHTTPAuthTemplate = preset.authTemplate
-        speechHTTPBodyTemplate = preset.bodyTemplate
-    }
-
-    private func loadCachedSpeechHTTPVoices() {
-        guard let data = speechHTTPVoiceListCache.data(using: .utf8),
-              let voices = try? JSONDecoder().decode([CustomTTSVoice].self, from: data) else {
-            speechHTTPVoices = []
-            return
-        }
-        speechHTTPVoices = voices
-    }
-
-    private func loadSpeechHTTPVoices() async {
-        let trimmedURL = speechHTTPVoiceListURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmedURL) else {
-            speechVoiceMessage = String(localized: "语音列表接口地址无效。")
-            return
-        }
-        isLoadingSpeechVoices = true
-        speechVoiceMessage = nil
-        defer { isLoadingSpeechVoices = false }
-
-        do {
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 30
-            applySpeechAuthHeaders(to: &request)
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                throw ReaderError.networkFailure(String(localized: "语音列表接口返回异常"))
-            }
-            let voices = CustomTTSVoiceListParser.parse(data: data)
-            speechHTTPVoices = voices
-            if let encoded = try? JSONEncoder().encode(voices),
-               let json = String(data: encoded, encoding: .utf8) {
-                speechHTTPVoiceListCache = json
-            }
-            speechVoiceMessage = voices.isEmpty ? String(localized: "没有识别到语音列表。") : String(localized: "已读取 \(voices.count) 个语音。")
-        } catch {
-            speechVoiceMessage = String(localized: "语音列表读取失败：\(error.localizedDescription)")
-        }
-    }
-
-    private func applySpeechAuthHeaders(to request: inout URLRequest) {
-        for line in speechHTTPAuthTemplate.components(separatedBy: .newlines) {
-            let resolved = line.replacingOccurrences(of: "{{token}}", with: speechHTTPAuthToken)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let separator = resolved.firstIndex(of: ":") else { continue }
-            let name = String(resolved[..<separator]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = String(resolved[resolved.index(after: separator)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty, !value.isEmpty else { continue }
-            request.setValue(value, forHTTPHeaderField: name)
         }
     }
 }
@@ -554,18 +389,15 @@ private struct ReaderSettingsPage: View {
 private struct SearchSettingsPage: View {
     @AppStorage("search_showHis") private var showSearchHistory = true
     @AppStorage("search_showRel") private var showSearchRel = true
-    @AppStorage("search_showFilterTip") private var showFilterTip = true
     @AppStorage("search_filterResultT") private var resultFilterRaw = SearchResultFilterMode.noFilter.rawValue
     @AppStorage("search_filterSourceT") private var sourceTypeFilterRaw = SearchSourceTypeFilter.all.rawValue
-    @AppStorage("search.global.sourceLimit") private var globalSearchSourceLimit = 8
     @AppStorage("search.prioritizeUsedSources") private var prioritizeUsedSources = true
 
     var body: some View {
         Form {
             Section("展示内容") {
                 Toggle("显示搜索历史", isOn: $showSearchHistory)
-                Toggle("显示搜索热词", isOn: $showSearchRel)
-                Toggle("过滤提示", isOn: $showFilterTip)
+                Toggle("输入时显示联想词", isOn: $showSearchRel)
             }
 
             Section {
@@ -592,10 +424,6 @@ private struct SearchSettingsPage: View {
             } footer: {
                 Text("先按书源权重，同权重时优先本机阅读过书籍较多的书源；不缩减搜索范围。此排序不使用其他用户的数据。")
             }
-
-            Section("搜索范围") {
-                Stepper("全局搜索书源数：\(globalSearchSourceLimit)", value: $globalSearchSourceLimit, in: 4...24, step: 1)
-            }
         }
         .appReadableListWidth()
         .inkScrollBackground()
@@ -608,7 +436,6 @@ private struct SearchSettingsPage: View {
 
 private struct BookshelfSettingsPage: View {
     @AppStorage("bs_autoAddOnRead") private var autoAddOnRead = false
-    @AppStorage("bs_shiDu") private var showTrialHint = false
     @AppStorage("autoRead") private var autoRead = false
     @AppStorage("bs_sortType") private var sortTypeRaw = BookshelfSortMode.mixed.rawValue
     @AppStorage("bs_updateType") private var updateTypeRaw = BookshelfUpdatePolicy.everyHalfHour.rawValue
@@ -617,7 +444,6 @@ private struct BookshelfSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Toggle("试读提示", isOn: $showTrialHint)
                 Toggle("开始阅读自动加入书架", isOn: $autoAddOnRead)
                 Picker("书架排序方式", selection: $sortTypeRaw) {
                     ForEach(BookshelfSortMode.allCases) { mode in
@@ -629,18 +455,19 @@ private struct BookshelfSettingsPage: View {
                         Text(policy.title).tag(policy.rawValue)
                     }
                 }
-                .onChange(of: updateTypeRaw) { _ in
+                .onChangeCompat(of: updateTypeRaw) { _ in
                     BookshelfBackgroundRefreshScheduler.shared.scheduleFromCurrentSettings()
                 }
-                Toggle("更新提醒", isOn: $notifyOnUpdate)
-                    .onChange(of: notifyOnUpdate) { enabled in
+                Toggle("新章节通知", isOn: $notifyOnUpdate)
+                    .accessibilityIdentifier("settings.bookshelf.notifyOnUpdate")
+                    .onChangeCompat(of: notifyOnUpdate) { enabled in
                         if enabled { BookshelfUpdateNotificationService.shared.requestAuthorizationIfNeeded() }
                     }
                 Toggle("启动后继续上次阅读", isOn: $autoRead)
             } header: {
                 Text("书架界面")
             } footer: {
-                Text("列表模式书架可左滑置顶以达到手动排序功能\n‘按更新排’需站点规则中的‘最后一章节更新时间’配合\n更新提醒：按上面的更新策略检查到新章节时发系统通知，点击直达该书")
+                Text("列表模式书架可左滑置顶以达到手动排序功能\n‘按更新排’需站点规则中的‘最后一章节更新时间’配合\n新章节通知：按上面的更新策略检查到新章节时发系统通知，点击直达该书")
             }
         }
         .appReadableListWidth()

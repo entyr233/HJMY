@@ -19,7 +19,22 @@ final class TTSProfileStore: ObservableObject {
         static let enablePrefetch = "com.mtsk.tts.enable_prefetch.v1"
         static let legacySystemVoice = "tr_speechVoiceIdentifier"
         static let systemVoiceMigrated = "com.mtsk.tts.system_voice_migrated.v1"
+        static let legacySpeechMigrated = "com.mtsk.tts.legacy_speech_migrated.v1"
+        static let readAloudPlaybackRate = "com.mtsk.readaloud.playback_rate"
+        static let legacySpeechRate = "tr_speechRate"
+        static let legacySpeechPitch = "tr_speechPitch"
+        static let legacySpeechEngine = "tr_speechEngine"
+        static let legacySpeechHTTPEndpoint = "tr_speechHTTPEndpoint"
+        static let legacySpeechHTTPMethod = "tr_speechHTTPMethod"
+        static let legacySpeechHTTPContentType = "tr_speechHTTPContentType"
+        static let legacySpeechHTTPAuthTemplate = "tr_speechHTTPAuthTemplate"
+        static let legacySpeechHTTPVoice = "tr_speechHTTPVoice"
+        static let legacySpeechHTTPVoiceListCache = "tr_speechHTTPVoiceListCache"
+        static let legacySpeechHTTPBodyTemplate = "tr_speechHTTPBodyTemplate"
     }
+
+    private static let legacyCustomHTTPProfileID = UUID(uuidString: "10000000-0000-0000-0000-000000000099")!
+    private static let legacyCustomHTTPExternalID = "legacy-custom-http-tts"
 
     private let defaults: UserDefaults
     private let session: ReadAloudSessionStore?
@@ -63,7 +78,8 @@ final class TTSProfileStore: ObservableObject {
         defaults: UserDefaults = .standard,
         session: ReadAloudSessionStore? = nil,
         archiveInstaller: VoicePackArchiveInstaller = .shared,
-        premiumGateProvider: @escaping @MainActor () -> PremiumGate? = { PremiumGate.current }
+        premiumGateProvider: @escaping @MainActor () -> PremiumGate? = { PremiumGate.current },
+        secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared
     ) {
         self.defaults = defaults
         self.session = session
@@ -96,6 +112,11 @@ final class TTSProfileStore: ObservableObject {
            loaded[index].voice.isEmpty || loaded[index].voice == "zh-CN" {
             loaded[index].voice = voice
         }
+        let legacyMigration = Self.migrateLegacySpeechSettingsIfNeeded(
+            into: &loaded,
+            defaults: defaults,
+            secureStore: secureStore
+        )
         Self.installOfficialProfile(into: &loaded)
         self.profiles = loaded
 
@@ -103,6 +124,11 @@ final class TTSProfileStore: ObservableObject {
            let uuid = UUID(uuidString: savedIDString),
            loaded.contains(where: { $0.id == uuid }) {
             self.activeProfileID = uuid
+        } else if let migratedHTTPID = legacyMigration.migratedHTTPProfileID,
+                  defaults.integer(forKey: Key.legacySpeechEngine) == 1,
+                  SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()),
+                  loaded.contains(where: { $0.id == migratedHTTPID }) {
+            self.activeProfileID = migratedHTTPID
         } else {
             // Default to System voice if available, otherwise first
             let systemProfile = loaded.first(where: { $0.kind == .system })
@@ -122,7 +148,262 @@ final class TTSProfileStore: ObservableObject {
 
         saveProfilesToDisk()
         defaults.set(true, forKey: Key.systemVoiceMigrated)
+        if legacyMigration.completed {
+            defaults.set(true, forKey: Key.legacySpeechMigrated)
+        }
+        if let migratedRate = legacyMigration.migratedPlaybackRate,
+           session != nil || defaults === UserDefaults.standard {
+            let targetSession = session ?? .shared
+            if abs(targetSession.playbackRate - 1.0) < 0.001 {
+                targetSession.playbackRate = migratedRate
+            }
+        }
         syncActiveProfileToSession()
+    }
+
+    private struct LegacySpeechMigrationOutcome {
+        var migratedHTTPProfileID: UUID?
+        var migratedPlaybackRate: Float?
+        var completed: Bool
+    }
+
+    /// 一次性迁移旧版 `tr_speech*` 语速、音调与自定义 HTTP TTS 配置（含 Keychain 鉴权凭据），
+    /// 保留原有 Keychain / UserDefaults 键值不做破坏性删除，防止老用户配置或凭据丢失。
+    private static func migrateLegacySpeechSettingsIfNeeded(
+        into profiles: inout [TTSProviderProfile],
+        defaults: UserDefaults,
+        secureStore: any SecureCredentialStoring
+    ) -> LegacySpeechMigrationOutcome {
+        guard !defaults.bool(forKey: Key.legacySpeechMigrated) else {
+            return LegacySpeechMigrationOutcome(migratedHTTPProfileID: nil, migratedPlaybackRate: nil, completed: false)
+        }
+
+        // 1. 触发旧版明文 tr_speechHTTPAuthToken -> Keychain 迁移并读取凭据（仅驻留内存，不写入 UserDefaults）。
+        let legacyAuthToken = SensitiveCredentialMigration.loadSpeechHTTPAuthToken(
+            defaults: defaults,
+            secureStore: secureStore
+        )
+
+        // 2. 迁移旧版系统音调 tr_speechPitch (0.5...2.0) -> 系统语音 profile.synthesisOptions.pitch。
+        var migratedPitch: Double = 1.0
+        if let rawPitch = defaults.object(forKey: Key.legacySpeechPitch) as? Double, rawPitch.isFinite {
+            let clampedPitch = min(max(rawPitch, 0.5), 2.0)
+            migratedPitch = clampedPitch
+            if abs(clampedPitch - 1.0) > 0.005,
+               let systemIndex = profiles.firstIndex(where: { $0.kind == .system }),
+               profiles[systemIndex].synthesisOptions.pitch == nil {
+                profiles[systemIndex].synthesisOptions.pitch = clampedPitch
+            }
+        }
+
+        // 3. 迁移旧版系统语速 tr_speechRate (0.25...0.65，默认 0.45) -> 新版听书播放倍速档位。
+        var migratedPlaybackRate: Float?
+        if defaults.object(forKey: Key.readAloudPlaybackRate) == nil,
+           let rawRate = defaults.object(forKey: Key.legacySpeechRate) as? Double,
+           rawRate.isFinite,
+           abs(rawRate - 0.45) > 0.005 {
+            let multiplier = min(max(rawRate / 0.45, 0.5), 2.0)
+            let presetRate = Float(ListeningSpeed.nearestPreset(to: multiplier))
+            defaults.set(presetRate, forKey: Key.readAloudPlaybackRate)
+            migratedPlaybackRate = presetRate
+        }
+
+        // 4. 迁移旧版自定义 HTTP TTS（endpoint / method / contentType / bodyTemplate / authTemplate + Keychain Token）。
+        let endpoint = (defaults.string(forKey: Key.legacySpeechHTTPEndpoint) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !endpoint.isEmpty else {
+            return LegacySpeechMigrationOutcome(
+                migratedHTTPProfileID: nil,
+                migratedPlaybackRate: migratedPlaybackRate,
+                completed: true
+            )
+        }
+
+        if let existing = profiles.first(where: {
+            $0.id == legacyCustomHTTPProfileID || $0.voicePackConfig?.externalID == legacyCustomHTTPExternalID
+        }) {
+            return LegacySpeechMigrationOutcome(
+                migratedHTTPProfileID: existing.id,
+                migratedPlaybackRate: migratedPlaybackRate,
+                completed: true
+            )
+        }
+
+        let methodRaw = (defaults.string(forKey: Key.legacySpeechHTTPMethod) ?? CustomTTSHTTPMethod.post.rawValue)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        let isGet = (methodRaw == CustomTTSHTTPMethod.get.rawValue)
+        let contentType = (defaults.string(forKey: Key.legacySpeechHTTPContentType) ?? CustomTTSEnginePreset.genericJSON.contentType)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let authTemplate = defaults.string(forKey: Key.legacySpeechHTTPAuthTemplate) ?? ""
+        let voice = (defaults.string(forKey: Key.legacySpeechHTTPVoice) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawBodyTemplate = defaults.string(forKey: Key.legacySpeechHTTPBodyTemplate) ?? ""
+        let bodyTemplate = rawBodyTemplate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? CustomTTSEnginePreset.genericJSON.bodyTemplate
+            : rawBodyTemplate
+
+        let cachedVoices: [TTSVoiceOption] = {
+            guard let cache = defaults.string(forKey: Key.legacySpeechHTTPVoiceListCache),
+                  let data = cache.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode([CustomTTSVoice].self, from: data) else {
+                return []
+            }
+            return decoded.map { TTSVoiceOption(id: $0.id, name: $0.name) }
+        }()
+
+        let secretHeaders = buildLegacyAuthHeaders(template: authTemplate, token: legacyAuthToken)
+        let ruleHeaderJSON: String? = {
+            guard !isGet, !contentType.isEmpty,
+                  let data = try? JSONSerialization.data(withJSONObject: ["Content-Type": contentType], options: [.sortedKeys]) else {
+                return nil
+            }
+            return String(data: data, encoding: .utf8)
+        }()
+
+        let ruleURL = buildMigratedLegadoHTTPURL(
+            endpoint: endpoint,
+            isGet: isGet,
+            contentType: contentType,
+            voice: voice,
+            bodyTemplate: bodyTemplate,
+            pitch: migratedPitch
+        )
+        let httpRule = LegadoHTTPTTSRule(
+            id: 1000000099,
+            name: String(localized: "旧版自定义 HTTP 语音"),
+            url: ruleURL,
+            header: ruleHeaderJSON
+        )
+        let voicePackConfig = TTSVoicePackConfig(
+            origin: .legadoHTTPTTS,
+            externalID: legacyCustomHTTPExternalID,
+            packageName: String(localized: "旧版配置迁移"),
+            httpRule: httpRule,
+            availableVoices: cachedVoices
+        )
+        let migratedProfile = TTSProviderProfile(
+            id: legacyCustomHTTPProfileID,
+            name: String(localized: "旧版自定义 HTTP 语音"),
+            kind: .httpTTS,
+            endpoint: endpoint,
+            voice: voice,
+            synthesisOptions: TTSSynthesisOptions(speed: 1.0, pitch: migratedPitch, format: .mp3),
+            voicePackConfig: voicePackConfig
+        )
+
+        // 鉴权头仅写入新 profile 的 Keychain（loginHeader），绝不落盘到 UserDefaults JSON。
+        // 若 Keychain 写入失败，不标记迁移完成，待下次启动重试，避免丢凭据。
+        if !secretHeaders.isEmpty {
+            guard let data = try? JSONSerialization.data(withJSONObject: secretHeaders, options: [.sortedKeys]),
+                  let json = String(data: data, encoding: .utf8),
+                  migratedProfile.saveCredential(json, for: "loginHeader", to: secureStore) else {
+                return LegacySpeechMigrationOutcome(
+                    migratedHTTPProfileID: nil,
+                    migratedPlaybackRate: migratedPlaybackRate,
+                    completed: false
+                )
+            }
+        }
+
+        profiles.append(migratedProfile)
+        return LegacySpeechMigrationOutcome(
+            migratedHTTPProfileID: migratedProfile.id,
+            migratedPlaybackRate: migratedPlaybackRate,
+            completed: true
+        )
+    }
+
+    private static func buildLegacyAuthHeaders(template: String, token: String) -> [String: String] {
+        var headers: [String: String] = [:]
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        for line in template.components(separatedBy: .newlines) {
+            let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedLine.isEmpty else { continue }
+            if trimmedLine.contains("{{token}}"), trimmedToken.isEmpty {
+                continue
+            }
+            let resolved = trimmedLine.replacingOccurrences(of: "{{token}}", with: trimmedToken)
+            guard let separator = resolved.firstIndex(of: ":") else { continue }
+            let name = String(resolved[..<separator]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = String(resolved[resolved.index(after: separator)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, !value.isEmpty else { continue }
+            headers[name] = value
+        }
+        if headers.isEmpty, !trimmedToken.isEmpty {
+            headers["Authorization"] = "Bearer \(trimmedToken)"
+        }
+        return headers
+    }
+
+    private static func buildMigratedLegadoHTTPURL(
+        endpoint: String,
+        isGet: Bool,
+        contentType: String,
+        voice: String,
+        bodyTemplate: String,
+        pitch: Double
+    ) -> String {
+        let endpointLiteral = jsonStringLiteral(endpoint)
+        let voiceLiteral = jsonStringLiteral(voice)
+        let pitchLiteral = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), pitch)
+        let commonHeader = """
+        @js:
+        var endpoint = \(endpointLiteral);
+        var voice = \(voiceLiteral);
+        var rate = Math.min(0.65, Math.max(0.25, 0.45 * (speakSpeed / 10)));
+        var pitch = \(pitchLiteral);
+        var ratePercent = Math.trunc((rate - 0.45) * 200);
+        var pitchPercent = Math.trunc((pitch - 1.0) * 100);
+        function fill(tpl, textVal, voiceVal) {
+          return tpl.split("{{text}}").join(textVal)
+            .split("{{rate}}").join(String(rate))
+            .split("{{pitch}}").join(String(pitch))
+            .split("{{ratePercent}}").join(String(ratePercent))
+            .split("{{pitchPercent}}").join(String(pitchPercent))
+            .split("{{voice}}").join(voiceVal);
+        }
+        var url = fill(endpoint, encodeURIComponent(String(speakText)), encodeURIComponent(voice));
+        """
+
+        if isGet {
+            if endpoint.contains("{{text}}") {
+                return "\(commonHeader)\nurl;"
+            }
+            return """
+            \(commonHeader)
+            var sep = url.indexOf("?") >= 0 ? "&" : "?";
+            url = url + sep + "text=" + encodeURIComponent(String(speakText)) + "&rate=" + encodeURIComponent(String(rate)) + "&pitch=" + encodeURIComponent(String(pitch)) + (voice ? "&voice=" + encodeURIComponent(voice) : "");
+            url;
+            """
+        }
+
+        let bodyLiteral = jsonStringLiteral(bodyTemplate)
+        let useXML = contentType.lowercased().contains("xml")
+        return """
+        \(commonHeader)
+        function escXml(s) {
+          return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&apos;");
+        }
+        function escJson(s) {
+          var j = JSON.stringify(String(s));
+          return j.slice(1, j.length - 1);
+        }
+        var rawBody = \(bodyLiteral);
+        var useXml = \(useXML ? "true" : "false");
+        var body = fill(rawBody, useXml ? escXml(speakText) : escJson(speakText), useXml ? escXml(voice) : escJson(voice));
+        url + "," + JSON.stringify({ method: "POST", body: body });
+        """
+    }
+
+    private static func jsonStringLiteral(_ value: String) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let data = try? encoder.encode(value),
+              let encoded = String(data: data, encoding: .utf8) else {
+            return "\"\""
+        }
+        return encoded
     }
 
     private static func installOfficialProfile(into profiles: inout [TTSProviderProfile]) {

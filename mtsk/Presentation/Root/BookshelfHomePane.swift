@@ -7,6 +7,32 @@
 
 import SwiftUI
 
+struct HomeImportActions {
+    let onScanQRCode: () -> Void
+    let onImportDocument: () -> Void
+    let onWiFiTransfer: () -> Void
+    let onManageSources: () -> Void
+}
+
+struct HomeImportMenuItems: View {
+    let actions: HomeImportActions
+
+    var body: some View {
+        Button(action: actions.onScanQRCode) {
+            Label("扫码导入书源", systemImage: "qrcode.viewfinder")
+        }
+        Button(action: actions.onImportDocument) {
+            Label("导入书籍或书源", systemImage: "square.and.arrow.down")
+        }
+        Button(action: actions.onWiFiTransfer) {
+            Label("WiFi 传书与字体", systemImage: "wifi")
+        }
+        Button(action: actions.onManageSources) {
+            Label("管理书源", systemImage: "globe")
+        }
+    }
+}
+
 enum BookshelfDisplayMode: String {
     case list
     case cover
@@ -167,7 +193,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     /// 下拉更新的结果提示（装配层转给全局 toast）。
     var onToast: ((String) -> Void)? = nil
     var onToggleDisplayMode: (() -> Void)? = nil
-    var onImport: (() -> Void)? = nil
+    var importActions: HomeImportActions? = nil
     var onCreateGroupAndMoveOnline: ((String) -> Void)? = nil
     var onCreateGroupAndMoveLocal: ((String) -> Void)? = nil
     /// 第三个参数非空时：详情页是从书架阅读器里的「换源」推进来的，换源成功把结果交回这里，
@@ -710,17 +736,19 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                     count: String(localized: "\(filteredBooks.count + filteredLocalBooks.count) 本")
                 )
                 Spacer(minLength: 8)
-                if let onImport {
-                    Button(action: onImport) {
+                if let importActions {
+                    Menu {
+                        HomeImportMenuItems(actions: importActions)
+                    } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 15, weight: .regular))
+                            .foregroundStyle(InkPaper.ink)
                             .frame(width: 34, height: 34)
                             .background(Circle().fill(InkPaper.surface.opacity(0.6)))
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(AppPressableButtonStyle())
-                    .accessibilityLabel("导入书籍或书源")
+                    .accessibilityLabel("导入与书源管理")
                     .accessibilityIdentifier("root.siteManager.button")
                 }
                 if !isEditing, !filteredBooks.isEmpty || !filteredLocalBooks.isEmpty {
