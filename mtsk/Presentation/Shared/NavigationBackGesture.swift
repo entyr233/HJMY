@@ -579,15 +579,11 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
 }
 #endif
 
-/// The reader's toolbar-open body surface. A drag may begin anywhere in the
-/// left portion of the body; this is deliberately wider than an edge gesture.
-struct ReaderChromeInteractionSurface: View {
+/// 漫画工具栏展开时允许从正文左侧右滑返回。
+struct ComicChromeInteractionSurface: View {
     let allowsReturn: Bool
     let onHideChrome: () -> Void
     let onReturn: () -> Void
-    var onReturnProgress: ((CGFloat) -> Bool)? = nil
-    var onReturnEnd: ((Bool) -> Void)? = nil
-    @State private var isInteractiveReturn = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -595,39 +591,17 @@ struct ReaderChromeInteractionSurface: View {
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onHideChrome)
                 .gesture(
-                    DragGesture(minimumDistance: 18)
-                        .onChanged { value in
-                            guard allowsReturn, value.startLocation.x >= 0,
-                                  value.startLocation.x <= geometry.size.width * 0.37,
-                                  value.translation.width > 0,
-                                  value.translation.width > abs(value.translation.height) * 1.5,
-                                  geometry.size.width > 0 else { return }
-                            if onReturnProgress?(min(1, value.translation.width / geometry.size.width)) == true {
-                                isInteractiveReturn = true
-                            }
-                        }
-                        .onEnded { value in
-                            let shouldReturn = allowsReturn && value.startLocation.x >= 0
-                                && value.startLocation.x <= geometry.size.width * 0.37
-                                && value.translation.width >= 56
-                                && value.translation.width > abs(value.translation.height) * 1.5
-                            if isInteractiveReturn {
-                                isInteractiveReturn = false
-                                onReturnEnd?(shouldReturn)
-                            } else if shouldReturn {
-                                onReturn()
-                            }
-                        }
+                    DragGesture(minimumDistance: 18).onEnded { value in
+                        guard allowsReturn, value.startLocation.x >= 0,
+                              value.startLocation.x <= geometry.size.width * 0.37,
+                              value.translation.width >= 56,
+                              value.translation.width > abs(value.translation.height) * 1.5 else { return }
+                        onReturn()
+                    }
                 )
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
-        .onDisappear {
-            if isInteractiveReturn {
-                isInteractiveReturn = false
-                onReturnEnd?(false)
-            }
-        }
     }
 }
 

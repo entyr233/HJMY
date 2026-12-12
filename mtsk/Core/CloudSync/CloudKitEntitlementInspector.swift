@@ -8,7 +8,6 @@ enum ObjCExceptionBridge {
 
 enum CloudKitAvailability: Equatable, Sendable {
     case available(containerIdentifier: String)
-    case unknown(fallbackContainerIdentifier: String)
     case unavailable(reason: String)
 }
 
@@ -17,13 +16,19 @@ enum CloudKitEntitlementInspector {
         localized: "当前安装签名未包含 iCloud（CloudKit）同步权限，无法开启多设备实时同步。请使用具备 iCloud 权限的签名版本，或改用 WebDAV / 本地备份。"
     )
 
+    static let unverifiedMessage = String(
+        localized: "无法确认当前安装包的 CloudKit 权限，多设备实时同步已停用。可使用 WebDAV 或本地备份。"
+    )
+    static let mismatchedContainerMessage = String(
+        localized: "当前签名与应用的 iCloud 容器不匹配，多设备实时同步已停用。请使用已配置对应 CloudKit 容器的签名。"
+    )
+
     private static let icloudServicesKey = "com.apple.developer.icloud-services"
     private static let icloudContainersKey = "com.apple.developer.icloud-container-identifiers"
 
     private static let fatMagic: UInt32 = 0xcafe_babe
     private static let fatMagic64: UInt32 = 0xcafe_babf
     private static let mhMagic64: UInt32 = 0xfeed_facf
-    private static let lcSegment64: UInt32 = 0x19
     private static let lcCodeSignature: UInt32 = 0x1d
     private static let csMagicEmbeddedSignature: UInt32 = 0xfade_0cc0
     private static let csMagicEmbeddedEntitlements: UInt32 = 0xfade_7171
@@ -33,7 +38,6 @@ enum CloudKitEntitlementInspector {
     private static let maxLoadCommandsSize = 4 * 1024 * 1024
     private static let maxEntitlementsBlobSize = 1 * 1024 * 1024
     private static let maxCodeSignBlobCount = 256
-    private static let maxSectionCount = 1024
 
     enum MachOEntitlementResult {
         case plist([String: Any])
@@ -43,30 +47,52 @@ enum CloudKitEntitlementInspector {
         case unreadable
     }
 
-    static func resolveCurrentProcess(
-        preferredContainer: String = ICloudBackupStore.containerIdentifier,
-        bundle: Bundle = .main
-    ) -> CloudKitAvailability {
-        let machOResult: MachOEntitlementResult
-        if let executableURL = bundle.executableURL,
-           let reader = FileHandleBinaryReader(url: executableURL) {
-            machOResult = inspectMachO(reader: reader)
-        } else {
-            machOResult = .unreadable
+    static func resolveCurrentProcess(bundle: Bundle = .main) -> CloudKitAvailability {
+        guard let bundleID = bundle.bundleIdentifier, !bundleID.isEmpty,
+              let executableURL = bundle.executableURL,
+              let reader = FileHandleBinaryReader(url: executableURL) else {
+            return .unavailable(reason: unverifiedMessage)
         }
-
-        return availability(for: machOResult, preferredContainer: preferredContainer)
+        let signature = inspectMachO(reader: reader)
+        #if SELF_SIGNED_FULL_ACCESS
+        // 重签时，应用内残留的权限声明还必须与这次安装的描述文件一致。
+        guard let url = bundle.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url),
+              let start = data.range(of: Data("<plist".utf8))?.lowerBound,
+              let end = data.range(of: Data("</plist>".utf8), options: [], in: start..<data.endIndex)?.upperBound,
+              let profile = parsePlistDictionary(Data(data[start..<end])),
+              let allowed = profile["Entitlements"] as? [String: Any] else {
+            return .unavailable(reason: unverifiedMessage)
+        }
+        return availability(for: signature, bundleID: bundleID, profile: allowed)
+        #else
+        return availability(for: signature, bundleID: bundleID)
+        #endif
     }
 
-    // 描述文件只规定允许申请的权限，实际授权以可执行文件的签名为准。
     static func availability(
-        for signature: MachOEntitlementResult, preferredContainer: String
+        for signature: MachOEntitlementResult, bundleID: String, profile: [String: Any]? = nil
     ) -> CloudKitAvailability {
         switch signature {
         case .plist(let entitlements):
-            return evaluate(entitlements: entitlements, preferredContainer: preferredContainer)
+            guard let appID = entitlements["application-identifier"] as? String,
+                  let dot = appID.firstIndex(of: "."), dot != appID.startIndex,
+                  String(appID[appID.index(after: dot)...]) == bundleID else {
+                return .unavailable(reason: mismatchedContainerMessage)
+            }
+            let container = "iCloud." + bundleID
+            let signed = evaluate(entitlements: entitlements, preferredContainer: container)
+            guard case .available = signed else { return signed }
+            if let profile {
+                guard profile["application-identifier"] as? String == appID else {
+                    return .unavailable(reason: mismatchedContainerMessage)
+                }
+                return evaluate(entitlements: profile, preferredContainer: container)
+            }
+            return signed
         case .derOnly, .unreadable:
-            return .unknown(fallbackContainerIdentifier: preferredContainer)
+            // CloudKit 的运行时断言会直接终止进程，不能靠创建容器来试探权限。
+            return .unavailable(reason: unverifiedMessage)
         case .signedWithoutEntitlements, .unsigned:
             return .unavailable(reason: missingEntitlementMessage)
         }
@@ -76,25 +102,14 @@ enum CloudKitEntitlementInspector {
         entitlements: [String: Any],
         preferredContainer: String = ICloudBackupStore.containerIdentifier
     ) -> CloudKitAvailability {
-        let services = entitlements[icloudServicesKey] as? [String] ?? []
-        let hasCloudKitService = services.contains {
-            $0.caseInsensitiveCompare("CloudKit") == .orderedSame || $0 == "*"
-        }
-        guard hasCloudKitService else {
+        guard let services = entitlements[icloudServicesKey] as? [String], services.contains("CloudKit") else {
             return .unavailable(reason: missingEntitlementMessage)
         }
-
-        let containers = (entitlements[icloudContainersKey] as? [String] ?? [])
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        if containers.contains(preferredContainer) || containers.contains("*") {
-            return .available(containerIdentifier: preferredContainer)
+        guard let containers = entitlements[icloudContainersKey] as? [String],
+              containers.contains(preferredContainer) else {
+            return .unavailable(reason: mismatchedContainerMessage)
         }
-        if let firstConcrete = containers.first(where: { !$0.contains("*") }) {
-            return .available(containerIdentifier: firstConcrete)
-        }
-        return .unavailable(reason: missingEntitlementMessage)
+        return .available(containerIdentifier: preferredContainer)
     }
 
     static func inspectMachO(data: Data) -> MachOEntitlementResult {
@@ -119,7 +134,6 @@ enum CloudKitEntitlementInspector {
 
         var cursor = 0
         var codeSignLocation: (offset: UInt64, size: Int)?
-        var sectionEntitlementsLocation: (offset: UInt64, size: Int)?
 
         for _ in 0..<ncmds {
             guard cursor + 8 <= commandsData.count else { break }
@@ -133,26 +147,6 @@ enum CloudKitEntitlementInspector {
                 let (resolvedOffset, overflow) = sliceOffset.addingReportingOverflow(dataoff)
                 if datasize > 0, !overflow {
                     codeSignLocation = (resolvedOffset, datasize)
-                }
-            } else if cmd == lcSegment64, cmdsize >= 72, sectionEntitlementsLocation == nil {
-                let segname = readCString(commandsData, at: cursor + 8, maxLength: 16)
-                if segname == "__TEXT" {
-                    let nsects = min(Int(readUInt32LE(commandsData, at: cursor + 64)), maxSectionCount)
-                    var sectCursor = cursor + 72
-                    for _ in 0..<nsects {
-                        guard sectCursor + 80 <= cursor + cmdsize else { break }
-                        let sectname = readCString(commandsData, at: sectCursor, maxLength: 16)
-                        if sectname == "__entitlements" {
-                            let size = readUInt64LE(commandsData, at: sectCursor + 40)
-                            let offset = UInt64(readUInt32LE(commandsData, at: sectCursor + 48))
-                            let (resolvedOffset, overflow) = sliceOffset.addingReportingOverflow(offset)
-                            if size > 0, size <= UInt64(maxEntitlementsBlobSize), !overflow {
-                                sectionEntitlementsLocation = (resolvedOffset, Int(size))
-                            }
-                            break
-                        }
-                        sectCursor += 80
-                    }
                 }
             }
 
@@ -170,12 +164,6 @@ enum CloudKitEntitlementInspector {
             case .unreadable:
                 return .unreadable
             }
-        }
-
-        if let section = sectionEntitlementsLocation,
-           let plistData = reader.read(offset: section.offset, count: section.size),
-           let dict = parsePlistDictionary(plistData) {
-            return .plist(dict)
         }
 
         return .unsigned
@@ -306,23 +294,10 @@ enum CloudKitEntitlementInspector {
             | UInt32(data[base + 3])
     }
 
-    private static func readUInt64LE(_ data: Data, at offset: Int) -> UInt64 {
-        let lo = UInt64(readUInt32LE(data, at: offset))
-        let hi = UInt64(readUInt32LE(data, at: offset + 4))
-        return lo | (hi << 32)
-    }
-
     private static func readUInt64BE(_ data: Data, at offset: Int) -> UInt64 {
         let hi = UInt64(readUInt32BE(data, at: offset))
         let lo = UInt64(readUInt32BE(data, at: offset + 4))
         return (hi << 32) | lo
-    }
-
-    private static func readCString(_ data: Data, at offset: Int, maxLength: Int) -> String {
-        let base = data.startIndex + offset
-        let slice = data[base..<(base + maxLength)]
-        let bytes = slice.prefix { $0 != 0 }
-        return String(decoding: bytes, as: UTF8.self)
     }
 }
 

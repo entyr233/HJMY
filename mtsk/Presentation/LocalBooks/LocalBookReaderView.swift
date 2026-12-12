@@ -161,11 +161,6 @@ struct LocalBookReaderView: View {
         usesPageControls ? Double(chapter) / Double(max(chapterCount - 1, 1)) :
             (Double(chapter) + progression) / Double(max(chapterCount, 1))
     }
-    /// 工具栏展开时允许顶部下拉与左侧右滑退出；隐藏工具栏时由四向自定义手势统一接管。
-    private var allowsReturn: Bool {
-        barsVisible && panel == nil && !isClosingEPUB
-    }
-
     @State private var viewportSafeAreaInsets = EdgeInsets()
     @State private var hasMeasuredViewport = false
 
@@ -195,8 +190,13 @@ struct LocalBookReaderView: View {
                         .allowsHitTesting(false)
                 }
                 if barsVisible && panel == nil {
-                    ReaderChromeInteractionSurface(allowsReturn: allowsReturn,
-                        onHideChrome: { setBars(false) }, onReturn: finish)
+                    TextReaderChromeSurface(
+                        supportedActions: Self.supportedCustomSwipeActions,
+                        onHideChrome: { setBars(false) }
+                    ) { direction, action in
+                        guard barsVisible, panel == nil, !isClosingEPUB else { return }
+                        handleCustomSwipeGesture(direction, action: action)
+                    }
                 }
                 if !usesOriginalEPUB && !barsVisible && panel == nil {
                     ReaderAutoReadControls(session: autoReadSession, onStart: startAutoRead)
@@ -206,7 +206,6 @@ struct LocalBookReaderView: View {
                 VStack(spacing: 0) {
                     topBar.padding(.leading, geometry.safeAreaInsets.leading)
                         .padding(.trailing, geometry.safeAreaInsets.trailing).padding(.top, safeTop).background(ReadingChromeStyle.background)
-                        .readerHeaderPullDown(isEnabled: allowsReturn && chromeVisible, onExit: finish)
                         .offset(y: chromeVisible || reduceMotion ? 0 : -topBarHeight)
                         .opacity(chromeVisible ? 1 : 0)
                         .animation(AppMotion.panel(reduceMotion: reduceMotion), value: chromeVisible)
@@ -495,7 +494,7 @@ struct LocalBookReaderView: View {
         .onChangeCompat(of: navigationRevision) { _ in originalImageInToolbar = nil }
         .alert("翻页区域", isPresented: $tutorialPresented) {
             Button("知道了", role: .cancel) {}
-        } message: { Text("轻触中间显示工具栏；轻触左侧翻上一页、右侧翻下一页。工具栏打开后，从左侧向右滑动可退出阅读。") }
+        } message: { Text("轻触中间显示工具栏，轻点左上角返回。滑动正文按「手势操作」执行。") }
         .sheet(isPresented: $showsSwipeGestureEditor) {
             CompatibleNavigationRoot {
                 ReaderSwipeGestureEditor(
@@ -1222,13 +1221,13 @@ struct LocalBookReaderView: View {
             }
             interactionActionRow(
                 "阅读手势说明",
-                subtitle: "翻页区域与工具栏退出手势",
+                subtitle: "翻页区域与滑动手势",
                 accessibilityID: "local.reader.interaction.tutorial"
             ) {
                 closePanel()
                 tutorialPresented = true
             }
-            Text("工具栏展开时，顶部下拉或左侧右滑均可退出阅读。")
+            Text("只有设置为「退出阅读」的方向才会退出，也可轻点左上角返回。")
                 .appChromeFont(size: 12)
                 .foregroundStyle(ReadingChromeStyle.onChrome(0.55))
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -418,7 +418,7 @@ enum BackupConstants {
         "r_statusBarStatus": .int,
         ReaderStatusBarVisibility.defaultsKey: .int,
         "r_popGestureType": .int, // 仅用于读取旧备份
-        ReaderSwipeGestureConfiguration.comicPopGestureKey: .int,
+        ReaderPopGestureMode.comicPopGestureKey: .int,
         ReaderSwipeDirection.up.storageKey: .string,
         ReaderSwipeDirection.down.storageKey: .string,
         ReaderSwipeDirection.left.storageKey: .string,
@@ -2077,16 +2077,11 @@ final class MeViewModel: ObservableObject {
         let ordinarySettings = settings.filter {
             $0.key != BackupConstants.rssSubscriptionsKey && $0.key != BackupConstants.rssArticlesKey
         }
-        let comicKey = ReaderSwipeGestureConfiguration.comicPopGestureKey
+        let comicKey = ReaderPopGestureMode.comicPopGestureKey
         if !ordinarySettings.contains(where: { $0.key == comicKey }),
            let legacy = ordinarySettings.first(where: { $0.key == "r_popGestureType" }),
            let mode = Int(legacy.value) {
             userDefaults.set(mode, forKey: comicKey)
-            let rightKey = ReaderSwipeDirection.right.storageKey
-            if mode == ReaderPopGestureMode.always.rawValue, userDefaults.object(forKey: rightKey) == nil,
-               !ordinarySettings.contains(where: { $0.key == rightKey }) {
-                userDefaults.set(ReaderSwipeGestureAction.exitReader.rawValue, forKey: rightKey)
-            }
         }
         for item in ordinarySettings where item.key != "r_popGestureType" {
             switch item.kind {

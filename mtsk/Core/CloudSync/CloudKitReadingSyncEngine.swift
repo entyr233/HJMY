@@ -147,8 +147,6 @@ final class CloudKitReadingSyncEngine: ObservableObject {
         switch resolvedAvailability() {
         case .available(let id):
             containerID = id
-        case .unknown(let fallbackID):
-            containerID = fallbackID
         case .unavailable(let reason):
             throw CloudKitUnavailableError.missingEntitlement(reason)
         }

@@ -36,7 +36,7 @@ final class CloudKitReadingSyncGuardTests: XCTestCase {
         )
     }
 
-    func testEvaluateFallsBackToCustomSignedContainer() {
+    func testUnrelatedContainerIsNotUsedForReadingData() {
         let entitlements: [String: Any] = [
             "com.apple.developer.icloud-services": ["CloudKit"],
             "com.apple.developer.icloud-container-identifiers": ["iCloud.com.custom.reader"],
@@ -46,7 +46,7 @@ final class CloudKitReadingSyncGuardTests: XCTestCase {
                 entitlements: entitlements,
                 preferredContainer: "iCloud.com.mantou.mtsk"
             ),
-            .available(containerIdentifier: "iCloud.com.custom.reader")
+            .unavailable(reason: CloudKitEntitlementInspector.mismatchedContainerMessage)
         )
     }
 
@@ -76,13 +76,51 @@ final class CloudKitReadingSyncGuardTests: XCTestCase {
 
     func testSignatureWithoutEntitlementsCannotEnableSync() {
         for result in [CloudKitEntitlementInspector.MachOEntitlementResult.signedWithoutEntitlements, .unsigned] {
-            XCTAssertEqual(CloudKitEntitlementInspector.availability(for: result, preferredContainer: "app"),
+            XCTAssertEqual(CloudKitEntitlementInspector.availability(for: result, bundleID: "app"),
                            .unavailable(reason: CloudKitEntitlementInspector.missingEntitlementMessage))
         }
         for result in [CloudKitEntitlementInspector.MachOEntitlementResult.derOnly, .unreadable] {
-            XCTAssertEqual(CloudKitEntitlementInspector.availability(for: result, preferredContainer: "app"),
-                           .unknown(fallbackContainerIdentifier: "app"))
+            XCTAssertEqual(CloudKitEntitlementInspector.availability(for: result, bundleID: "app"),
+                           .unavailable(reason: CloudKitEntitlementInspector.unverifiedMessage))
         }
+    }
+
+    func testResignedBundleNeedsMatchingSignatureAndProfile() {
+        let bundle = "com.example.reader.resigned"
+        let container = "iCloud." + bundle
+        let signed: [String: Any] = [
+            "application-identifier": "TEAM." + bundle,
+            "com.apple.developer.icloud-services": ["CloudKit"],
+            "com.apple.developer.icloud-container-identifiers": [container]
+        ]
+        let result = CloudKitEntitlementInspector.availability(for: .plist(signed), bundleID: bundle, profile: signed)
+        XCTAssertEqual(result, .available(containerIdentifier: container))
+        for key in signed.keys {
+            var profile = signed
+            profile.removeValue(forKey: key)
+            guard case .unavailable = CloudKitEntitlementInspector.availability(
+                for: .plist(signed), bundleID: bundle, profile: profile
+            ) else { return XCTFail("Incomplete profile accepted") }
+        }
+        var stale = signed
+        for identifier in ["*", "iCloud.com.example.reader"] {
+            stale["com.apple.developer.icloud-container-identifiers"] = [identifier]
+            guard case .unavailable = CloudKitEntitlementInspector.availability(
+                for: .plist(stale), bundleID: bundle, profile: signed
+            ) else { return XCTFail("Unexpected container accepted") }
+        }
+    }
+
+    @MainActor
+    func testUnreadableSignatureClearsSyncAndBlocksRetry() {
+        defaults.set(true, forKey: CloudKitReadingSyncEngine.enabledKey)
+        let engine = CloudKitReadingSyncEngine(defaults: defaults) {
+            CloudKitEntitlementInspector.availability(for: .unreadable, bundleID: "com.example.reader")
+        }
+        XCTAssertFalse(engine.isEnabled)
+        XCTAssertFalse(engine.enable())
+        XCTAssertFalse(defaults.bool(forKey: CloudKitReadingSyncEngine.enabledKey))
+        XCTAssertEqual(engine.unavailableReason, CloudKitEntitlementInspector.unverifiedMessage)
     }
 
     func testCloudKitCallbackEntitlementErrors() {

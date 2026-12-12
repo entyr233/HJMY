@@ -207,7 +207,6 @@ private struct ReaderScreen: View {
     @Environment(\.readerSystemColorScheme) private var readerSystemColorScheme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.bookCloseAction) private var bookCloseAction
-    @Environment(\.bookInteractiveCloseAction) private var bookInteractiveCloseAction
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var container: DependencyContainer
@@ -246,7 +245,6 @@ private struct ReaderScreen: View {
     @State private var isShowingTTSConfigSheet = false
     @State private var listeningRequest: SpeechListeningRequest?
     @State private var didRequestReaderExit = false
-    @State private var isChromeClosingInteractive = false
     @State private var bookshelfSaveError: String?
     @State private var currentPage = 0
     @State private var totalPages = 1
@@ -623,35 +621,12 @@ private struct ReaderScreen: View {
                 .zIndex(0)
 
             if !barsHidden && activePanel == nil && blockingIssue == nil {
-                ReaderChromeInteractionSurface(
-                    allowsReturn: allowsReaderBackGesture,
-                    onHideChrome: closeChrome,
-                    onReturn: { exitReader(reason: "toolbarLeftRegion") },
-                    onReturnProgress: { progress in
-                        guard let action = bookInteractiveCloseAction else { return false }
-                        if !isChromeClosingInteractive {
-                            guard action.canBegin(), action.begin() else { return false }
-                            isChromeClosingInteractive = true
-                        }
-                        action.update(progress)
-                        return true
-                    },
-                    onReturnEnd: { shouldReturn in
-                        guard isChromeClosingInteractive, let action = bookInteractiveCloseAction else { return }
-                        isChromeClosingInteractive = false
-                        if shouldReturn {
-                            didRequestReaderExit = true
-                            logReaderEvent("exitRequest reason=toolbarInteractive")
-                            viewModel.cancelReaderLoads()
-                            AppHaptics.light()
-                            action.commit()
-                        } else {
-                            action.cancel()
-                        }
-                    }
-                )
-                    .transition(.opacity)
-                    .zIndex(1)
+                TextReaderChromeSurface(onHideChrome: closeChrome) { direction, action in
+                    guard !barsHidden, canHandleReaderSwipe else { return }
+                    handleCustomSwipeGesture(direction, action: action)
+                }
+                .transition(.opacity)
+                .zIndex(1)
             }
 
             AnyView(readerChrome)
@@ -873,12 +848,7 @@ private struct ReaderScreen: View {
                 Task { await showToast("已复制") }
             }
         }
-        // 文本阅读器隐藏工具栏时的所有四向手势统一由「手势操作」控制，不启用系统边缘/全屏右滑返回；
-        // 工具栏显示时，由 ReaderChromeInteractionSurface 与顶部下拉提供返回手势。
-        .hidesNavigationBarCompat(
-            allowsBackGesture: false,
-            interactiveClose: bookInteractiveCloseAction
-        )
+        .hidesNavigationBarCompat(allowsBackGesture: false)
         .alert("加入书架失败", isPresented: Binding(
             get: { bookshelfSaveError != nil },
             set: { if !$0 { bookshelfSaveError = nil } }
@@ -909,10 +879,6 @@ private struct ReaderScreen: View {
             chapterCacheTask?.cancel()
             exportFollowUp = nil
             exportPrompt = nil
-            if isChromeClosingInteractive {
-                isChromeClosingInteractive = false
-                bookInteractiveCloseAction?.cancel()
-            }
             logReaderEvent("disappear flushProgress+cancelPrefetch page=\(currentPage + 1)/\(max(totalPages, 1))")
             dismissRecap()
             progressCommitTask?.cancel()
@@ -988,10 +954,6 @@ private struct ReaderScreen: View {
         }
         .readerOnChange(of: scenePhase) { phase in
             if phase != .active { autoReadSession.pause() }
-            if phase != .active, isChromeClosingInteractive {
-                isChromeClosingInteractive = false
-                bookInteractiveCloseAction?.cancel()
-            }
             if phase == .active {
                 viewModel.resumeAutomaticChapterWork()
                 if let handle = readingSessionHandle { ReadingSessionTracker.shared.resume(handle) }
@@ -1550,9 +1512,6 @@ private struct ReaderScreen: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(InkReader.hairline).frame(height: 0.5)
         }
-        .readerHeaderPullDown(isEnabled: allowsReaderBackGesture && !barsHidden) {
-            exitReader(reason: "headerPullDown")
-        }
     }
 
     private func inkTopIconButton(systemImage: String, tint: Color = InkReader.text.opacity(0.88),
@@ -1611,9 +1570,6 @@ private struct ReaderScreen: View {
                 .fill(Color.black.opacity(0.55))
                 .frame(height: 1)
         }
-        .readerHeaderPullDown(isEnabled: allowsReaderBackGesture && !barsHidden) {
-            exitReader(reason: "headerPullDown")
-        }
     }
 
     private func saveToBookshelf() {
@@ -1647,10 +1603,13 @@ private struct ReaderScreen: View {
         dismiss()
     }
 
-    /// 正文四向拉动自定义手势：仅在工具栏收起、无面板和无阻塞异常时启用。
     private var allowsCustomReaderSwipeGestures: Bool {
-        barsHidden
-            && activePanel == nil
+        barsHidden && canHandleReaderSwipe
+    }
+
+    private var canHandleReaderSwipe: Bool {
+        activePanel == nil
+            && !viewModel.isAddingToBookshelf
             && renderedPanel == nil
             && blockingIssue == nil
             && !viewModel.isLoading
@@ -1680,16 +1639,6 @@ private struct ReaderScreen: View {
         case .toggleMenu:
             toggleChrome()
         }
-    }
-
-    /// 工具栏展开时允许顶部下拉与左侧右滑返回；隐藏工具栏时由四向自定义手势统一接管。
-    private var allowsReaderBackGesture: Bool {
-        activePanel == nil
-            && blockingIssue == nil
-            && !viewModel.isSwitchingSource
-            && !viewModel.isAddingToBookshelf
-            && !isPreparingReaderExport
-            && !didRequestReaderExit
     }
 
     private var sourceSwitchProgressOverlay: some View {
@@ -4137,7 +4086,7 @@ private struct ReaderScreen: View {
         [
             ReaderTutorialStep(
                 title: "中间轻触显示工具栏",
-                message: "正文阅读时，左右区域和左右滑动用于翻页。轻触中间区域显示工具栏后，从正文左侧约三分之一区域向右滑可退出阅读，返回打开阅读器的页面；轻点正文可收起工具栏。"
+                message: "轻触正文中间显示或收起工具栏，轻点左上角返回。滑动正文按「手势操作」执行，只有指定为「退出阅读」的方向才会退出。"
             ),
             ReaderTutorialStep(
                 title: "底部入口只做真实动作",

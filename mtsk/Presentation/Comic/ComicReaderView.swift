@@ -29,7 +29,7 @@ import UIKit
     /// 与小说 barsHidden=true 一致：进书默认不展示工具栏，点按正文中央显示。
     @State private var isChromeVisible = false
     @State private var didRequestReaderExit = false
-    @AppStorage(ReaderSwipeGestureConfiguration.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
+    @AppStorage(ReaderPopGestureMode.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
     @State private var isSettingsPresented = false
     @State private var isCacheActionPresented = false
     @State private var isPageTurnMenuPresented = false
@@ -111,7 +111,7 @@ import UIKit
                 .padding(.horizontal, AppSpacing.standard)
             }
             if isChromeVisible && !isSettingsPresented && !isCacheActionPresented && !isPageTurnMenuPresented {
-                ReaderChromeInteractionSurface(
+                ComicChromeInteractionSurface(
                     allowsReturn: allowsReaderBackGesture,
                     onHideChrome: { isChromeVisible = false },
                     onReturn: exitReader
@@ -541,7 +541,7 @@ import UIKit
 /// 漫画设置页（行与标题同参考漫画设置页逐项对齐；预加载开关为引擎内部默认，不占设置行）。
 @MainActor struct ComicReaderSettingsView: View {
     @ObservedObject var settings: ComicReaderSettings
-    @AppStorage(ReaderSwipeGestureConfiguration.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
+    @AppStorage(ReaderPopGestureMode.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

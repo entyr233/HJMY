@@ -58,14 +58,12 @@ struct mtskApp: App {
                 defaults.synchronize()
             }
             if processInfo.arguments.contains("-ui-test-reader-pop-always") {
-                // ReaderPreferencesStore reads typed integers. NSArgumentDomain
-                // values such as `-r_popGestureType 2` are strings instead.
-                UserDefaults.standard.set(ReaderPopGestureMode.always.rawValue, forKey: "r_popGestureType")
+                UserDefaults.standard.set(ReaderSwipeGestureAction.exitReader.rawValue, forKey: ReaderSwipeDirection.right.storageKey)
             }
             C15ReadingFlowFixture.applyReaderLayoutOverrides()
         }
         #endif
-        ReaderSwipeGestureConfiguration.migrateLegacyPopGestureIfNeeded()
+        ReaderPopGestureMode.migrateComicPopGestureIfNeeded()
         let enableWidgets = (!isUITesting && processInfo.environment["XCTestConfigurationFilePath"] == nil)
             || processInfo.arguments.contains("-ui-test-widgets")
         let widgets = enableWidgets ? ReadingWidgetPublisher() : nil

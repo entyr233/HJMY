@@ -79,24 +79,6 @@ public struct ReaderSwipeGestureConfiguration: Equatable, Sendable {
         return ReaderSwipeGestureAction(rawValue: rawValue) ?? .none
     }
 
-    private static let legacyPopMigrationKey = "reader.swipeGesture.migratedLegacyPop.v1"
-
-    static let comicPopGestureKey = "cr_popGestureType"
-
-    /// 在设置页可写入之前迁移，保留用户已指定的正文右拉动作。
-    public static func migrateLegacyPopGestureIfNeeded(defaults: UserDefaults = .standard) {
-        let legacy = defaults.object(forKey: "r_popGestureType") as? Int
-        if defaults.object(forKey: comicPopGestureKey) == nil, let legacy {
-            defaults.set(legacy, forKey: comicPopGestureKey)
-        }
-        guard !defaults.bool(forKey: legacyPopMigrationKey) else { return }
-        if defaults.object(forKey: ReaderSwipeDirection.right.storageKey) == nil,
-           legacy == ReaderPopGestureMode.always.rawValue {
-            defaults.set(ReaderSwipeGestureAction.exitReader.rawValue, forKey: ReaderSwipeDirection.right.storageKey)
-        }
-        defaults.set(true, forKey: legacyPopMigrationKey)
-    }
-
     public static func current(defaults: UserDefaults = .standard) -> Self {
         return Self(
             up: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.up.storageKey)),
@@ -223,6 +205,38 @@ public enum ReaderSwipeGesturePolicy {
     }
 }
 
+/// 工具栏展开时正文被遮罩覆盖，拖动仍使用正文的方向、阈值和动作。
+struct TextReaderChromeSurface: View {
+    var supportedActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
+    let onHideChrome: () -> Void
+    let onSwipe: (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void
+
+    var body: some View {
+        Color.black.opacity(0.001)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onHideChrome)
+            .gesture(
+                DragGesture(minimumDistance: 18).onEnded { value in
+                    let translation = CGPoint(x: value.translation.width, y: value.translation.height)
+                    let velocity: CGPoint
+                    if #available(iOS 17.0, *) {
+                        velocity = CGPoint(x: value.velocity.width, y: value.velocity.height)
+                    } else {
+                        velocity = .zero
+                    }
+                    let config = ReaderSwipeGestureConfiguration.current().filtering(supportedActions: supportedActions)
+                    if let (direction, action) = ReaderSwipeGesturePolicy.resolvedAction(
+                        translation: translation, velocity: velocity, configuration: config
+                    ) {
+                        onSwipe(direction, action)
+                    }
+                }
+            )
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
+    }
+}
+
 /// 文本阅读器「手势操作」设置页（支持模态 sheet 或 NavigationLink 推入）。
 struct ReaderSwipeGestureEditor: View {
     @Environment(\.dismiss) private var dismiss
@@ -255,7 +269,7 @@ struct ReaderSwipeGestureEditor: View {
             } header: {
                 Text("正文滑动手势")
             } footer: {
-                Text("默认均为「无须处理」，保持原有翻页与滚动行为，不再触发隐式边缘或底部退出。设为具体功能后，在隐藏工具栏且非选字状态下朝对应方向滑动正文即可触发；展开工具栏时仍可通过左上角返回、顶部下滑或左侧右滑退出阅读。")
+                Text("工具栏展开或收起时，滑动正文都按这里的设置执行。只有设为「退出阅读」的方向才会退出。也可轻点工具栏左上角的返回按钮。")
             }
 
             if let onShowTutorial {

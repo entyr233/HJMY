@@ -242,6 +242,16 @@ enum ReaderPopGestureMode: Int, CaseIterable, Identifiable {
     case guarded = 1
     case always = 2
 
+    static let comicPopGestureKey = "cr_popGestureType"
+
+    /// 旧的侧滑偏好只迁移到漫画，小说动作完全由四向手势决定。
+    static func migrateComicPopGestureIfNeeded(defaults: UserDefaults = .standard) {
+        if defaults.object(forKey: comicPopGestureKey) == nil,
+           let legacy = defaults.object(forKey: "r_popGestureType") as? Int {
+            defaults.set(legacy, forKey: comicPopGestureKey)
+        }
+    }
+
     var id: Int { rawValue }
 
     var title: String {
