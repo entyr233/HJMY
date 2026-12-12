@@ -117,9 +117,9 @@ struct VoicePackManagerView: View {
         .navigationTitle("朗读语音包")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            let exportable = packs.filter { !$0.isOfficial && $0.kind != .system && $0.kind != .localModel }
-            if !exportable.isEmpty {
-                ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                let exportable = packs.filter { !$0.isOfficial && $0.kind != .system && $0.kind != .localModel }
+                if !exportable.isEmpty {
                     Menu {
                         Button("导出全部为红笺语音包 (.json)") {
                             exportProfiles(exportable, format: .mtskVoicePack)

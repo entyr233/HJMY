@@ -40,9 +40,9 @@ struct ThemeLibrary: Sendable {
             at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
         )) ?? []
         var themes: [String: AppTheme] = [:]
-        let entries = folders
+        let entries: [Entry] = folders
             .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-            .map { folder in
+            .map { folder -> Entry in
                 let id = folder.lastPathComponent
                 do {
                     let loaded = try load(id: id)
@@ -55,7 +55,9 @@ struct ThemeLibrary: Sendable {
                                  issues: [.init(path: ThemeManifest.fileName, message: error.localizedDescription)])
                 }
             }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            .sorted { (lhs: Entry, rhs: Entry) in
+                lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+            }
         return Snapshot(entries: entries, themes: themes)
     }
 

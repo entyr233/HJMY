@@ -259,8 +259,8 @@ private struct UnifiedNavigationModifier: ViewModifier {
         content
             .navigationBarTitleDisplayMode(config.titleMode)
             .toolbar {
-                if let onBack {
-                    ToolbarItem(placement: .navigationBarLeading) {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if let onBack {
                         UnifiedBackButton(
                             title: config.backTitle,
                             style: config.backStyle,

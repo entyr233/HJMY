@@ -76,8 +76,8 @@ struct LocalEPUBImagePreview: View {
                     Button("关闭") { dismiss() }
                         .accessibilityIdentifier("local.reader.image.close")
                 }
-                if items.count > 1 {
-                    ToolbarItemGroup(placement: .bottomBar) {
+                ToolbarItemGroup(placement: .bottomBar) {
+                    if items.count > 1 {
                         Button {
                             guard currentIndex > 0 else { return }
                             selectedID = items[currentIndex - 1].id

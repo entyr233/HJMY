@@ -363,38 +363,73 @@ struct LocalBookReaderView: View {
         }
         .sheet(isPresented: $originalPresented, onDismiss: { originalResourcePath = nil; originalPDFPageIndex = nil; webError = nil }) {
             CompatibleNavigationRoot {
-                originalContent
-                    .navigationTitle(originalSheetTitle).navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { originalPresented = false }
-                        }
-                        if book.format != .pdf, !usesOriginalEPUB, chapterCount > 0 {
-                            ToolbarItemGroup(placement: .bottomBar) {
-                                Button {
-                                    stepOriginalChapter(-1)
-                                } label: {
-                                    Label("上一章", systemImage: "chevron.left")
-                                }
-                                .disabled(originalResourcePath == nil && chapter <= 0)
-                                .accessibilityIdentifier("local.original.prevChapter")
+                if #available(iOS 16.0, *) {
+                    originalContent
+                        .navigationTitle(originalSheetTitle).navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { originalPresented = false }
+                            }
+                            if book.format != .pdf, !usesOriginalEPUB, chapterCount > 0 {
+                                ToolbarItemGroup(placement: .bottomBar) {
+                                    Button {
+                                        stepOriginalChapter(-1)
+                                    } label: {
+                                        Label("上一章", systemImage: "chevron.left")
+                                    }
+                                    .disabled(originalResourcePath == nil && chapter <= 0)
+                                    .accessibilityIdentifier("local.original.prevChapter")
 
-                                Spacer()
-                                Text(originalResourcePath == nil ? "\(chapter + 1) / \(chapterCount)" : "原书浏览")
-                                    .font(.footnote.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                Spacer()
+                                    Spacer()
+                                    Text(originalResourcePath == nil ? "\(chapter + 1) / \(chapterCount)" : "原书浏览")
+                                        .font(.footnote.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
 
-                                Button {
-                                    stepOriginalChapter(1)
-                                } label: {
-                                    Label("下一章", systemImage: "chevron.right")
+                                    Button {
+                                        stepOriginalChapter(1)
+                                    } label: {
+                                        Label("下一章", systemImage: "chevron.right")
+                                    }
+                                    .disabled(originalResourcePath == nil && chapter >= chapterCount - 1)
+                                    .accessibilityIdentifier("local.original.nextChapter")
                                 }
-                                .disabled(originalResourcePath == nil && chapter >= chapterCount - 1)
-                                .accessibilityIdentifier("local.original.nextChapter")
                             }
                         }
-                    }
+                } else {
+                    originalContent
+                        .navigationTitle(originalSheetTitle).navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { originalPresented = false }
+                            }
+                            ToolbarItemGroup(placement: .bottomBar) {
+                                if book.format != .pdf, !usesOriginalEPUB, chapterCount > 0 {
+                                    Button {
+                                        stepOriginalChapter(-1)
+                                    } label: {
+                                        Label("上一章", systemImage: "chevron.left")
+                                    }
+                                    .disabled(originalResourcePath == nil && chapter <= 0)
+                                    .accessibilityIdentifier("local.original.prevChapter")
+
+                                    Spacer()
+                                    Text(originalResourcePath == nil ? "\(chapter + 1) / \(chapterCount)" : "原书浏览")
+                                        .font(.footnote.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+
+                                    Button {
+                                        stepOriginalChapter(1)
+                                    } label: {
+                                        Label("下一章", systemImage: "chevron.right")
+                                    }
+                                    .disabled(originalResourcePath == nil && chapter >= chapterCount - 1)
+                                    .accessibilityIdentifier("local.original.nextChapter")
+                                }
+                            }
+                        }
+                }
             }
         }
         .sheet(item: $originalFootnote, onDismiss: finishOriginalFootnote) { footnote in
