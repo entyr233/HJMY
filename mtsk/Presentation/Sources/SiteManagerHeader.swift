@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 站点页顶部导航栏：基于统一 `AppTopBar`，与筛选区共享底色。
+/// 书源管理页顶部导航栏：基于统一 `AppTopBar`，与筛选区共享底色。
 struct SiteManagerHeader<MenuContent: View>: View {
     let totalCount: Int
     let enabledCount: Int
@@ -18,7 +18,7 @@ struct SiteManagerHeader<MenuContent: View>: View {
             },
             center: {
                 VStack(spacing: 1) {
-                    Text("站点")
+                    Text("书源管理")
                         .font(AppTypography.topBarTitle)
                         .foregroundStyle(InkPaper.primaryStyle)
                     Text("共 \(totalCount) 个 · 已启用 \(enabledCount)")
@@ -28,7 +28,7 @@ struct SiteManagerHeader<MenuContent: View>: View {
                 }
                 .lineLimit(1)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("站点 (\(totalCount))")
+                .accessibilityLabel("书源管理 (\(totalCount))")
                 .accessibilityValue("已启用 \(enabledCount)")
                 .accessibilityAddTraits(.isHeader)
             },

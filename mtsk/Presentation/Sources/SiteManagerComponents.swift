@@ -12,7 +12,7 @@ struct SiteListBatchActionBar: View {
     let totalCount: Int
     let isChecking: Bool
     let checkProgress: SourceCheckProgress?
-    let onCancel: () -> Void
+    let onDone: () -> Void
     let onSelectAll: () -> Void
     let onClearSelection: () -> Void
     let onExport: () -> Void
@@ -58,9 +58,9 @@ struct SiteListBatchActionBar: View {
                 }
 
                 Button {
-                    onCancel()
+                    onDone()
                 } label: {
-                    Text("取消")
+                    Text("完成")
                         .appFont(size: 12, weight: .semibold)
                         .foregroundStyle(InkPaper.primaryText)
                         .padding(.vertical, 6)
@@ -71,6 +71,7 @@ struct SiteListBatchActionBar: View {
                         )
                 }
                 .buttonStyle(AppPressableButtonStyle())
+                .accessibilityIdentifier("source.batch.done.button")
             }
 
             HStack(spacing: AppSpacing.small) {

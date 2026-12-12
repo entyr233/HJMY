@@ -8,7 +8,6 @@ struct SiteManagerFilterPanel: View {
     @Binding var searchText: String
     let isEditingList: Bool
     let selectedCount: Int
-    let onExitEditing: () -> Void
 
     var body: some View {
         VStack(spacing: AppSpacing.small) {
@@ -50,13 +49,6 @@ struct SiteManagerFilterPanel: View {
                     Text("已选 \(selectedCount)")
                         .appFont(size: 12, weight: .semibold)
                         .foregroundStyle(XiangseStyle.readerAccent)
-
-                    Button("退出") {
-                        onExitEditing()
-                    }
-                    .buttonStyle(AppPressableButtonStyle())
-                    .appFont(size: 12, weight: .medium)
-                    .foregroundStyle(XiangseStyle.readerAccent)
                 }
                 .transition(.opacity)
             }

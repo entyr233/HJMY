@@ -12,6 +12,7 @@ import UIKit
 struct SiteManagerReplicaView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @EnvironmentObject private var container: DependencyContainer
     @ObservedObject var viewModel: SourceLibraryViewModel
 
     @State private var filterState: SiteReplicaStateFilter = .all
@@ -39,6 +40,7 @@ struct SiteManagerReplicaView: View {
     @State private var deleteConfirmation: SiteDeleteConfirmation?
     @State private var selectedDetailSource: StoredSource?
     @State private var isCheckSheetPresented = false
+    @State private var isSourceDebuggerPresented = false
     @State private var isDisableSearchFailingConfirmPresented = false
     @State private var isDisableRedundantMirrorsConfirmPresented = false
     @State private var pinnedTopIDs: Set<String> = {
@@ -114,10 +116,7 @@ struct SiteManagerReplicaView: View {
                         ),
                         searchText: $searchText,
                         isEditingList: isEditingList,
-                        selectedCount: visibleSelectedCount,
-                        onExitEditing: {
-                            exitEditingMode()
-                        }
+                        selectedCount: visibleSelectedCount
                     )
 
                     if snapshot.displayedSiteCount == 0 && viewModel.sources.isEmpty {
@@ -203,6 +202,18 @@ struct SiteManagerReplicaView: View {
             .sheet(isPresented: $isCheckSheetPresented) {
                 SiteCheckSheet(viewModel: viewModel, targets: currentCheckTargets)
             }
+            .sheet(isPresented: $isSourceDebuggerPresented) {
+                CompatibleNavigationRoot {
+                    SourceDebuggerSettingsPage(container: container)
+                        .toolbar {
+                            ToolbarItem(placement: .navigationBarLeading) {
+                                Button("关闭") {
+                                    isSourceDebuggerPresented = false
+                                }
+                            }
+                        }
+                }
+            }
 
             if isEditingList {
                 VStack(spacing: AppSpacing.small) {
@@ -213,7 +224,7 @@ struct SiteManagerReplicaView: View {
                         totalCount: snapshot.filteredSources.count,
                         isChecking: viewModel.isCheckingSources,
                         checkProgress: viewModel.isCheckingSources ? viewModel.sourceCheckProgress : nil,
-                        onCancel: {
+                        onDone: {
                             exitEditingMode()
                         },
                         onSelectAll: { selectAllFilteredSources() },
@@ -542,6 +553,12 @@ struct SiteManagerReplicaView: View {
             }
             .disabled(isEditingList && visibleSelected.isEmpty)
 
+            Button {
+                isSourceDebuggerPresented = true
+            } label: {
+                Label("书源调试", systemImage: "ladybug")
+            }
+
             // 只在确实有这样的源时出现：大多数用户的菜单保持原样。
             if !viewModel.enabledSearchFailingSources.isEmpty {
                 Button {
@@ -597,18 +614,14 @@ struct SiteManagerReplicaView: View {
             }
             .disabled(availabilityTargets.isEmpty)
 
-            Button {
-                withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
-                    isEditingList.toggle()
-                    if !isEditingList {
-                        selectedSourceIDs.removeAll()
+            if !isEditingList {
+                Button {
+                    withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
+                        isEditingList = true
                     }
+                } label: {
+                    Label(String(localized: "批量选择"), systemImage: "checkmark.circle")
                 }
-            } label: {
-                Label(
-                    isEditingList ? String(localized: "退出批量选择") : String(localized: "批量选择"),
-                    systemImage: isEditingList ? "checkmark.circle.fill" : "checkmark.circle"
-                )
             }
         }
 
@@ -633,13 +646,14 @@ struct SiteManagerReplicaView: View {
 
             Button(role: .destructive) {
                 deleteConfirmation = SiteDeleteConfirmation(
-                    title: "重置站点",
-                    message: "将删除全部 \(viewModel.sources.count) 个站点并清除对应置顶状态。书架、阅读进度和已下载内容会保留；联网阅读需重新导入书源。此操作无法撤销。",
+                    title: "删除全部书源",
+                    message: "将删除全部 \(viewModel.sources.count) 个书源并清除对应置顶状态。书架、阅读进度和已下载内容会保留；联网阅读需重新导入书源。此操作无法撤销。",
                     sourceIDs: Set(viewModel.sources.map(\.id))
                 )
             } label: {
-                Label("重置站点", systemImage: "arrow.counterclockwise")
+                Label("删除全部书源", systemImage: "trash")
             }
+            .disabled(viewModel.sources.isEmpty)
         }
     }
 
