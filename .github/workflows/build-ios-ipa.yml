@@ -39,7 +39,7 @@ on:
       - ".github/workflows/build-ios-ipa.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-ios-ipa-${{ github.ref }}
@@ -147,6 +147,11 @@ jobs:
 
           echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
           echo "ipa_path=$IPA_PATH" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_num=$BUILD_NUM" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
 
           {
             echo "### iOS IPA Build Summary"
@@ -168,3 +173,45 @@ jobs:
           name: ${{ steps.package.outputs.ipa_name }}
           path: ${{ steps.package.outputs.ipa_path }}
           retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.package.outputs.version }}
+          BUILD_NUM: ${{ steps.package.outputs.build_num }}
+          SHORT_SHA: ${{ steps.package.outputs.short_sha }}
+          IPA_NAME: ${{ steps.package.outputs.ipa_name }}
+          IPA_PATH: ${{ steps.package.outputs.ipa_path }}
+          SHA256: ${{ steps.package.outputs.sha256 }}
+          SIZE: ${{ steps.package.outputs.size }}
+        run: |
+          if [ "$CONFIGURATION" = "SelfSigned" ]; then
+            TAG="v${VERSION}-${BUILD_NUM}-${SHORT_SHA}"
+            TITLE="v${VERSION}(${BUILD_NUM})-${SHORT_SHA}"
+          else
+            TAG="v${VERSION}-${BUILD_NUM}-${SHORT_SHA}-${CONFIGURATION}"
+            TITLE="v${VERSION}(${BUILD_NUM})-${SHORT_SHA} (${CONFIGURATION})"
+          fi
+
+          COMMIT_SUBJECT=$(git log -1 --pretty=%s "$GITHUB_SHA")
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "### $TITLE"
+            echo ""
+            echo "- **Commit**: \`$SHORT_SHA\` — $COMMIT_SUBJECT"
+            echo "- **Scheme / Configuration**: \`$SCHEME\` / \`$CONFIGURATION\`"
+            echo "- **Strip PlugIns**: \`$STRIP_PLUGINS\`"
+            echo "- **File**: \`$IPA_NAME\` ($SIZE)"
+            echo "- **SHA-256**: \`$SHA256\`"
+            echo "- **Workflow Run**: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$NOTES_FILE"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA_PATH" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" "$IPA_PATH" \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --notes-file "$NOTES_FILE"
+          fi
