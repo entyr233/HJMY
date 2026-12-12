@@ -358,6 +358,7 @@ final class ReaderPreferencesStore: ObservableObject {
 
     private var layout: ReaderLayoutPreferences { bookAppearanceVariant?.layout ?? standardLayout }
     var isBookAppearanceAvailable: Bool { bookAppearance != nil }
+    var isBookAppearanceEnabled: Bool { activeBookAppearance != nil }
 
     @Published private var standardThemeIndex: Int { didSet { defaults.set(standardThemeIndex, forKey: Key.themeIndex) } }
     var themeIndex: Int {

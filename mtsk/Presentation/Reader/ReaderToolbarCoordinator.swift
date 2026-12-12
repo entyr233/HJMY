@@ -127,7 +127,7 @@ struct ReaderUnifiedSettingsSheet: View {
                 ReaderAppearanceManager(
                     fontName: $fontName,
                     themeIndex: $themeIndex,
-                    bookPreferences: bookPreferences
+                    mode: .fonts
                 )
                     .tabItem {
                         Label("外观", systemImage: "textformat.size")

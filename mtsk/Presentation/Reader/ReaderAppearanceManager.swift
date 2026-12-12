@@ -7,7 +7,7 @@ extension UTType {
 }
 
 /// The system photo picker supports iOS 15 without requesting access to the whole library.
-private struct ReaderBackgroundPhotoPicker: UIViewControllerRepresentable {
+struct ReaderBackgroundPhotoPicker: UIViewControllerRepresentable {
     let onSelection: @MainActor (Result<Data, Error>?) -> Void
 
     func makeUIViewController(context: Context) -> PHPickerViewController {
@@ -50,7 +50,7 @@ private struct ReaderBackgroundPhotoPicker: UIViewControllerRepresentable {
 }
 
 /// SwiftUI honors only one file importer per view on iOS 15/16, so every import goes through one target.
-private enum ReaderAppearanceImportTarget {
+enum ReaderAppearanceImportTarget {
     case font, image, theme
 
     var contentTypes: [UTType] {
@@ -69,7 +69,7 @@ private enum ReaderAppearanceImportTarget {
     }
 }
 
-private struct ReaderThemeDocument: FileDocument {
+struct ReaderThemeDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.readerTheme] }
     var data: Data
     init(data: Data) { self.data = data }
@@ -77,13 +77,26 @@ private struct ReaderThemeDocument: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 }
 
+enum ReaderAppearanceManagerMode: String, Identifiable {
+    case fonts
+    case backgrounds
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .fonts: return "字体管理"
+        case .backgrounds: return "自定义背景与主题"
+        }
+    }
+}
+
 struct ReaderAppearanceManager: View {
     @Binding var fontName: String
     @Binding var themeIndex: Int
-    var bookPreferences: ReaderPreferencesStore? = nil
+    var mode: ReaderAppearanceManagerMode = .fonts
     @ObservedObject private var library = ReaderAppearanceLibrary.shared
     @Environment(\.dismiss) private var dismiss
-    @State private var tab = 0
     @State private var importTarget: ReaderAppearanceImportTarget = .font
     @State private var importing = false
     @State private var importingPhoto = false
@@ -95,14 +108,13 @@ struct ReaderAppearanceManager: View {
     @State private var exportName = "阅读主题"
     @State private var exporting = false
     @State private var paywallFeature: PremiumFeature?
-    @State private var bookAppearanceDraft: ReaderBookAppearanceDraft?
     @State private var showsWiFiFontTransfer = false
 
     var body: some View {
         CompatibleNavigationRoot {
             VStack(spacing: 0) {
                 AppChromeBar(
-                    title: "字体与背景",
+                    title: mode.title,
                     leading: { Color.clear.frame(width: AppControlMetrics.minimumTouchTarget, height: AppControlMetrics.minimumTouchTarget) },
                     trailing: {
                         Button("完成") { dismiss() }
@@ -114,21 +126,20 @@ struct ReaderAppearanceManager: View {
                     }
                 )
                 List {
-                    Picker("管理", selection: $tab) {
-                        Text("字体").tag(0)
-                        Text("背景与主题").tag(1)
-                    }
-                    .pickerStyle(.segmented)
-                    .listRowSeparator(.hidden)
                     if let warning = library.loadError { Text(warning).foregroundStyle(.red) }
                     if !library.resourceWarnings.isEmpty {
                         Text(library.resourceWarnings.joined(separator: "\n")).foregroundStyle(.secondary)
                     }
-                    if !fontName.isEmpty, UIFont(name: fontName, size: 20) == nil {
+                    if mode == .fonts, !fontName.isEmpty, UIFont(name: fontName, size: 20) == nil {
                         Text("原字体当前不可用，正文使用系统字体。可切换字体或重新导入。").foregroundStyle(.secondary)
                     }
                     if busy { ProgressView("正在处理…") }
-                    if tab == 0 { fontSections } else { themeSections }
+                    switch mode {
+                    case .fonts:
+                        fontSections
+                    case .backgrounds:
+                        customBackgroundSections
+                    }
                 }
                 .listStyle(.plain)
                 .tint(XiangseStyle.accent)
@@ -163,11 +174,6 @@ struct ReaderAppearanceManager: View {
                 importingPhoto = false
             }
         }
-        .sheet(item: $bookAppearanceDraft) { draft in
-            if let bookPreferences {
-                ReaderBookAppearanceEditor(draft: draft, preferences: bookPreferences, appearance: library)
-            }
-        }
         .sheet(isPresented: $showsWiFiFontTransfer) {
             LocalWiFiTransferSheet(
                 initialTab: .font,
@@ -176,7 +182,7 @@ struct ReaderAppearanceManager: View {
                 }
             )
         }
-        .alert("字体与背景", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+        .alert(mode.title, isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("确定", role: .cancel) { message = nil }
         } message: { Text(message ?? "") }
         .premiumPaywallSheet(feature: $paywallFeature)
@@ -342,24 +348,8 @@ struct ReaderAppearanceManager: View {
         }
     }
 
-    private var themeSections: some View {
+    private var customBackgroundSections: some View {
         Group {
-            if let bookPreferences, bookPreferences.isBookAppearanceAvailable {
-                Section {
-                    Button {
-                        performAppearanceAction {
-                            bookAppearanceDraft = try await bookPreferences.editBookAppearance(using: library)
-                        }
-                    } label: {
-                        HStack {
-                            appearanceActionLabel("本书阅读方案", systemImage: "circle.lefthalf.filled")
-                            Spacer()
-                            if PremiumGate.current?.isEnforced == true { PremiumFeatureBadge() }
-                        }
-                    }
-                    .accessibilityIdentifier("reader.bookAppearance.open")
-                }
-            }
             Section {
                 Button(action: beginPhotoImport) {
                     wallpaperImportLabel("从相册导入背景", systemImage: "photo")
@@ -379,28 +369,40 @@ struct ReaderAppearanceManager: View {
                 }
             }
             Section {
-                ForEach(library.themeOptions) { option in
-                    Button {
-                        performAppearanceAction {
-                            try await library.requireThemeSelection(option)
-                            themeIndex = option.storageIndex
+                if library.themes.isEmpty {
+                    Text("还没有自定义背景或 XMS 主题，可从上方导入。内置纸张与纯色可在阅读器「背景」或全局「默认背景」中选择。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 4)
+                } else {
+                    ForEach(library.themes) { theme in
+                        let option = theme.option
+                        Button {
+                            performAppearanceAction {
+                                try await library.requireThemeSelection(option)
+                                themeIndex = option.storageIndex
+                            }
+                        } label: {
+                            HStack {
+                                ReaderThemeTextureView(theme: option, isThumbnail: true)
+                                    .background(option.fallbackBackgroundColor)
+                                    .frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: 6))
+                                Text(option.title)
+                                Spacer()
+                                ReaderWallpaperBadge(isRequired: option.requiresProWallpaper)
+                                if themeIndex == option.storageIndex { Image(systemName: "checkmark").foregroundStyle(XiangseStyle.accent) }
+                            }
                         }
-                    } label: {
-                        HStack {
-                            ReaderThemeTextureView(theme: option, isThumbnail: true)
-                                .background(option.fallbackBackgroundColor)
-                                .frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: 6))
-                            Text(option.title)
-                            Spacer()
-                            ReaderWallpaperBadge(isRequired: option.requiresProWallpaper)
-                            if themeIndex == option.storageIndex { Image(systemName: "checkmark").foregroundStyle(XiangseStyle.accent) }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("reader.appearance.theme.\(option.storageIndex)")
+                        .accessibilityValue(themeIndex == option.storageIndex ? "已选择" : "未选择")
+                        .swipeActions {
+                            Button("删除", role: .destructive) {
+                                do { try library.deleteTheme(theme, selectedIndex: themeIndex) }
+                                catch { message = error.localizedDescription }
+                            }
                         }
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityIdentifier("reader.appearance.theme.\(option.storageIndex)")
-                    .accessibilityValue(themeIndex == option.storageIndex ? "已选择" : "未选择")
-                    .contextMenu {
-                        if let theme = library.themes.first(where: { $0.storageIndex == option.storageIndex }) {
+                        .contextMenu {
                             Button("导出 XMS 主题") {
                                 do {
                                     exportDocument = ReaderThemeDocument(data: try library.exportTheme(theme))
@@ -415,7 +417,7 @@ struct ReaderAppearanceManager: View {
                         }
                     }
                 }
-            } header: { sectionHeading("阅读主题") }
+            } header: { sectionHeading("已导入的背景与主题") }
         }
     }
 

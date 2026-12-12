@@ -35,7 +35,8 @@ struct LocalBookReaderView: View {
     @StateObject private var autoReadSession = ReaderAutoReadSession()
     @ObservedObject private var appearance = ReaderAppearanceLibrary.shared
     @State private var allowsDialogueHighlight = PremiumGate.current?.allows(.dialogueHighlight) ?? true
-    @State private var showsAppearanceManager = false
+    @State private var appearanceManagerMode: ReaderAppearanceManagerMode?
+    @State private var bookAppearanceDraft: ReaderBookAppearanceDraft?
     @State private var wallpaperPaywallFeature: PremiumFeature?
     @State private var wallpaperActionTask: Task<Void, Never>?
     @State private var showsChapterEditor = false
@@ -353,9 +354,12 @@ struct LocalBookReaderView: View {
             Button("确定", role: .cancel) { appearanceMessage = nil }
         } message: { Text(appearanceMessage ?? "") }
         .premiumPaywallSheet(feature: $wallpaperPaywallFeature)
-        .sheet(isPresented: $showsAppearanceManager) {
+        .sheet(item: $appearanceManagerMode) { mode in
             ReaderAppearanceManager(fontName: $preferences.fontName, themeIndex: $preferences.themeIndex,
-                                    bookPreferences: preferences)
+                                    mode: mode)
+        }
+        .sheet(item: $bookAppearanceDraft) { draft in
+            ReaderBookAppearanceEditor(draft: draft, preferences: preferences, appearance: appearance)
         }
         .sheet(isPresented: $showsChapterEditor) {
             LocalTXTChapterEditor(book: book, library: library) {
@@ -1124,7 +1128,9 @@ struct LocalBookReaderView: View {
                                 else { selectTheme(choice.theme) }
                             }, onOpenPageSettings: { open(.paging) }, onOpenLayoutSettings: { open(.layout) },
                             onOpenFontSettings: { open(.fonts) }, onOpenMoreSettings: { open(.interaction) },
-                            onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) })
+                            onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) },
+                            isBookAppearanceEnabled: preferences.isBookAppearanceEnabled,
+                            onOpenBookAppearance: preferences.isBookAppearanceAvailable ? { openBookAppearanceEditor() } : nil)
                     } else {
                         Text(pdfDisplayMode == .trimmed ? "已自动裁剪页面四周留白，点按页面可缩放查看。" : "PDF 保留原书版面，点按页面可缩放查看。")
                             .appChromeFont(size: 13)
@@ -1146,7 +1152,9 @@ struct LocalBookReaderView: View {
                         else { selectTheme(choice.theme) }
                     }, onOpenPageSettings: { open(.paging) }, onOpenLayoutSettings: { open(.layout) },
                     onOpenFontSettings: { open(.fonts) }, onOpenMoreSettings: { open(.interaction) },
-                    onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) })
+                    onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) },
+                    isBookAppearanceEnabled: preferences.isBookAppearanceEnabled,
+                    onOpenBookAppearance: preferences.isBookAppearanceAvailable ? { openBookAppearanceEditor() } : nil)
             }
         case .layout:
             VStack(spacing: 0) {
@@ -1162,7 +1170,7 @@ struct LocalBookReaderView: View {
         case .fonts:
             let selected = ReaderFontOption.normalizedFontName(preferences.fontName)
             VStack(spacing: 0) {
-                appearanceManagementButton
+                fontManagementButton
                 ReaderSettingsFontWeightStepper(fontWeight: $preferences.fontWeight)
                     .padding(.horizontal, AppSpacing.large)
                     .padding(.vertical, AppSpacing.compact)
@@ -1327,7 +1335,7 @@ struct LocalBookReaderView: View {
     }
     private var themeStrip: some View {
         VStack {
-            appearanceManagementButton
+            backgroundManagementButton
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 80))], spacing: 20) {
             ForEach(appearance.themeOptions) { option in
                 ReaderSettingsThemeSwatch(choice: .init(title: option.title, theme: option), isSelected: theme.id == option.id) {
@@ -1337,10 +1345,28 @@ struct LocalBookReaderView: View {
             }.padding(AppSpacing.large)
         }
     }
-    private var appearanceManagementButton: some View {
-        Button("导入与管理字体、背景", systemImage: "square.and.arrow.down") { showsAppearanceManager = true }
+    private var fontManagementButton: some View {
+        Button("导入与管理字体", systemImage: "square.and.arrow.down") { appearanceManagerMode = .fonts }
             .padding(AppSpacing.compact).foregroundStyle(ReadingChromeStyle.accent)
             .accessibilityIdentifier("reader.appearance.manage")
+    }
+    private var backgroundManagementButton: some View {
+        Button("导入与管理自定义背景", systemImage: "square.and.arrow.down") { appearanceManagerMode = .backgrounds }
+            .padding(AppSpacing.compact).foregroundStyle(ReadingChromeStyle.accent)
+            .accessibilityIdentifier("reader.appearance.manageBackgrounds")
+    }
+    private func openBookAppearanceEditor() {
+        wallpaperActionTask?.cancel()
+        wallpaperActionTask = Task {
+            do {
+                bookAppearanceDraft = try await preferences.editBookAppearance(using: appearance)
+            } catch is CancellationError {
+            } catch let required as PremiumRequiredError {
+                wallpaperPaywallFeature = required.feature
+            } catch {
+                appearanceMessage = error.localizedDescription
+            }
+        }
     }
     private func settingsAction(_ title: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {

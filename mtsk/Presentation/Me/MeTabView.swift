@@ -218,7 +218,9 @@ struct MeTabView: View {
 
 private struct ReaderSettingsPage: View {
     @ObservedObject private var appearance = ReaderAppearanceLibrary.shared
-    @State private var showsAppearanceManager = false
+    @State private var appearanceManagerMode: ReaderAppearanceManagerMode?
+    @State private var paywallFeature: PremiumFeature?
+    @State private var themeSelectionTask: Task<Void, Never>?
     @AppStorage("reader.theme.index") private var themeIndex = 0
     @AppStorage("tr_fontName") private var fontName = ""
     @AppStorage("tr_fontSize") private var fontSize = 20.0
@@ -249,12 +251,37 @@ private struct ReaderSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Button("导入与管理字体、背景") { showsAppearanceManager = true }
+                Picker("默认背景", selection: Binding(
+                    get: { appearance.theme(for: themeIndex).storageIndex },
+                    set: { nextIndex in
+                        let option = appearance.theme(for: nextIndex)
+                        guard option.storageIndex != themeIndex else { return }
+                        themeSelectionTask?.cancel()
+                        themeSelectionTask = Task {
+                            do {
+                                try await appearance.requireThemeSelection(option)
+                                themeIndex = option.storageIndex
+                            } catch is CancellationError {
+                            } catch let required as PremiumRequiredError {
+                                paywallFeature = required.feature
+                            } catch {}
+                        }
+                    }
+                )) {
+                    ForEach(appearance.themeOptions) { option in
+                        Text(option.title).tag(option.storageIndex)
+                    }
+                }
+                .accessibilityIdentifier("reader.settings.defaultBackground")
+                Button("自定义背景与 XMS 主题") { appearanceManagerMode = .backgrounds }
+                    .accessibilityIdentifier("reader.settings.manageBackgrounds")
                 Picker("字体", selection: $fontName) {
                     ForEach(appearance.fontOptions.filter { $0.fontName.isEmpty || UIFont(name: $0.fontName, size: 20) != nil }) { option in
                         Text(option.title).tag(option.fontName)
                     }
                 }
+                Button("字体管理") { appearanceManagerMode = .fonts }
+                    .accessibilityIdentifier("reader.settings.manageFonts")
                 HStack {
                     Text("字号")
                     Slider(value: $fontSize, in: ReaderTypographyLimits.fontSize, step: 1)
@@ -363,12 +390,14 @@ private struct ReaderSettingsPage: View {
             }
         }
         .appReadableListWidth()
-        .sheet(isPresented: $showsAppearanceManager) {
-            ReaderAppearanceManager(fontName: $fontName, themeIndex: $themeIndex)
+        .sheet(item: $appearanceManagerMode) { mode in
+            ReaderAppearanceManager(fontName: $fontName, themeIndex: $themeIndex, mode: mode)
         }
         .sheet(isPresented: $showsTapZoneEditor) {
             ReaderTapZoneEditor()
         }
+        .premiumPaywallSheet(feature: $paywallFeature)
+        .onDisappear { themeSelectionTask?.cancel() }
         .inkScrollBackground()
         .navigationTitle("文本阅读")
         .pageLifecycleLog("ReaderSettingsPage") {

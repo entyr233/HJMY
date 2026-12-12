@@ -69,7 +69,7 @@ struct AppearanceManagerSheet: ViewModifier {
                 ReaderAppearanceManager(
                     fontName: fontName ?? $defaultFontName,
                     themeIndex: themeIndex ?? $defaultThemeIndex,
-                    bookPreferences: bookPreferences
+                    mode: .fonts
                 )
             }
     }

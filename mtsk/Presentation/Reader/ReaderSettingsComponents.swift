@@ -66,6 +66,8 @@ struct ReaderQuickSettingsPanel: View {
     let onOpenFontSettings: () -> Void
     let onOpenMoreSettings: () -> Void
     let onBrightnessChange: (Double) -> Void
+    var isBookAppearanceEnabled: Bool = false
+    var onOpenBookAppearance: (() -> Void)? = nil
 
     @ViewBuilder
     var body: some View {
@@ -117,6 +119,36 @@ struct ReaderQuickSettingsPanel: View {
                 commitsOnRelease: false,
                 accessibilityLabel: "亮度"
             )
+
+            if let onOpenBookAppearance {
+                Button {
+                    AppHaptics.light()
+                    onOpenBookAppearance()
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("本书阅读方案")
+                            .appChromeFont(size: 14, weight: .medium)
+                            .foregroundStyle(ReadingChromeStyle.onChrome(0.85))
+                        Spacer()
+                        if PremiumGate.current?.isEnforced == true {
+                            PremiumFeatureBadge()
+                        }
+                        Text(isBookAppearanceEnabled ? "已启用" : "跟随全局")
+                            .appChromeFont(size: 13, weight: isBookAppearanceEnabled ? .medium : .regular)
+                            .foregroundStyle(isBookAppearanceEnabled ? InkReader.accent : InkReader.tertiary)
+                        Image(systemName: "chevron.right")
+                            .appChromeFont(size: 11, weight: .bold)
+                            .foregroundStyle(InkReader.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(InkReader.fill))
+                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(InkReaderPressStyle())
+                .accessibilityIdentifier("reader.bookAppearance.open")
+            }
         }
         .padding(.horizontal, 22)
         .padding(.top, 18)
@@ -192,6 +224,36 @@ struct ReaderQuickSettingsPanel: View {
             )
             .padding(.horizontal, AppSpacing.large)
             .padding(.vertical, 10)
+
+            if let onOpenBookAppearance {
+                ReaderSettingsDivider()
+                Button {
+                    AppHaptics.light()
+                    onOpenBookAppearance()
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("本书阅读方案")
+                            .appChromeFont(size: 15, weight: .medium)
+                            .foregroundStyle(ReadingChromeStyle.iconTint)
+                        Spacer()
+                        if PremiumGate.current?.isEnforced == true {
+                            PremiumFeatureBadge()
+                        }
+                        Text(isBookAppearanceEnabled ? "已启用" : "跟随全局")
+                            .appChromeFont(size: 13)
+                            .foregroundStyle(isBookAppearanceEnabled ? ReaderSettingsStyle.accent : .secondary)
+                        Image(systemName: "chevron.right")
+                            .appChromeFont(size: 11, weight: .semibold)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, AppSpacing.large)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 46)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("reader.bookAppearance.open")
+            }
         }
         // 宽屏（iPad/横屏）上控件保持手机比例居中，底色仍铺满。
         .frame(maxWidth: 560)
