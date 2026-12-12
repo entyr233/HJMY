@@ -98,10 +98,11 @@ struct ReaderQuickSettingsPanel: View {
                 onSelect: onThemeSelect
             )
 
-            HStack(spacing: 10) {
-                inkPill("字体样式", action: onOpenFontSettings)
+            HStack(spacing: 8) {
+                inkPill("翻页", action: onOpenPageSettings)
                 inkPill("排版", action: onOpenLayoutSettings)
-                inkPill("翻页方式", action: onOpenPageSettings)
+                inkPill("字体", action: onOpenFontSettings)
+                inkPill("交互", action: onOpenMoreSettings)
             }
 
             InkCapsuleSlider(
@@ -132,6 +133,8 @@ struct ReaderQuickSettingsPanel: View {
             HStack(spacing: 3) {
                 Text(title)
                     .appChromeFont(size: 14, weight: .medium)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Image(systemName: "chevron.right")
                     .appChromeFont(size: 10, weight: .bold)
                     .foregroundStyle(InkReader.tertiary)
@@ -643,7 +646,7 @@ struct ReaderSettingsModeRow: View {
                 inkTile(title: "翻页", systemImage: "book.pages", action: onOpenPageSettings)
                 inkTile(title: "排版", systemImage: "text.alignleft", action: onOpenLayoutSettings)
                 inkTile(title: "字体", systemImage: "textformat", action: onOpenFontSettings)
-                inkTile(title: "更多", systemImage: "slider.horizontal.3", action: onOpenMoreSettings)
+                inkTile(title: "交互", systemImage: "hand.tap", action: onOpenMoreSettings)
             }
         } else {
             classicBody
@@ -681,7 +684,7 @@ struct ReaderSettingsModeRow: View {
             ReaderSettingsVerticalDivider()
             segmentButton(title: "字体", accent: false, action: onOpenFontSettings)
             ReaderSettingsVerticalDivider()
-            segmentButton(title: "更多>", accent: true, action: onOpenMoreSettings)
+            segmentButton(title: "交互", accent: false, action: onOpenMoreSettings)
         }
         .frame(height: 48)
         .background(
@@ -1308,6 +1311,39 @@ struct ReaderNumericValueField: View {
     }
 }
 
+/// 排版面板顶部分段：正文 / 标题 / 页眉页脚。
+enum ReaderTypographySection: String, CaseIterable, Identifiable {
+    case body
+    case title
+    case headerFooter
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .body: return "正文"
+        case .title: return "标题"
+        case .headerFooter: return "页眉页脚"
+        }
+    }
+}
+
+struct ReaderTypographySectionPicker: View {
+    @Binding var selection: ReaderTypographySection
+    @Environment(\.colorScheme) private var inheritedScheme
+
+    var body: some View {
+        Picker("排版分区", selection: $selection) {
+            ForEach(ReaderTypographySection.allCases) { section in
+                Text(section.title).tag(section)
+            }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("reader.typography.sectionPicker")
+        .environment(\.colorScheme, AppSkinBehavior.active.readerFollowsThemeColorScheme ? inheritedScheme : .dark)
+    }
+}
+
 /// Shared online/local typography controls. Every tap commits one bounded reflow.
 struct ReaderTypographyAdjustmentRows: View {
     @ObservedObject var preferences: ReaderPreferencesStore
@@ -1315,69 +1351,42 @@ struct ReaderTypographyAdjustmentRows: View {
     var bookID: String? = nil
     var viewportInsets = EdgeInsets()
     var allowsDialogueHighlight = true
+    var selectedSection: Binding<ReaderTypographySection>? = nil
     @Environment(\.colorScheme) private var inheritedScheme
+    @State private var internalSection: ReaderTypographySection = .body
     @State private var paywallFeature: PremiumFeature?
     @State private var premiumMessage: String?
 
+    private var activeSection: ReaderTypographySection {
+        selectedSection?.wrappedValue ?? internalSection
+    }
+
+    private var isPerBookAppearance: Bool {
+        preferences.bookAppearanceIsDark != nil
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            sectionTitle("排版算法")
-            typesetStylePicker
-            if let bookID {
-                if allowsDialogueHighlight {
-                    sectionTitle("对话高亮")
-                    ReaderDialogueHighlightControls(preferences: preferences, bookID: bookID, theme: theme)
-                } else {
-                    dialogueHighlightUpgrade
-                }
+            if selectedSection == nil {
+                ReaderTypographySectionPicker(selection: $internalSection)
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
             }
-            sectionTitle("正文")
-            row("字号", \.fontSize, ReaderTypographyLimits.fontSize)
-            row("字距", \.wordSpacing, ReaderTypographyLimits.wordSpacing, step: 0.5)
-            row("行距", \.lineSpacing, 0...20)
-            row("段距", \.paragraphSpacing, 0...40)
-            row("首行缩进", \.headIndentCharacters, ReaderTypographyLimits.headIndentCharacters)
-            row("左右边距", \.horizontalPadding, ReaderTypographyLimits.horizontalPadding, step: 2)
-            row("上边距", \.topMargin, ReaderTypographyLimits.topMargin)
-            row("下边距", \.bottomMargin, ReaderTypographyLimits.bottomMargin)
-            row("字重", \.fontWeight, ReaderTypographyLimits.fontWeight)
-            sectionTitle("页眉页脚位置")
-            ReaderPageInfoPreview(preferences: preferences, theme: theme, viewportInsets: viewportInsets)
-            ReaderHeaderTypographyControls(fontSize: $preferences.headerFontSize, fontWeight: $preferences.headerFontWeight)
-            row("页眉上边距", \.widgetTitleTop, ReaderTypographyLimits.widgetTitleTop)
-            row("页眉左边距", \.widgetTitleLeft, 0...200)
-            row("页脚下边距", \.widgetBottom, ReaderTypographyLimits.widgetBottom)
-            row("页脚左边距", \.widgetLeft, 0...200)
-            row("页脚右边距", \.widgetRight, 0...200)
-            Text("负数让页眉上移、页脚下移，直到页面边缘。")
-                .appChromeFont(size: 11)
-                .foregroundStyle(ReadingChromeStyle.onChrome(0.5))
-            sectionTitle("标题")
-            Picker("标题对齐", selection: $preferences.titleAlignmentRaw) {
-                Text("靠左").tag(0)
-                Text("居中").tag(1)
-                Text("靠右").tag(2)
-            }.pickerStyle(.segmented)
-            row("标题大小（相对正文）", \.titleFontSizeOffset, ReaderTypographyLimits.titleFontSizeOffset)
-            row("标题字距", \.titleWordSpacing, ReaderTypographyLimits.wordSpacing, step: 0.5)
-            row("标题行距", \.titleLineSpacing, 0...24)
-            row("标题段距", \.titleParagraphSpacing, 0...28)
-            row("标题字重", \.titleFontWeight, 0...6)
-            sectionTitle("页内信息")
-            Group {
-                pageInfoToggle("显示章节标题", $preferences.showChapterTitle, id: "showChapterTitle")
-                pageInfoToggle("显示章节页进度", $preferences.showChapterProgress, id: "showChapterProgress")
-                pageInfoToggle("显示全书百分比进度", $preferences.showBookProgress, id: "showBookProgress")
-                pageInfoToggle("显示时间", $preferences.showTime, id: "showTime")
-                pageInfoToggle("显示电池", $preferences.showBatteryView, id: "showBatteryView")
-                pageInfoToggle("显示电池电量", $preferences.showBatteryLabel, id: "showBatteryLabel")
+            if isPerBookAppearance {
+                Text("当前书籍已启用独立外观，排版修改仅对本书生效。")
+                    .appChromeFont(size: 11)
+                    .foregroundStyle(ReaderSettingsStyle.accent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 8)
             }
-            sectionTitle("系统状态栏")
-            ReaderStatusBarSettings()
-            Text("控制系统时间、信号和电量，与上方的页内信息开关独立。")
-                .appChromeFont(size: 11)
-                .foregroundStyle(ReadingChromeStyle.onChrome(0.5))
-                .padding(.top, 6)
+            switch activeSection {
+            case .body:
+                bodyTypographySection
+            case .title:
+                titleTypographySection
+            case .headerFooter:
+                headerFooterTypographySection
+            }
         }
         // Classic chrome stays dark even over a light reading background.
         // Keep native picker labels legible without changing the system bar.
@@ -1386,6 +1395,97 @@ struct ReaderTypographyAdjustmentRows: View {
         .alert("对话高亮", isPresented: Binding(get: { premiumMessage != nil }, set: { if !$0 { premiumMessage = nil } })) {
             Button("确定", role: .cancel) { premiumMessage = nil }
         } message: { Text(premiumMessage ?? "") }
+    }
+
+    @ViewBuilder
+    private var bodyTypographySection: some View {
+        sectionTitle("排版算法")
+        typesetStylePicker
+        if let bookID {
+            if allowsDialogueHighlight {
+                sectionTitle("对话高亮")
+                ReaderDialogueHighlightControls(preferences: preferences, bookID: bookID, theme: theme)
+            } else {
+                dialogueHighlightUpgrade
+            }
+        }
+        sectionTitle(isPerBookAppearance ? "正文（仅本书）" : "正文")
+        Picker("正文对齐", selection: $preferences.alignmentRaw) {
+            Text("左对齐").tag(0)
+            Text("居中").tag(1)
+            Text("右对齐").tag(2)
+            Text("两端对齐").tag(3)
+        }
+        .pickerStyle(.segmented)
+        .padding(.bottom, 6)
+        .accessibilityIdentifier("reader.typography.bodyAlignment")
+        Group {
+            row("字号", \.fontSize, ReaderTypographyLimits.fontSize)
+            row("行距", \.lineSpacing, 0...20)
+            row("段距", \.paragraphSpacing, 0...40)
+            row("字距", \.wordSpacing, ReaderTypographyLimits.wordSpacing, step: 0.5)
+            row("首行缩进", \.headIndentCharacters, ReaderTypographyLimits.headIndentCharacters)
+        }
+        Group {
+            row("字重", \.fontWeight, ReaderTypographyLimits.fontWeight)
+            row("左右边距", \.horizontalPadding, ReaderTypographyLimits.horizontalPadding, step: 2)
+            row("上边距", \.topMargin, ReaderTypographyLimits.topMargin)
+            row("下边距", \.bottomMargin, ReaderTypographyLimits.bottomMargin)
+        }
+    }
+
+    @ViewBuilder
+    private var titleTypographySection: some View {
+        sectionTitle(isPerBookAppearance ? "标题（仅本书）" : "标题")
+        Picker("标题对齐", selection: $preferences.titleAlignmentRaw) {
+            Text("靠左").tag(0)
+            Text("居中").tag(1)
+            Text("靠右").tag(2)
+        }
+        .pickerStyle(.segmented)
+        .padding(.bottom, 6)
+        .accessibilityIdentifier("reader.typography.titleAlignment")
+        row("标题大小（相对正文）", \.titleFontSizeOffset, ReaderTypographyLimits.titleFontSizeOffset)
+        row("标题字重", \.titleFontWeight, 0...6)
+        row("标题行距", \.titleLineSpacing, 0...24)
+        row("标题段距", \.titleParagraphSpacing, 0...28)
+        row("标题字距", \.titleWordSpacing, ReaderTypographyLimits.wordSpacing, step: 0.5)
+    }
+
+    @ViewBuilder
+    private var headerFooterTypographySection: some View {
+        ReaderPageInfoPreview(preferences: preferences, theme: theme, viewportInsets: viewportInsets)
+            .padding(.top, 12)
+        sectionTitle("页眉页脚")
+        Group {
+            pageInfoToggle("显示章节标题", $preferences.showChapterTitle, id: "showChapterTitle")
+            pageInfoToggle("显示章节页进度", $preferences.showChapterProgress, id: "showChapterProgress")
+            pageInfoToggle("显示全书百分比进度", $preferences.showBookProgress, id: "showBookProgress")
+            pageInfoToggle("显示时间", $preferences.showTime, id: "showTime")
+            pageInfoToggle("显示电池", $preferences.showBatteryView, id: "showBatteryView")
+            pageInfoToggle("显示电池电量", $preferences.showBatteryLabel, id: "showBatteryLabel")
+        }
+        sectionTitle("页眉字体与边距")
+        ReaderHeaderTypographyControls(fontSize: $preferences.headerFontSize, fontWeight: $preferences.headerFontWeight)
+        Group {
+            row("页眉上边距", \.widgetTitleTop, ReaderTypographyLimits.widgetTitleTop)
+            row("页眉左边距", \.widgetTitleLeft, 0...200)
+            row("页脚下边距", \.widgetBottom, ReaderTypographyLimits.widgetBottom)
+            row("页脚左边距", \.widgetLeft, 0...200)
+            row("页脚右边距", \.widgetRight, 0...200)
+            Text("负数让页眉上移、页脚下移，直到页面边缘。")
+                .appChromeFont(size: 11)
+                .foregroundStyle(ReadingChromeStyle.onChrome(0.5))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 4)
+        }
+        sectionTitle("系统状态栏")
+        ReaderStatusBarSettings()
+        Text("控制系统时间、信号和电量，与上方的页眉页脚开关独立。")
+            .appChromeFont(size: 11)
+            .foregroundStyle(ReadingChromeStyle.onChrome(0.5))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 6)
     }
 
     private var dialogueHighlightUpgrade: some View {

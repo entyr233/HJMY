@@ -6,6 +6,7 @@ enum ReaderPanel: String, Identifiable {
     case typography
     case fonts
     case theme
+    case interaction
     case catalog
     case sourceSwitch
     case tutorial
@@ -23,6 +24,7 @@ enum ReaderPanel: String, Identifiable {
         case .fonts: return "字体选择"
         case .paging: return "翻页方式"
         case .theme: return "主题与背景"
+        case .interaction: return "交互"
         case .tools: return "更多"
         case .speech: return "听书"
         case .cache: return "缓存"
@@ -34,7 +36,7 @@ enum ReaderPanel: String, Identifiable {
     }
 
     var isSettingsDetail: Bool {
-        [.typography, .fonts, .paging, .theme, .tools].contains(self)
+        [.typography, .fonts, .paging, .theme, .interaction, .tools].contains(self)
     }
 }
 

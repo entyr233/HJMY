@@ -135,6 +135,14 @@ public struct ReaderSwipeGestureConfiguration: Equatable, Sendable {
     public var hasHorizontalAction: Bool {
         left != .none || right != .none
     }
+
+    public var activeSummaryText: String {
+        let pairs: [(ReaderSwipeDirection, ReaderSwipeGestureAction)] = [
+            (.up, up), (.down, down), (.left, left), (.right, right)
+        ].filter { $0.1 != .none }
+        guard !pairs.isEmpty else { return "均保持默认翻页" }
+        return pairs.map { "\($0.0.title)：\($0.1.title)" }.joined(separator: " · ")
+    }
 }
 
 public enum ReaderSwipeGesturePolicy {
@@ -322,6 +330,54 @@ struct ReaderSwipeGestureEditor: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
+        }
+    }
+}
+
+/// 交互面板内实时展示四向滑动手势绑定摘要。
+struct ReaderSwipeGestureSummaryGrid: View {
+    @AppStorage(ReaderSwipeDirection.up.storageKey) private var upActionRaw = ReaderSwipeGestureAction.none.rawValue
+    @AppStorage(ReaderSwipeDirection.down.storageKey) private var downActionRaw = ReaderSwipeGestureAction.none.rawValue
+    @AppStorage(ReaderSwipeDirection.left.storageKey) private var leftActionRaw = ReaderSwipeGestureAction.none.rawValue
+    @AppStorage(ReaderSwipeDirection.right.storageKey) private var rightActionRaw = ReaderSwipeGestureAction.none.rawValue
+
+    private var configuration: ReaderSwipeGestureConfiguration {
+        ReaderSwipeGestureConfiguration(
+            up: ReaderSwipeGestureConfiguration.resolvedAction(from: upActionRaw),
+            down: ReaderSwipeGestureConfiguration.resolvedAction(from: downActionRaw),
+            left: ReaderSwipeGestureConfiguration.resolvedAction(from: leftActionRaw),
+            right: ReaderSwipeGestureConfiguration.resolvedAction(from: rightActionRaw)
+        )
+    }
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+            ForEach(ReaderSwipeDirection.allCases) { direction in
+                let action = configuration.action(for: direction)
+                let isConfigured = action != .none
+                HStack(spacing: 6) {
+                    Text(direction.title)
+                        .appChromeFont(size: 12, weight: .medium)
+                        .foregroundStyle(ReadingChromeStyle.onChrome(0.58))
+                    Spacer(minLength: 4)
+                    Text(action.title)
+                        .appChromeFont(size: 12, weight: isConfigured ? .semibold : .regular)
+                        .foregroundStyle(isConfigured ? ReaderSettingsStyle.accent : ReadingChromeStyle.onChrome(0.75))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(isConfigured ? ReaderSettingsStyle.accent.opacity(0.10) : ReadingChromeStyle.wellFill)
+                )
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(direction.title)，\(action.title)")
+            }
+        }
+        .onAppear {
+            ReaderSwipeGestureConfiguration.migrateLegacyPopGestureIfNeeded()
         }
     }
 }
