@@ -79,8 +79,23 @@ public struct ReaderSwipeGestureConfiguration: Equatable, Sendable {
         return ReaderSwipeGestureAction(rawValue: rawValue) ?? .none
     }
 
+    private static let legacyPopMigrationKey = "reader.swipeGesture.migratedLegacyPop.v1"
+
+    /// 一次性保留老用户此前显式开启「始终允许边缘返回」（r_popGestureType == 2）的右滑退出习惯；
+    /// 新用户、默认 guarded 模式或已主动配置过「右拉」的用户均不受影响。
+    public static func migrateLegacyPopGestureIfNeeded(defaults: UserDefaults = .standard) {
+        guard !defaults.bool(forKey: legacyPopMigrationKey) else { return }
+        defaults.set(true, forKey: legacyPopMigrationKey)
+        guard defaults.object(forKey: ReaderSwipeDirection.right.storageKey) == nil else { return }
+        if let legacyMode = defaults.object(forKey: "r_popGestureType") as? Int,
+           legacyMode == 2 {
+            defaults.set(ReaderSwipeGestureAction.exitReader.rawValue, forKey: ReaderSwipeDirection.right.storageKey)
+        }
+    }
+
     public static func current(defaults: UserDefaults = .standard) -> Self {
-        Self(
+        migrateLegacyPopGestureIfNeeded(defaults: defaults)
+        return Self(
             up: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.up.storageKey)),
             down: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.down.storageKey)),
             left: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.left.storageKey)),
@@ -229,7 +244,7 @@ struct ReaderSwipeGestureEditor: View {
             } header: {
                 Text("正文滑动手势")
             } footer: {
-                Text("默认右拉保持系统右滑退出阅读，其余方向为「无须处理」且不干扰原有翻页。将任意方向设为具体功能后，在隐藏菜单且非选字状态下朝对应方向滑动正文即可触发。")
+                Text("默认均为「无须处理」，保持原有翻页与滚动行为，不再触发隐式边缘或底部退出。设为具体功能后，在隐藏工具栏且非选字状态下朝对应方向滑动正文即可触发；展开工具栏时仍可通过左上角返回、顶部下滑或左侧右滑退出阅读。")
             }
 
             if let onShowTutorial {
@@ -243,7 +258,7 @@ struct ReaderSwipeGestureEditor: View {
             }
 
             Section {
-                Button("恢复默认设置", role: .destructive) {
+                Button("全部重置为无须处理", role: .destructive) {
                     upActionRaw = ReaderSwipeGestureAction.none.rawValue
                     downActionRaw = ReaderSwipeGestureAction.none.rawValue
                     leftActionRaw = ReaderSwipeGestureAction.none.rawValue
@@ -264,6 +279,7 @@ struct ReaderSwipeGestureEditor: View {
             }
         }
         .onAppear {
+            ReaderSwipeGestureConfiguration.migrateLegacyPopGestureIfNeeded()
             normalizeLegacyStoredValues()
         }
     }
@@ -292,11 +308,7 @@ struct ReaderSwipeGestureEditor: View {
         VStack(alignment: .leading, spacing: 4) {
             Picker(direction.title, selection: pickerBinding) {
                 ForEach(availableActions) { action in
-                    if direction == .right && action == .none {
-                        Text("默认（右滑退出）").tag(action.rawValue)
-                    } else {
-                        Text(action.title).tag(action.rawValue)
-                    }
+                    Text(action.title).tag(action.rawValue)
                 }
             }
             .accessibilityIdentifier("reader.swipeGesture.\(direction.rawValue)")
@@ -305,24 +317,8 @@ struct ReaderSwipeGestureEditor: View {
                 Text("当前已设为「\(selected.title)」，本地书籍中会自动忽略；可在此改为其他功能。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else if direction == .right {
-                if selected == .none {
-                    Text("默认由系统右滑返回退出阅读；改为其他功能后将接管正文右拉。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else if selected != .exitReader {
-                    Text(conflicts
-                         ? "已覆盖默认右滑退出；当前为左右翻页，正文右拉将优先触发「\(selected.title)」（仍可点按翻页）。"
-                         : "已覆盖默认右滑退出，正文右拉将执行「\(selected.title)」。")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                } else if conflicts {
-                    Text("当前翻页模式下将优先响应「退出阅读」，翻页可使用点击区域。")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
             } else if conflicts {
-                Text("当前翻页模式下将优先响应此手势，翻页可使用点击区域。")
+                Text("当前翻页模式下将优先响应「\(selected.title)」，翻页可使用点击区域。")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }

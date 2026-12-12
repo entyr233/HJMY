@@ -223,7 +223,6 @@ private struct ReaderScreen: View {
     @State private var wallpaperActionTask: Task<Void, Never>?
     @State private var showsContentFilter = false
     @State private var showsSwipeGestureEditor = false
-    @AppStorage(ReaderSwipeDirection.right.storageKey) private var rightSwipeActionRaw = ReaderSwipeGestureAction.none.rawValue
     @State private var showsBookFanjianDialog = false
     /// 听书进度与当前阅读位置不在同一章时，让用户选从哪里听（参照 Kindle/Audible 的 Whispersync 做法）。
     @State private var readAloudPositionChoice: ReadAloudPositionChoice?
@@ -475,11 +474,6 @@ private struct ReaderScreen: View {
     private var statusBarStatus: Int {
         get { readerPreferences.statusBarStatus }
         nonmutating set { readerPreferences.statusBarStatus = newValue }
-    }
-
-    private var popGestureType: Int {
-        get { readerPreferences.popGestureType }
-        nonmutating set { readerPreferences.popGestureType = newValue }
     }
 
     private var showTime: Bool {
@@ -878,11 +872,10 @@ private struct ReaderScreen: View {
                 Task { await showToast("已复制") }
             }
         }
-        // 工具栏显示时，正文区域手势负责返回（包括最左侧边缘）。
-        // 关闭系统 pop，避免同一滑动又 pop 又 dismiss 而跨过原入口。
-        // 不另盖一层视图截手势，左边缘的点按照常翻页。
+        // 文本阅读器隐藏工具栏时的所有四向手势统一由「手势操作」控制，不启用系统边缘/全屏右滑返回；
+        // 工具栏显示时，由 ReaderChromeInteractionSurface 与顶部下拉提供返回手势。
         .hidesNavigationBarCompat(
-            allowsBackGesture: allowsReaderBackGesture && barsHidden && !customRightSwipeOverridesBackGesture,
+            allowsBackGesture: false,
             interactiveClose: bookInteractiveCloseAction
         )
         .alert("加入书架失败", isPresented: Binding(
@@ -1346,12 +1339,8 @@ private struct ReaderScreen: View {
                         viewportInsets: activeWindowSafeAreaInsets,
                         isViewportReady: hasMeasuredViewport,
                         defersAdjacentPagination: readerPreferences.isAdjustingTypography,
-                        allowsSwipeUpExit: allowsReaderSwipeUpExit,
-                        onSwipeUpExit: {
-                            // 回调是异步投递的，抬手后状态可能已变（唤出菜单、开面板）。
-                            guard allowsReaderSwipeUpExit else { return }
-                            exitReader(reason: "swipeUpFromBottom")
-                        },
+                        allowsSwipeUpExit: false,
+                        onSwipeUpExit: {},
                         allowsCustomSwipeGestures: allowsCustomReaderSwipeGestures,
                         onCustomSwipeGesture: { direction, action in
                             guard allowsCustomReaderSwipeGestures else { return }
@@ -1657,19 +1646,6 @@ private struct ReaderScreen: View {
         dismiss()
     }
 
-    /// 底部上滑退出：只在工具栏收起、左右平移/仿真模式下生效，见 ReaderSwipeUpExitPolicy。
-    private var allowsReaderSwipeUpExit: Bool {
-        ReaderSwipeUpExitPolicy.isEnabled(
-            isChromeVisible: !barsHidden,
-            hasActivePanel: activePanel != nil || renderedPanel != nil,
-            hasBlockingIssue: blockingIssue != nil,
-            isBusy: viewModel.isSwitchingSource || isPreparingReaderExport,
-            didRequestExit: didRequestReaderExit,
-            popGestureMode: ReaderPopGestureMode(rawValue: popGestureType) ?? .always,
-            turnPageType: readerPreferences.turnPageType
-        )
-    }
-
     /// 正文四向拉动自定义手势：仅在工具栏收起、无面板和无阻塞异常时启用。
     private var allowsCustomReaderSwipeGestures: Bool {
         barsHidden
@@ -1680,11 +1656,6 @@ private struct ReaderScreen: View {
             && !viewModel.isSwitchingSource
             && !isPreparingReaderExport
             && !didRequestReaderExit
-    }
-
-    private var customRightSwipeOverridesBackGesture: Bool {
-        let action = ReaderSwipeGestureConfiguration.resolvedAction(from: rightSwipeActionRaw)
-        return action != .none && action != .exitReader
     }
 
     private func handleCustomSwipeGesture(_ direction: ReaderSwipeDirection, action: ReaderSwipeGestureAction) {
@@ -1710,16 +1681,14 @@ private struct ReaderScreen: View {
         }
     }
 
+    /// 工具栏展开时允许顶部下拉与左侧右滑返回；隐藏工具栏时由四向自定义手势统一接管。
     private var allowsReaderBackGesture: Bool {
-        guard activePanel == nil, blockingIssue == nil,
-              !viewModel.isSwitchingSource, !viewModel.isAddingToBookshelf,
-              !isPreparingReaderExport,
-              !didRequestReaderExit else { return false }
-        switch ReaderPopGestureMode(rawValue: popGestureType) ?? .always {
-        case .disabled: return false
-        case .guarded: return !barsHidden
-        case .always: return true
-        }
+        activePanel == nil
+            && blockingIssue == nil
+            && !viewModel.isSwitchingSource
+            && !viewModel.isAddingToBookshelf
+            && !isPreparingReaderExport
+            && !didRequestReaderExit
     }
 
     private var sourceSwitchProgressOverlay: some View {
@@ -5073,17 +5042,6 @@ private struct ReaderScreen: View {
         guard activePanel == nil else { return nil }
         guard let issue = viewModel.issue, issue.presentation == .banner else { return nil }
         return issue
-    }
-
-    private var popGestureTypeTitle: String {
-        switch popGestureType {
-        case 0:
-            return "禁用"
-        case 1:
-            return "工具栏显示后返回"
-        default:
-            return "始终允许边缘返回"
-        }
     }
 
     @ViewBuilder

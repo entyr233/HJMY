@@ -159,9 +159,9 @@ struct LocalBookReaderView: View {
         usesPageControls ? Double(chapter) / Double(max(chapterCount - 1, 1)) :
             (Double(chapter) + progression) / Double(max(chapterCount, 1))
     }
+    /// 工具栏展开时允许顶部下拉与左侧右滑退出；隐藏工具栏时由四向自定义手势统一接管。
     private var allowsReturn: Bool {
-        let mode = ReaderPopGestureMode(rawValue: preferences.popGestureType) ?? .guarded
-        return mode != .disabled && (mode == .always || barsVisible)
+        barsVisible && panel == nil && !isClosingEPUB
     }
 
     @State private var viewportSafeAreaInsets = EdgeInsets()
