@@ -36,29 +36,54 @@ struct SpeechRole: Identifiable, Codable, Equatable, Sendable {
 
     var attributionNames: [String] { primaryNames + (aliases ?? []) }
 
-    func profile(in profiles: [TTSProviderProfile], fallback: TTSProviderProfile) -> TTSProviderProfile? {
-        if manuallyConfigured != true, let chosen = castVoices?[fallback.id.uuidString] {
-            var result = fallback
+    func profile(
+        in profiles: [TTSProviderProfile],
+        fallback: TTSProviderProfile,
+        officialServiceConfigured: Bool = OfficialReaderSpeechWebsite.isConfigured(),
+        allowsCustomThirdParty: Bool = true,
+        secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared
+    ) -> TTSProviderProfile? {
+        let effectiveFallback: TTSProviderProfile
+        if fallback.isOfficial && !officialServiceConfigured {
+            effectiveFallback = SpeechRoleConfiguration.nonOfficialFallback(
+                in: profiles,
+                allowsCustomThirdParty: allowsCustomThirdParty,
+                secureStore: secureStore
+            )
+        } else {
+            effectiveFallback = fallback
+        }
+        if manuallyConfigured != true, let chosen = castVoices?[effectiveFallback.id.uuidString] {
+            var result = effectiveFallback
             result.voice = chosen
             return result
         }
-        if fallback.isOfficial && (followsOfficialCast || (officialVoiceConfirmed == true && profileID == nil && voice.isEmpty)) {
-            var official = fallback
+        if officialServiceConfigured && effectiveFallback.isOfficial && (followsOfficialCast || (officialVoiceConfirmed == true && profileID == nil && voice.isEmpty)) {
+            var official = effectiveFallback
             if let officialVoice { official.voice = officialVoice }
             return official
         }
         var result: TTSProviderProfile
+        var fellBackFromUnavailableOfficial = false
         if let profileID {
-            if let configured = profiles.first(where: { $0.id == profileID && $0.isEnabled }) {
-                result = configured
+            if profileID == OfficialTTSConfig.profileID && !officialServiceConfigured {
+                result = effectiveFallback
+                fellBackFromUnavailableOfficial = true
+            } else if let configured = profiles.first(where: { $0.id == profileID && $0.isEnabled }) {
+                if configured.isOfficial && !officialServiceConfigured {
+                    result = effectiveFallback
+                    fellBackFromUnavailableOfficial = true
+                } else {
+                    result = configured
+                }
             } else if profileID == TTSProviderProfile.defaultSystem.id {
                 // The built-in offline engine has no credentials and remains available without a saved preset.
                 result = .defaultSystem
             } else { return nil }
         } else {
-            result = fallback
+            result = effectiveFallback
         }
-        if !voice.isEmpty { result.voice = voice }
+        if !fellBackFromUnavailableOfficial, !voice.isEmpty { result.voice = voice }
         if usesAgeAdjustment == true, result.kind == .system {
             let age = manuallyConfigured == true ? traits?.age : automaticVoiceAge ?? traits?.age
             switch age {
@@ -266,16 +291,66 @@ struct SpeechRoleConfiguration: Codable, Equatable, Sendable {
         listeningMode != .single && (castProfileID != fallback.id || fallback.kind == .system)
     }
 
-    func profile(for roleID: UUID?, profiles: [TTSProviderProfile], fallback: TTSProviderProfile) -> TTSProviderProfile? {
+    static func nonOfficialFallback(
+        in profiles: [TTSProviderProfile],
+        allowsCustomThirdParty: Bool = true,
+        secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared
+    ) -> TTSProviderProfile {
+        if let custom = profiles.first(where: {
+            TTSProfileStore.isUsableCustomProfile(
+                $0,
+                allowsCustomThirdParty: allowsCustomThirdParty,
+                secureStore: secureStore
+            )
+        }) {
+            return custom
+        }
+        return profiles.first(where: { $0.kind == .system && $0.isEnabled })
+            ?? profiles.first(where: { $0.kind == .system })
+            ?? .defaultSystem
+    }
+
+    func profile(
+        for roleID: UUID?,
+        profiles: [TTSProviderProfile],
+        fallback: TTSProviderProfile,
+        officialServiceConfigured: Bool = OfficialReaderSpeechWebsite.isConfigured(),
+        allowsCustomThirdParty: Bool = true,
+        secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared
+    ) -> TTSProviderProfile? {
+        let effectiveFallback: TTSProviderProfile
+        if fallback.isOfficial && !officialServiceConfigured {
+            effectiveFallback = Self.nonOfficialFallback(
+                in: profiles,
+                allowsCustomThirdParty: allowsCustomThirdParty,
+                secureStore: secureStore
+            )
+        } else {
+            effectiveFallback = fallback
+        }
         if listeningMode == .single {
-            var profile = fallback
-            if singleProfileID == fallback.id, let singleVoice { profile.voice = singleVoice }
+            var profile = effectiveFallback
+            if singleProfileID == effectiveFallback.id,
+               !(singleProfileID == OfficialTTSConfig.profileID && !officialServiceConfigured),
+               let singleVoice {
+                profile.voice = singleVoice
+            }
             return profile
         }
         let role = roleID.flatMap { id in roles.first { $0.id == id } } ?? narrator
-        if listeningMode == .multiple, castProfileID == fallback.id, !fallback.isOfficial, fallback.kind != .system,
-           role.followsOfficialCast, role.castVoices?[fallback.id.uuidString] == nil { return fallback }
-        return role.profile(in: profiles, fallback: fallback)
+        let effectiveCastMatchesFallback = castProfileID == effectiveFallback.id
+            || (castProfileID == OfficialTTSConfig.profileID && !officialServiceConfigured)
+        if listeningMode == .multiple, effectiveCastMatchesFallback, !effectiveFallback.isOfficial, effectiveFallback.kind != .system,
+           role.followsOfficialCast, role.castVoices?[effectiveFallback.id.uuidString] == nil {
+            return effectiveFallback
+        }
+        return role.profile(
+            in: profiles,
+            fallback: effectiveFallback,
+            officialServiceConfigured: officialServiceConfigured,
+            allowsCustomThirdParty: allowsCustomThirdParty,
+            secureStore: secureStore
+        )
     }
 
     mutating func updateRoleVoice(_ updated: SpeechRole, isNew: Bool) throws {

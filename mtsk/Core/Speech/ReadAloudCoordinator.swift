@@ -39,6 +39,7 @@ actor ReadAloudCoordinator {
     private var prefetchTasks: [String: PrefetchEntry] = [:]
     private let targetBufferDuration: TimeInterval
     private let durationInspector: @Sendable (TTSAudioArtifact) -> TimeInterval?
+    private let officialServiceConfiguredProvider: @Sendable () -> Bool
     private var rateTracker = SpeechRateBaselineTracker()
     private var suspiciousAudioCount: Int = 0
     private var anomalyFallbackCount: Int = 0
@@ -52,12 +53,16 @@ actor ReadAloudCoordinator {
         targetBufferDuration: TimeInterval = 30.0,
         durationInspector: @escaping @Sendable (TTSAudioArtifact) -> TimeInterval? = {
             SpeechAudioAnomalyDetector.measureDuration(of: $0)
-        }
+        },
+        officialServiceConfiguredProvider: (@Sendable () -> Bool)? = nil
     ) {
         self.officialGateway = officialGateway
         self.cache = cache
         self.targetBufferDuration = targetBufferDuration
         self.durationInspector = durationInspector
+        self.officialServiceConfiguredProvider = officialServiceConfiguredProvider ?? {
+            (officialGateway !== OfficialReaderSpeechGateway.shared) || OfficialReaderSpeechWebsite.isConfigured()
+        }
     }
 
     // MARK: - Synthesis & Cache Coordination
@@ -205,9 +210,10 @@ actor ReadAloudCoordinator {
             throw CancellationError()
         }
 
-        // System speech needs no network and no disk caching
-        if profile.kind == .system {
-            let voiceIdentifier = profile.voice.isEmpty ? "zh-CN" : profile.voice
+        // System speech needs no network and no disk caching.
+        // 官方听书服务不可用时，若仍有官方 profile 透传至此，兜底回落系统语音，绝不请求不可用的官方网关。
+        if profile.kind == .system || (profile.isOfficial && !officialServiceConfiguredProvider()) {
+            let voiceIdentifier = (profile.kind == .system && !profile.voice.isEmpty) ? profile.voice : "zh-CN"
             return .system(
                 text: SpeechTextSegmenter.synthesisText(segment.text),
                 voiceIdentifier: voiceIdentifier,
@@ -380,6 +386,7 @@ actor ReadAloudCoordinator {
             if let resolvedProfiles, resolvedProfiles[seg.id] == nil { continue }
             let segProfile = resolvedProfiles?[seg.id] ?? profile
             guard segProfile.kind != .system else { continue }
+            if segProfile.isOfficial && !officialServiceConfiguredProvider() { continue }
             let sameService = segProfile == profile || (segProfile.isOfficial && profile.isOfficial)
             let segProvider = resolvedProviders?[seg.id]
                 ?? (sameService ? provider : TTSProviderFactory.makeProvider(for: segProfile))

@@ -15,8 +15,9 @@ struct SpeechRoleAISettingsView: View {
     @State private var message: String?
 
     var body: some View {
+        let isOfficialConfigured = OfficialReaderSpeechWebsite.isConfigured()
         Form {
-            if !customOnly {
+            if !customOnly && isOfficialConfigured {
                 Section("角色识别来源") {
                     Picker("识别模型", selection: Binding(
                         get: { settings.usesOfficialGateway },
@@ -26,6 +27,12 @@ struct SpeechRoleAISettingsView: View {
                         Text("自定义").tag(false)
                     }
                     .accessibilityIdentifier("speech.roles.ai.source")
+                }
+            } else if !customOnly && !isOfficialConfigured {
+                Section("角色识别来源") {
+                    Text(OfficialReaderSpeechWebsite.unavailableInSelfBuiltMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
             if !settings.usesOfficialGateway {
@@ -90,6 +97,9 @@ struct SpeechRoleAISettingsView: View {
     private func save() {
         // Normalize a copy: mutating the fields here would trigger onChange and revoke the just-saved consent.
         var draft = settings
+        if !OfficialReaderSpeechWebsite.isConfigured() {
+            draft.useOfficialGateway = false
+        }
         draft.endpoint = draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         draft.model = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard draft.isConfigured else { return }

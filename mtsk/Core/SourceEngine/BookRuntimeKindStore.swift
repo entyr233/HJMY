@@ -2,7 +2,8 @@ import Foundation
 
 /// 聚合源在目录脚本里按书设置 `book.type`（例如同一个书源里「听书」分类的书是音频），
 /// 而 iOS 端原先只看书源的 bookSourceType，结果听书内容被当成文字显示成乱码。
-/// 这里按「书源 + 书/目录地址」记住脚本给出的类型，详情页和书架据此选择播放器。
+/// 这里按「书源 + 书/目录地址」记住脚本给出的类型，并与手动阅读模式覆盖、实际正文确认缓存共同按优先级解析：
+/// `用户手动指定 > 已确认的实际正文类型 > 书源脚本动态声明 > 书源默认类型 > 文本模式兜底`。
 /// UserDefaults writes synchronously notify SwiftUI's AppStorage observers.
 /// Keep reads and writes on MainActor: a background writer holding a store
 /// lock can otherwise wait for SwiftUI while its main-thread view waits for
@@ -13,6 +14,7 @@ final class BookRuntimeKindStore {
 
     private let defaults: UserDefaults
     private let overrideStore: BookReadingModeOverrideStore
+    private let confirmedStore: ConfirmedBookContentKindStore
     private let storageKey = "mtsk.bookRuntimeKind.v1"
     private let limit = 400
     /// 本次运行里已经确认过类型的书（含文字书：持久表里不留文字的记录），避免每次打开都重新判定。
@@ -21,7 +23,8 @@ final class BookRuntimeKindStore {
 
     init(
         defaults: UserDefaults = .standard,
-        overrideStore: BookReadingModeOverrideStore? = nil
+        overrideStore: BookReadingModeOverrideStore? = nil,
+        confirmedStore: ConfirmedBookContentKindStore? = nil
     ) {
         self.defaults = defaults
         if let overrideStore {
@@ -30,6 +33,13 @@ final class BookRuntimeKindStore {
             self.overrideStore = .shared
         } else {
             self.overrideStore = BookReadingModeOverrideStore(defaults: defaults)
+        }
+        if let confirmedStore {
+            self.confirmedStore = confirmedStore
+        } else if defaults === UserDefaults.standard {
+            self.confirmedStore = .shared
+        } else {
+            self.confirmedStore = ConfirmedBookContentKindStore(defaults: defaults)
         }
     }
 
@@ -139,19 +149,27 @@ final class BookRuntimeKindStore {
         }
     }
 
-    func sourceType(sourceID: String, urls: [String?]) -> String? {
-        sourceType(sourceID: sourceID, bookID: nil, urls: urls)
-    }
-
-    /// 按优先级解析单书类型：用户手动指定 > 书源运行时脚本动态声明。
-    func sourceType(sourceID: String, bookID: String?, urls: [String?]) -> String? {
-        if let manual = overrideStore.overrideSourceType(sourceID: sourceID, bookID: bookID, urls: urls) {
-            return manual
-        }
+    /// 仅读取书源脚本动态声明的 `book.type`（不含手动覆盖与实际正文确认缓存）。
+    func scriptDeclaredSourceType(sourceID: String, urls: [String?]) -> String? {
         let keys = urls.compactMap { Self.key(sourceID: sourceID, url: $0) }
         guard !keys.isEmpty else { return nil }
         let map = defaults.dictionary(forKey: storageKey) as? [String: String] ?? [:]
         return keys.lazy.compactMap { map[$0] }.first
+    }
+
+    func sourceType(sourceID: String, urls: [String?]) -> String? {
+        sourceType(sourceID: sourceID, bookID: nil, urls: urls)
+    }
+
+    /// 按优先级解析单书类型：用户手动指定 > 已确认的实际正文类型 > 书源运行时脚本动态声明。
+    func sourceType(sourceID: String, bookID: String?, urls: [String?]) -> String? {
+        if let manual = overrideStore.overrideSourceType(sourceID: sourceID, bookID: bookID, urls: urls) {
+            return manual
+        }
+        if let confirmed = confirmedStore.kind(sourceID: sourceID, bookID: bookID, urls: urls) {
+            return confirmed.stringValue
+        }
+        return scriptDeclaredSourceType(sourceID: sourceID, urls: urls)
     }
 
     func resolvedSourceType(
@@ -177,6 +195,67 @@ final class BookRuntimeKindStore {
                 fallbackSourceType: fallbackSourceType
             )
         )
+    }
+
+    /// 多级阅读模式解析入口：
+    /// `用户手动指定 > 已确认的实际正文类型 > 书源脚本动态声明 > 书源默认类型 > 文本模式兜底`。
+    func resolvedContentMode(
+        sourceID: String,
+        bookID: String? = nil,
+        urls: [String?] = [],
+        manualOverride: BookSourceKind? = nil,
+        sourceDefaultType: String? = nil
+    ) -> BookContentModeResolution {
+        let resolvedManual: BookSourceKind? = manualOverride ?? {
+            guard let raw = overrideStore.overrideSourceType(sourceID: sourceID, bookID: bookID, urls: urls) else {
+                return nil
+            }
+            return BookSourceKind(stringValue: raw)
+        }()
+        let confirmed = confirmedStore.kind(sourceID: sourceID, bookID: bookID, urls: urls)
+        let runtimeDeclared = scriptDeclaredSourceType(sourceID: sourceID, urls: urls)
+        return BookContentModeDetector.resolveMode(
+            manualOverride: resolvedManual,
+            confirmedKind: confirmed,
+            runtimeDeclaredType: runtimeDeclared,
+            sourceDefaultType: sourceDefaultType
+        )
+    }
+
+    /// 复用已拉取的章节正文执行纯函数识别，确认后写入 `ConfirmedBookContentKindStore`；
+    /// 登录墙/验证页/不确定内容返回 `nil` 且不写入缓存。
+    @discardableResult
+    func confirmContentMode(
+        from content: ChapterContentModel,
+        chapterURL: String?,
+        report: SourceRunReport? = nil,
+        responseMIMEType: String? = nil,
+        sourceID: String,
+        bookID: String? = nil,
+        urls: [String?] = []
+    ) -> BookSourceKind? {
+        guard let detected = BookContentModeDetector.detect(
+            content: content,
+            chapterURL: chapterURL,
+            report: report,
+            responseMIMEType: responseMIMEType
+        ) else {
+            return nil
+        }
+        var identifiers: [String?] = []
+        if let bookID { identifiers.append(bookID) }
+        identifiers.append(contentsOf: urls)
+        confirmedStore.recordIfConfirmed(detected, sourceID: sourceID, identifiers: identifiers)
+        let keys = urls.compactMap { Self.key(sourceID: sourceID, url: $0) }
+        if !keys.isEmpty {
+            checkedKeys.formUnion(keys)
+            let matched = recordWaiters.filter { !$0.value.keys.isDisjoint(with: keys) }
+            for (id, waiter) in matched {
+                recordWaiters[id] = nil
+                waiter.continuation.resume(returning: true)
+            }
+        }
+        return detected
     }
 
     private static func key(sourceID: String, url: String?) -> String? {

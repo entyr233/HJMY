@@ -46,6 +46,10 @@ struct OfficialRoleCastingView: View {
     }
 
     private func analyze() {
+        guard OfficialReaderSpeechWebsite.isConfigured() else {
+            message = OfficialReaderSpeechWebsite.unavailableInSelfBuiltMessage
+            return
+        }
         let settings = SpeechRoleAISettings.load()
         guard settings.usesOfficialGateway else {
             message = String(localized: "请在角色分析设置中选择官方模型。")

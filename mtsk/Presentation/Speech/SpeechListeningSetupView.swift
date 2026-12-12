@@ -27,7 +27,9 @@ enum SpeechListeningQuickStart {
         allowsMultiple: Bool = true,
         allowsCustomThirdParty: Bool = true,
         allowsOfficial: Bool = true,
+        officialServiceConfigured: Bool = OfficialReaderSpeechWebsite.isConfigured(),
         defaultsForNewBooks: Defaults? = nil,
+        secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared,
         isConsentGranted: (TTSProviderProfile) -> Bool
     ) -> TTSProviderProfile? {
         let fallback = configuration.listeningMode == nil && configuration.roles.isEmpty ? defaultsForNewBooks : nil
@@ -41,10 +43,18 @@ enum SpeechListeningQuickStart {
         case .customThirdParty:
             guard allowsCustomThirdParty else { return nil }
         case .official:
+            if !officialServiceConfigured {
+                return TTSProfileStore.fallbackProfileWhenOfficialUnavailable(
+                    in: profiles,
+                    allowsCustomThirdParty: allowsCustomThirdParty,
+                    secureStore: secureStore,
+                    isConsentGranted: isConsentGranted
+                )
+            }
             guard allowsOfficial else { return nil }
         }
         if let fallback { profile.voice = fallback.voice }
-        guard profile.isCredentialConfigurationComplete, isConsentGranted(profile) else { return nil }
+        guard profile.missingRequiredCredentials(from: secureStore).isEmpty, isConsentGranted(profile) else { return nil }
         return profile
     }
 
@@ -54,18 +64,21 @@ enum SpeechListeningQuickStart {
         let configuration = roles.configuration(for: bookID)
         let defaults = UserDefaults.standard.data(forKey: defaultsKey)
             .flatMap { try? JSONDecoder().decode(Defaults.self, from: $0) }
-        let allowsOfficial = SpeechAccessPolicy.hasUnlimitedOfficialListening()
-            || !OfficialListeningQuotaStore.shared.isExhausted()
+        let isOfficialConfigured = OfficialReaderSpeechWebsite.isConfigured()
+        let allowsOfficial = isOfficialConfigured
+            && (SpeechAccessPolicy.hasUnlimitedOfficialListening() || !OfficialListeningQuotaStore.shared.isExhausted())
         guard let profile = readyProfile(
             for: configuration,
             profiles: TTSProfileStore.shared.profiles,
             allowsMultiple: SpeechAccessPolicy.allowsMultiRole(),
             allowsCustomThirdParty: SpeechAccessPolicy.allowsCustomThirdPartyTTS(),
             allowsOfficial: allowsOfficial,
+            officialServiceConfigured: isOfficialConfigured,
             defaultsForNewBooks: defaults,
             isConsentGranted: { CloudTTSConsentStore.shared.isGranted(for: $0) }
         ) else { return nil }
-        if configuration.listeningMode == nil, let defaults {
+        if configuration.listeningMode == nil, let defaults,
+           !(defaults.profileID == OfficialTTSConfig.profileID && !isOfficialConfigured) {
             do {
                 switch defaults.mode {
                 case .single: try roles.selectSingleVoice(profile, for: bookID)
@@ -155,17 +168,21 @@ struct SpeechListeningSetupView: View {
         _requestedMode = State(initialValue: requestedMode)
         let mode: SpeechListeningMode = SpeechAccessPolicy.allowsMultiRole() ? requestedMode : .single
         let allowsCustom = SpeechAccessPolicy.allowsCustomThirdPartyTTS()
-        _recognition = State(initialValue: saved.recognitionSource ?? .official)
+        let isOfficialConfigured = OfficialReaderSpeechWebsite.isConfigured()
+        _recognition = State(initialValue: SpeechRoleAISettings.resolvedRecognition(
+            requested: saved.recognitionSource,
+            settings: SpeechRoleAISettings.load(),
+            officialServiceConfigured: isOfficialConfigured
+        ))
         let selected = mode == .single ? saved.singleProfileID : saved.castProfileID
-        let savedProfile = selected.flatMap { id in TTSProfileStore.shared.profiles.first { $0.id == id && $0.isEnabled } }
-        let usableSavedID = savedProfile.flatMap { profile -> UUID? in
-            if profile.accessTier == .customThirdParty && !allowsCustom { return nil }
-            return profile.id
-        }
-        let defaultID = (allowsCustom && OfficialReaderSpeechWebsite.isConfigured())
-            ? (mode == .multiple ? TTSProviderProfile.defaultSystem.id : OfficialTTSConfig.profileID)
-            : TTSProviderProfile.defaultSystem.id
-        _profileID = State(initialValue: usableSavedID ?? defaultID)
+        let initialProfileID = TTSProfileStore.resolveBookProfileID(
+            savedID: selected,
+            mode: mode,
+            profiles: TTSProfileStore.shared.profiles,
+            officialServiceConfigured: isOfficialConfigured,
+            allowsCustomThirdParty: allowsCustom
+        )
+        _profileID = State(initialValue: initialProfileID)
     }
 
     private var mode: SpeechListeningMode { allowsMultiple ? requestedMode : .single }
@@ -216,8 +233,16 @@ struct SpeechListeningSetupView: View {
                 showingRecognition = false
                 let saved = SpeechRoleStore.shared.configuration(for: request.bookID)
                 let id = mode == .single ? saved.singleProfileID : saved.castProfileID
-                if let id, profiles.profiles.contains(where: { $0.id == id && $0.isEnabled }) { profileID = id }
-                else if mode == .multiple, saved.singleProfileID == nil { profileID = TTSProviderProfile.defaultSystem.id }
+                let isOfficialConfigured = OfficialReaderSpeechWebsite.isConfigured()
+                if id != nil || (mode == .multiple && saved.singleProfileID == nil) {
+                    profileID = TTSProfileStore.resolveBookProfileID(
+                        savedID: id,
+                        mode: mode,
+                        profiles: profiles.profiles,
+                        officialServiceConfigured: isOfficialConfigured,
+                        allowsCustomThirdParty: allowsCustomThirdParty
+                    )
+                }
                 reload += 1
             }
             .onReceive(SpeechRoleStore.shared.changes) { id in
@@ -697,7 +722,9 @@ struct SpeechListeningSetupView: View {
         card {
             menuRow("识别方式", value: recognitionTitle, identifier: "listening.recognizer") {
                 Picker("识别方式", selection: $recognition) {
-                    Text("官方 AI").tag(SpeechBookRecognition.official)
+                    if OfficialReaderSpeechWebsite.isConfigured() {
+                        Text("官方 AI").tag(SpeechBookRecognition.official)
+                    }
                     Text("本地识别").tag(SpeechBookRecognition.local)
                     Text("自定义大模型").tag(SpeechBookRecognition.custom)
                 }
@@ -808,7 +835,7 @@ struct SpeechListeningSetupView: View {
         card {
             menuRow("语音服务", value: profile?.name ?? String(localized: "请选择"), identifier: "listening.engine") {
                 Picker("语音引擎", selection: $profileID) {
-                    ForEach(profiles.profiles.filter(\.isEnabled)) { item in
+                    ForEach(profiles.profiles.filter { $0.isEnabled && (!$0.isOfficial || OfficialReaderSpeechWebsite.isConfigured()) }) { item in
                         let locked = item.accessTier == .customThirdParty && !allowsCustomThirdParty
                         Text(locked ? "\(item.name)（Pro）" : item.name).tag(item.id)
                     }
@@ -1072,12 +1099,17 @@ struct SpeechListeningSetupView: View {
             return
         }
         var settings = SpeechRoleAISettings.load()
-        settings.useOfficialGateway = recognition == .official
-        guard recognition != .custom || settings.url != nil else { message = "请先配置角色分析接口。"; return }
-        settings.consentFingerprint = settings.fingerprint
-        let allowedRecipient = settings.fingerprint
+        let isOfficialConfigured = OfficialReaderSpeechWebsite.isConfigured()
+        let method = SpeechRoleAISettings.resolvedRecognition(
+            requested: recognition,
+            settings: settings,
+            officialServiceConfigured: isOfficialConfigured
+        )
+        settings.useOfficialGateway = method == .official
+        guard method != .custom || settings.url != nil else { message = "请先配置角色分析接口。"; return }
+        settings.consentFingerprint = settings.effectiveFingerprint(officialServiceConfigured: isOfficialConfigured)
+        let allowedRecipient = settings.effectiveFingerprint(officialServiceConfigured: isOfficialConfigured)
         let targets = indices
-        let method = recognition
         let base = selected
         status = "正在读取章节…"
         analysis = Task { @MainActor in

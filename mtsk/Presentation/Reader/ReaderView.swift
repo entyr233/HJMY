@@ -6253,7 +6253,7 @@ private struct ReaderScreen: View {
         let source = viewModel.makeReadAloudChapterSource(textTransform: ReadAloudTextTransform(rawValue: effectiveFanjianMode) ?? .original)
         if !alwaysShowSetup, let profile = SpeechListeningQuickStart.readyProfile(forBook: source.context.bookID) {
             logReaderEvent("readAloud quickStart profile=\(profile.kind.rawValue)")
-            ttsProfileStore.selectProfile(profile)
+            ttsProfileStore.selectQuickStartProfile(profile)
             onStart()
             return
         }

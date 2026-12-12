@@ -155,17 +155,30 @@ enum SpeechBookCasting {
     @MainActor static func analyze(bookID: String, source: any ReadAloudChapterSource, indices: [Int],
                                    recognition: SpeechBookRecognition, profile: TTSProviderProfile, voices: [TTSVoice],
                                    settings: SpeechRoleAISettings, store: SpeechRoleStore, gateway: OfficialReaderSpeechGateway = .shared,
+                                   officialServiceConfigured: Bool? = nil,
                                    authorize: () throws -> Void = {}, progress: (Int, Int, String) -> Void = { _, _, _ in }) async throws -> SpeechBookCastDraft {
-        let key = recognition == .custom ? KeychainCredentialStore.shared.string(for: settings.credentialAccount) ?? "" : ""
-        return try await analyze(bookID: bookID, source: source, indices: indices, recognition: recognition, profile: profile,
+        let officialAvailable = officialServiceConfigured
+            ?? (gateway !== OfficialReaderSpeechGateway.shared || OfficialReaderSpeechWebsite.isConfigured())
+        let effectiveRecognition = SpeechRoleAISettings.resolvedRecognition(
+            requested: recognition,
+            settings: settings,
+            officialServiceConfigured: officialAvailable
+        )
+        var effectiveSettings = settings
+        if effectiveRecognition == .custom {
+            effectiveSettings.useOfficialGateway = false
+            effectiveSettings.consentFingerprint = effectiveSettings.customFingerprint
+        }
+        let key = effectiveRecognition == .custom ? KeychainCredentialStore.shared.string(for: effectiveSettings.credentialAccount) ?? "" : ""
+        return try await analyze(bookID: bookID, source: source, indices: indices, recognition: effectiveRecognition, profile: profile,
             voices: voices, store: store, roster: { known, text, options in
                 try authorize()
                 return try await SpeechRoleAIAnalyzer.bookCharacters(text: text, known: known, voices: Array(options.prefix(64)),
-                    settings: settings, apiKey: key, gateway: gateway)
+                    settings: effectiveSettings, apiKey: key, gateway: gateway, officialServiceConfigured: officialAvailable)
             }, speakers: { text, lines, known in
                 try authorize()
-                return try await SpeechRoleAIAnalyzer.suggest(text: text, dialogues: lines, settings: settings,
-                    apiKey: key, knownSpeakers: known, gateway: gateway, allowMissing: true)
+                return try await SpeechRoleAIAnalyzer.suggest(text: text, dialogues: lines, settings: effectiveSettings,
+                    apiKey: key, knownSpeakers: known, gateway: gateway, allowMissing: true, officialServiceConfigured: officialAvailable)
             }, progress: progress)
     }
 

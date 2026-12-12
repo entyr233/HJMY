@@ -21,6 +21,7 @@ struct FetchChapterContentUseCase {
     private let contentProcessor: ContentProcessor
     private let contentCleaner: ContentCleaner
     private let logger: AppLogger?
+    private let confirmedContentKindStore: ConfirmedBookContentKindStore?
 
     init(
         environment: AppEnvironment,
@@ -28,7 +29,8 @@ struct FetchChapterContentUseCase {
         cacheRepository: CacheRepositoryProtocol,
         runner: SourceActionRunning,
         contentCleaner: ContentCleaner,
-        logger: AppLogger? = nil
+        logger: AppLogger? = nil,
+        confirmedContentKindStore: ConfirmedBookContentKindStore? = nil
     ) {
         self.environment = environment
         self.sourceRepository = sourceRepository
@@ -37,6 +39,7 @@ struct FetchChapterContentUseCase {
         self.contentProcessor = ContentProcessor(contentCleaner: contentCleaner)
         self.contentCleaner = contentCleaner
         self.logger = logger
+        self.confirmedContentKindStore = confirmedContentKindStore
     }
 
     static func isUsableNonTextCache(cleanContent: String, rawContent: String, chapterURL: String, allowImageOnly: Bool) -> Bool {
@@ -145,6 +148,15 @@ struct FetchChapterContentUseCase {
             }
             if isUsableCachedContent {
                 trace?.mark("contentCacheLookupFinished", count: 1)
+                await confirmDetectedContentKindIfNeeded(
+                    content: cachedContent,
+                    chapterURL: cacheLookupURL,
+                    report: nil,
+                    sourceID: sourceID,
+                    bookContext: bookContext,
+                    effectiveBookURL: effectiveBookURL,
+                    forceDetect: false
+                )
                 let filteredCached = try await cacheRichTextApplyingFilter(
                     for: cachedContent, chapterURL: cacheLookupURL, trace: trace, bookScope: bookScope,
                     prepareRichText: prepareDisplayRichText, normalizeTextPresentation: validateReadability
@@ -223,6 +235,17 @@ struct FetchChapterContentUseCase {
                 chapterVariables: chapterVariables
             )
             let processedContent = isLegadoSource ? result.0 : processedChapterContent(result.0)
+            // 复用本次已获取的正文响应识别实际内容类型（零额外网络请求）；
+            // 必须在文本可读性拒绝之前执行，以便误标为文本源的漫画/视频/音频书也能被及时识别。
+            await confirmDetectedContentKindIfNeeded(
+                content: processedContent,
+                chapterURL: requestChapterURL,
+                report: result.1,
+                sourceID: sourceID,
+                bookContext: effectiveBookContext,
+                effectiveBookURL: effectiveBookURL,
+                forceDetect: forceRefresh
+            )
             if validateReadability, result.1.responseStatusCode != 401,
                let rejection = ReadingDataHealth.chapterContentRejectionReason(
                    cleanContent: processedContent.cleanContent,
@@ -427,6 +450,51 @@ struct FetchChapterContentUseCase {
             result.replaceCharacters(in: match.range, with: preceding + suffix)
         }
         return result as String
+    }
+
+    private func confirmDetectedContentKindIfNeeded(
+        content: ChapterContentModel,
+        chapterURL: String,
+        report: SourceRunReport?,
+        sourceID: String,
+        bookContext: [String: String],
+        effectiveBookURL: String?,
+        forceDetect: Bool
+    ) async {
+        let identifiers: [String?] = [
+            bookContext["bookID"],
+            bookContext["bookId"],
+            effectiveBookURL,
+            bookContext["chapterListUrl"],
+            bookContext["tocUrl"]
+        ]
+        let hasIdentifier = identifiers.contains {
+            guard let value = $0?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+            return !value.isEmpty
+        }
+        guard hasIdentifier else { return }
+
+        let customStore = confirmedContentKindStore
+        if !forceDetect {
+            let alreadyConfirmed = await MainActor.run {
+                let store = customStore ?? .shared
+                return store.kind(sourceID: sourceID, urls: identifiers) != nil
+            }
+            if alreadyConfirmed { return }
+        }
+
+        guard let detected = BookContentModeDetector.detect(
+            content: content,
+            chapterURL: chapterURL,
+            report: report
+        ) else {
+            return
+        }
+
+        await MainActor.run {
+            let store = customStore ?? .shared
+            store.recordIfConfirmed(detected, sourceID: sourceID, identifiers: identifiers)
+        }
     }
 
     private func displayContent(from cached: ChapterCacheEntry, chapterURL: String, nextPageURL: String? = nil, restoreParagraphs: Bool) async -> ChapterContentModel {

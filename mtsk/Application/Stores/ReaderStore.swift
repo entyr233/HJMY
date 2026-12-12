@@ -412,6 +412,8 @@ final class ReaderStore: ObservableObject {
     private(set) var chapterListURL: String?
     private var initialTocHTML: String?
     private(set) var sourceType: String
+    /// 根据实际拉取到的章节正文自动确认的阅读模式（nil 表示尚未确认或命中登录/验证页）。
+    @Published private(set) var detectedContentKind: BookSourceKind?
 
     private var chapterListLoader: ReaderChapterListLoader?
     private var initialCatalogNeedsRefresh: Bool
@@ -565,6 +567,49 @@ final class ReaderStore: ObservableObject {
         pageWindowRecenterTask?.cancel()
         priorityNextChapterTask?.cancel()
         chapterReviewsTask?.cancel()
+    }
+
+    /// 多级阅读模式解析：`用户手动指定 > 已确认的实际正文类型 > 书源脚本动态声明 > 书源默认类型 > 文本模式兜底`。
+    func resolvedContentMode(manualOverride: BookSourceKind? = nil) -> BookContentModeResolution {
+        BookRuntimeKindStore.shared.resolvedContentMode(
+            sourceID: currentChapter.sourceID,
+            bookID: bookID,
+            urls: [bookDetailURL, chapterListURL, currentChapter.bookUrl],
+            manualOverride: manualOverride,
+            sourceDefaultType: sourceType
+        )
+    }
+
+    private func refreshDetectedContentKind(from content: ChapterContentModel?, chapter: ChapterItem) {
+        let urls: [String?] = [bookDetailURL, chapterListURL, chapter.bookUrl]
+        if let content {
+            let existing = ConfirmedBookContentKindStore.shared.kind(
+                sourceID: chapter.sourceID,
+                bookID: bookID,
+                urls: urls
+            )
+            if let existing {
+                if detectedContentKind != existing {
+                    detectedContentKind = existing
+                }
+                return
+            }
+            if let detected = BookRuntimeKindStore.shared.confirmContentMode(
+                from: content,
+                chapterURL: chapter.url,
+                sourceID: chapter.sourceID,
+                bookID: bookID,
+                urls: urls
+            ) {
+                detectedContentKind = detected
+            }
+        } else if let confirmed = ConfirmedBookContentKindStore.shared.kind(
+            sourceID: chapter.sourceID,
+            bookID: bookID,
+            urls: urls
+        ) {
+            detectedContentKind = confirmed
+        }
     }
 
     private func applyContent(_ output: ChapterContentModel?) {
@@ -3124,11 +3169,17 @@ final class ReaderStore: ObservableObject {
                 } }
             } else { displayOutput = output }
             chapterFailureTracker.recordSuccess(key: failureKey)
+            if bookID == request.bookID {
+                refreshDetectedContentKind(from: displayOutput, chapter: request.chapter)
+            }
             pruneChapterTextCaches()
             return displayOutput
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            if bookID == request.bookID {
+                refreshDetectedContentKind(from: nil, chapter: request.chapter)
+            }
             if mode != .prefetch {
                 chapterFailureTracker.recordFailure(
                     key: failureKey,

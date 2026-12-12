@@ -40,6 +40,10 @@ final class TTSProfileStore: ObservableObject {
     private let session: ReadAloudSessionStore?
     private let archiveInstaller: VoicePackArchiveInstaller
     private let premiumGateProvider: @MainActor () -> PremiumGate?
+    private let secureStore: any SecureCredentialStoring
+    private let officialServiceConfiguredProvider: @Sendable () -> Bool
+    /// 快捷朗读在官方服务不可用时的运行时覆盖配置（不覆盖持久化 activeProfileID）。
+    private var quickStartRuntimeProfile: TTSProviderProfile?
 
     @Published var profiles: [TTSProviderProfile] {
         didSet {
@@ -49,6 +53,7 @@ final class TTSProfileStore: ObservableObject {
 
     @Published var activeProfileID: UUID {
         didSet {
+            quickStartRuntimeProfile = nil
             defaults.set(activeProfileID.uuidString, forKey: Key.activeProfileID)
             if !suppressSessionSync {
                 syncActiveProfileToSession()
@@ -70,8 +75,146 @@ final class TTSProfileStore: ObservableObject {
         }
     }
 
-    var activeProfile: TTSProviderProfile {
+    /// 持久化保存的原始激活配置（即便官方服务不可用，也保留原官方配置不被删除或覆盖）。
+    var persistedActiveProfile: TTSProviderProfile {
         profiles.first(where: { $0.id == activeProfileID }) ?? profiles.first ?? .defaultSystem
+    }
+
+    var isOfficialServiceConfigured: Bool {
+        officialServiceConfiguredProvider()
+    }
+
+    /// 运行时有效激活配置：当官方听书服务不可用且当前指向官方模型时，
+    /// 自动按「可用的已启用自定义模型 > 系统语音」回退，且不修改持久化配置。
+    var activeProfile: TTSProviderProfile {
+        if let override = quickStartRuntimeProfile {
+            return resolvedRuntimeProfile(for: override)
+        }
+        return resolvedRuntimeProfile(for: persistedActiveProfile)
+    }
+
+    func resolvedRuntimeProfile(
+        for candidate: TTSProviderProfile,
+        isConsentGranted: ((TTSProviderProfile) -> Bool)? = nil
+    ) -> TTSProviderProfile {
+        Self.resolveRuntimeProfile(
+            candidate,
+            in: profiles,
+            officialServiceConfigured: officialServiceConfiguredProvider(),
+            allowsCustomThirdParty: SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()),
+            secureStore: secureStore,
+            isConsentGranted: isConsentGranted
+        )
+    }
+
+    /// 判断某条自定义模型是否满足运行时可用条件（已启用、非官方/非系统、有权限、必填凭据与端点齐全）。
+    nonisolated static func isUsableCustomProfile(
+        _ profile: TTSProviderProfile,
+        allowsCustomThirdParty: Bool,
+        secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared
+    ) -> Bool {
+        guard allowsCustomThirdParty,
+              profile.isEnabled,
+              !profile.isOfficial,
+              profile.kind != .system else {
+            return false
+        }
+        guard profile.missingRequiredCredentials(from: secureStore).isEmpty else {
+            return false
+        }
+        switch profile.kind {
+        case .httpTTS:
+            let ruleURL = profile.voicePackConfig?.httpRule?.url.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return !ruleURL.isEmpty || !profile.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .localModel:
+            return profile.voicePackConfig?.offlinePack != nil
+        case .openAICompatible:
+            return !profile.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        default:
+            return true
+        }
+    }
+
+    /// 官方听书服务不可用时的统一回退解析：可用的已启用自定义模型 > 系统语音。
+    static func fallbackProfileWhenOfficialUnavailable(
+        in profiles: [TTSProviderProfile],
+        allowsCustomThirdParty: Bool,
+        secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared,
+        isConsentGranted: ((TTSProviderProfile) -> Bool)? = nil
+    ) -> TTSProviderProfile {
+        if let custom = profiles.first(where: { candidate in
+            guard isUsableCustomProfile(
+                candidate,
+                allowsCustomThirdParty: allowsCustomThirdParty,
+                secureStore: secureStore
+            ) else {
+                return false
+            }
+            if let isConsentGranted {
+                return isConsentGranted(candidate)
+            }
+            return true
+        }) {
+            return custom
+        }
+        return SpeechAccessPolicy.systemFallbackProfile(in: profiles)
+    }
+
+    /// 统一运行时配置解析：
+    /// - 官方服务已配置时保持原行为不变；
+    /// - 官方服务未配置且候选为官方模型时，自动回退到「可用的已启用自定义模型 > 系统语音」。
+    static func resolveRuntimeProfile(
+        _ candidate: TTSProviderProfile,
+        in profiles: [TTSProviderProfile],
+        officialServiceConfigured: Bool = OfficialReaderSpeechWebsite.isConfigured(),
+        allowsCustomThirdParty: Bool = true,
+        secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared,
+        isConsentGranted: ((TTSProviderProfile) -> Bool)? = nil
+    ) -> TTSProviderProfile {
+        guard candidate.isOfficial, !officialServiceConfigured else {
+            return candidate
+        }
+        return fallbackProfileWhenOfficialUnavailable(
+            in: profiles,
+            allowsCustomThirdParty: allowsCustomThirdParty,
+            secureStore: secureStore,
+            isConsentGranted: isConsentGranted
+        )
+    }
+
+    /// 单书设置页默认/初始引擎解析：未配置官方服务时不默认选中官方模型，也不沿用不可用的官方持久化 ID。
+    static func resolveBookProfileID(
+        savedID: UUID?,
+        mode: SpeechListeningMode,
+        profiles: [TTSProviderProfile],
+        officialServiceConfigured: Bool = OfficialReaderSpeechWebsite.isConfigured(),
+        allowsCustomThirdParty: Bool = true,
+        secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared
+    ) -> UUID {
+        if let savedID,
+           let savedProfile = profiles.first(where: { $0.id == savedID && $0.isEnabled }) {
+            if savedProfile.accessTier == .customThirdParty && !allowsCustomThirdParty {
+                // 无自定义第三方权限时不沿用锁定项
+            } else if savedProfile.isOfficial && !officialServiceConfigured {
+                return fallbackProfileWhenOfficialUnavailable(
+                    in: profiles,
+                    allowsCustomThirdParty: allowsCustomThirdParty,
+                    secureStore: secureStore
+                ).id
+            } else {
+                return savedProfile.id
+            }
+        }
+        if officialServiceConfigured {
+            return (allowsCustomThirdParty && mode != .multiple)
+                ? OfficialTTSConfig.profileID
+                : SpeechAccessPolicy.systemFallbackProfile(in: profiles).id
+        }
+        return fallbackProfileWhenOfficialUnavailable(
+            in: profiles,
+            allowsCustomThirdParty: allowsCustomThirdParty,
+            secureStore: secureStore
+        ).id
     }
 
     init(
@@ -79,12 +222,15 @@ final class TTSProfileStore: ObservableObject {
         session: ReadAloudSessionStore? = nil,
         archiveInstaller: VoicePackArchiveInstaller = .shared,
         premiumGateProvider: @escaping @MainActor () -> PremiumGate? = { PremiumGate.current },
-        secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared
+        secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared,
+        officialServiceConfiguredProvider: @escaping @Sendable () -> Bool = { OfficialReaderSpeechWebsite.isConfigured() }
     ) {
         self.defaults = defaults
         self.session = session
         self.archiveInstaller = archiveInstaller
         self.premiumGateProvider = premiumGateProvider
+        self.secureStore = secureStore
+        self.officialServiceConfiguredProvider = officialServiceConfiguredProvider
 
         var loaded: [TTSProviderProfile] = []
         if let data = defaults.data(forKey: Key.profiles),
@@ -130,9 +276,13 @@ final class TTSProfileStore: ObservableObject {
                   loaded.contains(where: { $0.id == migratedHTTPID }) {
             self.activeProfileID = migratedHTTPID
         } else {
-            // Default to System voice if available, otherwise first
-            let systemProfile = loaded.first(where: { $0.kind == .system })
-            self.activeProfileID = systemProfile?.id ?? loaded.first?.id ?? TTSProviderProfile.defaultSystem.id
+            // 默认不选中官方模型；未配置官方服务时按「可用的已启用自定义模型 > 系统语音」回退。
+            let fallback = Self.fallbackProfileWhenOfficialUnavailable(
+                in: loaded,
+                allowsCustomThirdParty: SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()),
+                secureStore: secureStore
+            )
+            self.activeProfileID = fallback.id
         }
 
         let savedQuota = defaults.object(forKey: Key.maxCacheSize) as? Int64
@@ -417,17 +567,37 @@ final class TTSProfileStore: ObservableObject {
     }
 
     func selectProfile(_ profile: TTSProviderProfile) {
+        if profile.isOfficial, !officialServiceConfiguredProvider() {
+            return
+        }
         if profile.accessTier == .customThirdParty,
            !SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()) {
             return
         }
+        quickStartRuntimeProfile = nil
         activeProfileID = profile.id
     }
 
+    /// 快捷朗读专用：当官方服务不可用且用户此前持久化选择了官方模型时，
+    /// 仅切换运行时播放配置而不覆盖 UserDefaults 中保留的官方 `activeProfileID`。
+    func selectQuickStartProfile(_ profile: TTSProviderProfile) {
+        let resolved = resolvedRuntimeProfile(for: profile)
+        if !officialServiceConfiguredProvider(), persistedActiveProfile.isOfficial {
+            quickStartRuntimeProfile = resolved
+            syncActiveProfileToSession()
+            return
+        }
+        selectProfile(resolved)
+    }
+
     func selectProfileValidated(_ profile: TTSProviderProfile) throws {
+        if profile.isOfficial, !officialServiceConfiguredProvider() {
+            throw OfficialReaderSpeechError.configurationUnavailable
+        }
         if profile.accessTier == .customThirdParty {
             try SpeechAccessPolicy.requireCustomThirdPartyTTS(gate: premiumGateProvider())
         }
+        quickStartRuntimeProfile = nil
         activeProfileID = profile.id
     }
 
@@ -598,7 +768,12 @@ final class TTSProfileStore: ObservableObject {
         }
         profiles.removeAll(where: { $0.id == profile.id })
         if activeProfileID == profile.id {
-            activeProfileID = profiles.first?.id ?? TTSProviderProfile.defaultSystem.id
+            let fallback = Self.fallbackProfileWhenOfficialUnavailable(
+                in: profiles,
+                allowsCustomThirdParty: SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()),
+                secureStore: secureStore
+            )
+            activeProfileID = fallback.id
         }
     }
 
