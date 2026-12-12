@@ -53,14 +53,17 @@ jobs:
     env:
       SCHEME: ${{ inputs.scheme || 'mtsk-SelfSigned' }}
       CONFIGURATION: ${{ inputs.configuration || 'SelfSigned' }}
-      STRIP_PLUGINS: ${{ inputs.strip_plugins || false }}
-      SPM_DIR: ${{ runner.temp }}/SourcePackages
-      ARCHIVE_PATH: ${{ runner.temp }}/mtsk.xcarchive
-      IPA_DIR: ${{ runner.temp }}/ipa
+      STRIP_PLUGINS: ${{ inputs.strip_plugins && 'true' || 'false' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Configure build paths
+        run: |
+          echo "SPM_DIR=$RUNNER_TEMP/SourcePackages" >> "$GITHUB_ENV"
+          echo "ARCHIVE_PATH=$RUNNER_TEMP/mtsk.xcarchive" >> "$GITHUB_ENV"
+          echo "IPA_DIR=$RUNNER_TEMP/ipa" >> "$GITHUB_ENV"
 
       - name: Show Xcode and Swift versions
         run: |
