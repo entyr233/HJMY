@@ -29,11 +29,15 @@ protocol SourceRepositoryProtocol: Sendable {
     /// 禁用书源（对标 Android menu_disable_source）
     /// 将 enable 设为 0，下次 fetchEnabled 不会返回该书源
     func disableSource(_ alias: String) async throws
+    /// 仅按主键 id 精确禁用单个书源，避免同 URL 多别名书源被连带修改。
+    func disableSourceByID(_ id: String) async throws
     /// Explicit state change; production repositories must update their authoritative flag.
     func setSourceEnabled(_ alias: String, enabled: Bool) async throws
     /// 删除书源（对标 Android menu_delete_source）
     /// 从 sources 表中完全移除该记录
     func deleteSource(_ alias: String) async throws
+    /// 仅按主键 id 精确删除单个书源，避免同 URL 多别名书源被连带删除。
+    func deleteSourceByID(_ id: String) async throws
     /// 批量删除：生产实现在一个事务里完成，避免逐条提交（每条一次落盘 + 一次全表扫描）。
     func deleteSources(_ aliases: [String]) async throws
 }
@@ -71,6 +75,14 @@ extension SourceRepositoryProtocol {
 
     func deleteSources(_ aliases: [String]) async throws {
         for alias in aliases { try await deleteSource(alias) }
+    }
+
+    func disableSourceByID(_ id: String) async throws {
+        try await disableSource(id)
+    }
+
+    func deleteSourceByID(_ id: String) async throws {
+        try await deleteSource(id)
     }
 
     func setSourceEnabled(_ alias: String, enabled: Bool) async throws {

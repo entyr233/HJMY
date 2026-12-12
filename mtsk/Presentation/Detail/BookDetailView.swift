@@ -1483,7 +1483,7 @@ struct BookDetailView: View {
                     container: container,
                     onMessage: { message in showTip(message) },
                     onDisableSource: {
-                        try? await viewModel.disableAlternativeSource(sourceID: sourceID)
+                        try await viewModel.disableAlternativeSource(sourceID: sourceID)
                     },
                     onCompleted: {
                         await viewModel.loadAvailableSources(forceRefresh: true)

@@ -3808,7 +3808,7 @@ private struct ReaderScreen: View {
                     container: container,
                     onMessage: { message in Task { await showToast(message) } },
                     onDisableSource: {
-                        try? await viewModel.disableAlternativeSource(sourceID: sourceID)
+                        try await viewModel.disableAlternativeSource(sourceID: sourceID)
                     },
                     onCompleted: {
                         await viewModel.loadAlternativeSources(forceRefresh: true)

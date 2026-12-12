@@ -13,6 +13,19 @@ final class SourceCandidatesCache: @unchecked Sendable {
         let candidates: [AlternativeSource]
         let savedAt: Date
         let sourceRevision: String?
+        let unmatchedSources: [UnmatchedSwitchSource]?
+
+        init(
+            candidates: [AlternativeSource],
+            savedAt: Date,
+            sourceRevision: String?,
+            unmatchedSources: [UnmatchedSwitchSource]? = nil
+        ) {
+            self.candidates = candidates
+            self.savedAt = savedAt
+            self.sourceRevision = sourceRevision
+            self.unmatchedSources = unmatchedSources
+        }
     }
 
     private static let historyKey = "sourceSwitch.recentResults.v1"
@@ -44,6 +57,26 @@ final class SourceCandidatesCache: @unchecked Sendable {
         return "\(filter.rawValue)|\(currentSourceID)|\(t)|\(a)|\(strictAuthor ? "s" : "r")"
     }
 
+    func cachedEntry(
+        title: String,
+        author: String?,
+        filter: SearchSourceTypeFilter,
+        currentSourceID: String,
+        strictAuthor: Bool = true,
+        sourceRevision: String? = nil,
+        now: Date = Date()
+    ) -> Snapshot? {
+        lock.lock()
+        defer { lock.unlock() }
+        let k = Self.key(title: title, author: author, filter: filter, currentSourceID: currentSourceID, strictAuthor: strictAuthor)
+        guard let entry = entries[k], entry.sourceRevision == sourceRevision,
+              now.timeIntervalSince(entry.savedAt) < ttl else {
+            entries.removeValue(forKey: k)
+            return nil
+        }
+        return entry
+    }
+
     func cached(
         title: String,
         author: String?,
@@ -53,15 +86,15 @@ final class SourceCandidatesCache: @unchecked Sendable {
         sourceRevision: String? = nil,
         now: Date = Date()
     ) -> [AlternativeSource]? {
-        lock.lock()
-        defer { lock.unlock() }
-        let k = Self.key(title: title, author: author, filter: filter, currentSourceID: currentSourceID, strictAuthor: strictAuthor)
-        guard let entry = entries[k], entry.sourceRevision == sourceRevision,
-              now.timeIntervalSince(entry.savedAt) < ttl else {
-            entries.removeValue(forKey: k)
-            return nil
-        }
-        return entry.candidates
+        cachedEntry(
+            title: title,
+            author: author,
+            filter: filter,
+            currentSourceID: currentSourceID,
+            strictAuthor: strictAuthor,
+            sourceRevision: sourceRevision,
+            now: now
+        )?.candidates
     }
 
     func recentSnapshot(
@@ -84,13 +117,19 @@ final class SourceCandidatesCache: @unchecked Sendable {
         currentSourceID: String,
         strictAuthor: Bool = true,
         sourceRevision: String? = nil,
+        unmatchedSources: [UnmatchedSwitchSource]? = nil,
         now: Date = Date()
     ) {
         lock.lock()
         defer { lock.unlock() }
         let k = Self.key(title: title, author: author, filter: filter, currentSourceID: currentSourceID, strictAuthor: strictAuthor)
         entries = entries.filter { now.timeIntervalSince($0.value.savedAt) < ttl }
-        entries[k] = Snapshot(candidates: candidates, savedAt: now, sourceRevision: sourceRevision)
+        entries[k] = Snapshot(
+            candidates: candidates,
+            savedAt: now,
+            sourceRevision: sourceRevision,
+            unmatchedSources: unmatchedSources
+        )
         guard let defaults, let sourceRevision else { return }
         // Persist public page addresses only. Per-request options may contain session headers.
         let publicResults = candidates.lazy.filter { candidate in
@@ -101,7 +140,12 @@ final class SourceCandidatesCache: @unchecked Sendable {
             return true
         }.prefix(100)
         history[k] = publicResults.isEmpty ? nil
-            : Snapshot(candidates: Array(publicResults), savedAt: now, sourceRevision: sourceRevision)
+            : Snapshot(
+                candidates: Array(publicResults),
+                savedAt: now,
+                sourceRevision: sourceRevision,
+                unmatchedSources: unmatchedSources
+            )
         history = Dictionary(uniqueKeysWithValues: history
             .filter { now.timeIntervalSince($0.value.savedAt) < Self.historyLifetime }
             .sorted { $0.value.savedAt > $1.value.savedAt }.prefix(12).map { ($0.key, $0.value) })

@@ -315,6 +315,17 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         try await setSourceEnabled(alias, enabled: false)
     }
 
+    /// 仅按唯一主键 id 禁用单个书源，避免同 source_url 的其他别名书源被误伤。
+    func disableSourceByID(_ id: String) async throws {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        defer { invalidateExecutionIndex() }
+        try await database.execute(
+            "UPDATE sources SET enable = 0, updated_at = ? WHERE id = ?;",
+            bindings: [.double(Date().timeIntervalSince1970), .text(trimmed)]
+        )
+    }
+
     /// Explicit enable/disable flip. This is the only writer of the `enable`
     /// column besides `upsert` for fresh rows; `upsert` never changes the
     /// flag of an existing row.
@@ -338,6 +349,17 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         try await database.execute(
             "DELETE FROM sources WHERE id = ? OR source_url = ?;",
             bindings: [.text(trimmed), .text(trimmed)]
+        )
+    }
+
+    /// 仅按唯一主键 id 删除单个书源，避免同 source_url 的其他别名书源被连带删除。
+    func deleteSourceByID(_ id: String) async throws {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        defer { invalidateExecutionIndex() }
+        try await database.execute(
+            "DELETE FROM sources WHERE id = ?;",
+            bindings: [.text(trimmed)]
         )
     }
 

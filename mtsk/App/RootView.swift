@@ -466,8 +466,8 @@ struct RootView: View {
                         .animation(!HomeHeaderAppearanceKind.active.animatesModeSwitch ? nil
                                    : AppMotion.navigation(reduceMotion: reduceMotion), value: homeMode)
                         .overlay(alignment: .leading) {
-                            if homeMode == .discover,
-                               !discoverViewModel.isSourceSheetPresented,
+                            if (homeMode == .discover || homeMode == .stats),
+                               !(homeMode == .discover && discoverViewModel.isSourceSheetPresented),
                                !container.sourceAuthCoordinator.isPrompting {
                                 Color.clear
                                     .frame(width: 24)

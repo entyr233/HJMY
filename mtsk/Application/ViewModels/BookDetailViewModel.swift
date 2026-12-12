@@ -31,6 +31,7 @@ final class BookDetailViewModel: ObservableObject {
     @Published private(set) var sourceSearchErrorMessage: String?
     private let candidateSearchRunner = AlternativeSourceSearchRunner()
     private var sourceSearchID: UUID?
+    private var sessionDisabledSourceIDs: Set<String> = []
     @Published private(set) var currentProgress: ReadingProgressEntry?
     @Published private(set) var bookExtra: BookExtraEntry?
     private var bookshelfStatusRequestID: UUID?
@@ -883,7 +884,10 @@ final class BookDetailViewModel: ObservableObject {
         guard let detail = detail else { return }
         // 不再拿 availableSources.isEmpty 当缓存：非空结果会阻断 TTL 刷新，
         // 且 A→B 切换后 A 不在数组里导致无法切回。真缓存在 use case 层。
-        guard !isLoadingSources else { return }
+        if isLoadingSources {
+            guard forceRefresh else { return }
+            candidateSearchRunner.cancel()
+        }
         guard !Task.isCancelled else { return }
         let searchID = UUID()
         sourceSearchID = searchID
@@ -913,20 +917,29 @@ final class BookDetailViewModel: ObservableObject {
                 forceRefresh: forceRefresh,
                 onProgress: { [weak self] progress in
                     guard let self, self.sourceSearchID == searchID else { return }
-                    if !perfFirstLogged, !progress.candidates.isEmpty {
+                    let filteredCandidates = progress.candidates.filter { !self.sessionDisabledSourceIDs.contains($0.sourceID) }
+                    let filteredUnmatched = progress.unmatchedSources.filter { !self.sessionDisabledSourceIDs.contains($0.sourceID) }
+                    let filteredProgress = CandidateSearchProgress(
+                        candidates: filteredCandidates,
+                        completedSources: progress.completedSources,
+                        failedSources: progress.failedSources,
+                        snapshotDate: progress.snapshotDate,
+                        unmatchedSources: filteredUnmatched
+                    )
+                    if !perfFirstLogged, !filteredCandidates.isEmpty {
                         perfFirstLogged = true
-                        PerfTrace.mark("switch.first", "ms=\(PerfTrace.elapsedMs(since: perfStart)) completed=\(progress.completedSources) from=detail")
+                        PerfTrace.mark("switch.first", "ms=\(PerfTrace.elapsedMs(since: perfStart)) completed=\(filteredProgress.completedSources) from=detail")
                     }
-                    self.sourceSearchProgress = progress
-                    if !progress.candidates.isEmpty || self.availableSources.isEmpty {
-                        self.availableSources = progress.candidates
+                    self.sourceSearchProgress = filteredProgress
+                    if !filteredCandidates.isEmpty || self.availableSources.isEmpty {
+                        self.availableSources = filteredCandidates
                     }
                 }
             )
             guard sourceSearchID == searchID else { return }
-            availableSources = sources
+            availableSources = sources.filter { !sessionDisabledSourceIDs.contains($0.sourceID) }
         } catch is CancellationError {
-            // 用户停止：保留已收到的候选。
+            // 用户停止或被新的 forceRefresh 取代：保留已收到的候选。
         } catch {
             guard sourceSearchID == searchID else { return }
             if availableSources.isEmpty {
@@ -958,6 +971,7 @@ final class BookDetailViewModel: ObservableObject {
     /// 按书源 ID 禁用换源列表中的书源（包括未命中/需验证书源）。
     func disableAlternativeSource(sourceID: String) async throws {
         try await switchBookSourceUseCase.disableSource(id: sourceID)
+        sessionDisabledSourceIDs.insert(sourceID)
         availableSources.removeAll { $0.sourceID == sourceID }
         if var progress = sourceSearchProgress {
             progress.unmatchedSources.removeAll { $0.sourceID == sourceID }

@@ -21,6 +21,8 @@ final class ChapterListViewModel: ObservableObject {
     @Published private(set) var sourceSearchProgress: CandidateSearchProgress?
     @Published private(set) var sourceSearchErrorMessage: String?
     private let candidateSearchRunner = AlternativeSourceSearchRunner()
+    private var sourceSearchID: UUID?
+    private var sessionDisabledSourceIDs: Set<String> = []
 
     @Published private(set) var detail: BookDetailModel
     @Published private(set) var bookID: String
@@ -279,12 +281,23 @@ final class ChapterListViewModel: ObservableObject {
 
     func loadAvailableSources(forceRefresh: Bool = false) async {
         // 同 BookDetailViewModel：真缓存在 use case 层，VM 不再二级缓存。
-        guard !isLoadingSources else { return }
+        if isLoadingSources {
+            guard forceRefresh else { return }
+            candidateSearchRunner.cancel()
+        }
+        guard !Task.isCancelled else { return }
+        let searchID = UUID()
+        sourceSearchID = searchID
         isLoadingSources = true
         sourceSearchErrorMessage = nil
         sourceSearchProgress = nil
         if forceRefresh { availableSources = [] }
-        defer { isLoadingSources = false }
+        defer {
+            if sourceSearchID == searchID {
+                isLoadingSources = false
+                sourceSearchID = nil
+            }
+        }
         let perfStart = ProcessInfo.processInfo.systemUptime
         var perfFirstLogged = false
         defer {
@@ -292,7 +305,7 @@ final class ChapterListViewModel: ObservableObject {
         }
 
         do {
-            availableSources = try await candidateSearchRunner.run(
+            let sources = try await candidateSearchRunner.run(
                 useCase: switchBookSourceUseCase,
                 title: detail.displayTitle,
                 author: detail.author,
@@ -300,20 +313,32 @@ final class ChapterListViewModel: ObservableObject {
                 expectedSourceType: sourceType,
                 forceRefresh: forceRefresh,
                 onProgress: { [weak self] progress in
-                    guard let self, self.isLoadingSources else { return }
-                    if !perfFirstLogged, !progress.candidates.isEmpty {
+                    guard let self, self.sourceSearchID == searchID else { return }
+                    let filteredCandidates = progress.candidates.filter { !self.sessionDisabledSourceIDs.contains($0.sourceID) }
+                    let filteredUnmatched = progress.unmatchedSources.filter { !self.sessionDisabledSourceIDs.contains($0.sourceID) }
+                    let filteredProgress = CandidateSearchProgress(
+                        candidates: filteredCandidates,
+                        completedSources: progress.completedSources,
+                        failedSources: progress.failedSources,
+                        snapshotDate: progress.snapshotDate,
+                        unmatchedSources: filteredUnmatched
+                    )
+                    if !perfFirstLogged, !filteredCandidates.isEmpty {
                         perfFirstLogged = true
-                        PerfTrace.mark("switch.first", "ms=\(PerfTrace.elapsedMs(since: perfStart)) completed=\(progress.completedSources) from=catalog")
+                        PerfTrace.mark("switch.first", "ms=\(PerfTrace.elapsedMs(since: perfStart)) completed=\(filteredProgress.completedSources) from=catalog")
                     }
-                    self.sourceSearchProgress = progress
-                    if !progress.candidates.isEmpty || self.availableSources.isEmpty {
-                        self.availableSources = progress.candidates
+                    self.sourceSearchProgress = filteredProgress
+                    if !filteredCandidates.isEmpty || self.availableSources.isEmpty {
+                        self.availableSources = filteredCandidates
                     }
                 }
             )
+            guard sourceSearchID == searchID else { return }
+            availableSources = sources.filter { !sessionDisabledSourceIDs.contains($0.sourceID) }
         } catch is CancellationError {
-            // 用户停止：保留已收到的候选。
+            // 用户停止或被新的 forceRefresh 取代：保留已收到的候选。
         } catch {
+            guard sourceSearchID == searchID else { return }
             if availableSources.isEmpty {
                 sourceSearchErrorMessage = error.localizedDescription
             }
@@ -321,7 +346,9 @@ final class ChapterListViewModel: ObservableObject {
     }
 
     func cancelAlternativeSourceSearch() {
+        sourceSearchID = nil
         candidateSearchRunner.cancel()
+        isLoadingSources = false
     }
 
     /// 给候选书源打好/差评（Legado 式评分），并立即按新评分重排列表。
@@ -341,6 +368,7 @@ final class ChapterListViewModel: ObservableObject {
     /// 按书源 ID 禁用换源列表中的书源（包括未命中/需验证书源）。
     func disableAlternativeSource(sourceID: String) async throws {
         try await switchBookSourceUseCase.disableSource(id: sourceID)
+        sessionDisabledSourceIDs.insert(sourceID)
         availableSources.removeAll { $0.sourceID == sourceID }
         if var progress = sourceSearchProgress {
             progress.unmatchedSources.removeAll { $0.sourceID == sourceID }

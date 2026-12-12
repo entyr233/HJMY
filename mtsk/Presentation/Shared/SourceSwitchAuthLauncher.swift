@@ -72,7 +72,7 @@ enum SourceSwitchAuthLauncher {
         preferredURL: String? = nil,
         container: DependencyContainer,
         onMessage: ((String) -> Void)? = nil,
-        onDisableSource: (@MainActor () async -> Void)? = nil,
+        onDisableSource: (@MainActor () async throws -> Void)? = nil,
         onCompleted: @escaping @MainActor () async -> Void
     ) {
         Task { @MainActor in
@@ -108,16 +108,25 @@ enum SourceSwitchAuthLauncher {
                     Task { @MainActor in
                         switch action {
                         case .disableSource:
-                            if let onDisableSource {
-                                await onDisableSource()
-                            } else {
-                                try? await container.sourceRepository.disableSource(stored.alias)
+                            do {
+                                if let onDisableSource {
+                                    try await onDisableSource()
+                                } else {
+                                    try await container.sourceRepository.disableSourceByID(stored.alias)
+                                }
+                                onMessage?("已禁用 \(sourceName)")
+                            } catch {
+                                onMessage?("禁用失败：\(error.localizedDescription)")
                             }
-                            onMessage?("已禁用 \(sourceName)")
                         case .deleteSource:
-                            try? await container.sourceRepository.deleteSource(stored.alias)
-                            onMessage?("已删除 \(sourceName)")
-                            await onCompleted()
+                            do {
+                                try await container.sourceRepository.deleteSourceByID(stored.alias)
+                                container.invalidateXBSResponseCache(for: [stored])
+                                onMessage?("已删除 \(sourceName)")
+                                await onCompleted()
+                            } catch {
+                                onMessage?("删除失败：\(error.localizedDescription)")
+                            }
                         case .confirm, .cancel:
                             // SourceBrowserViewController 在 confirm 和 cancel 时都会同步 WKWebView Cookie 到 sourceKey 分区。
                             container.sourceLoginRejections.clear(alias: stored.alias)

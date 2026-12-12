@@ -272,8 +272,17 @@ struct XBSKernelService: XBSKernelExecuting {
         let dict = output.value as? [String: Any] ?? [:]
         var raw = XBSKernelService.text(dict["content"]) ?? ""
         if source.sourceType == "comic" {
-            raw = Self.comicContent(dict["content"] as? String ?? raw,
-                                    baseURL: output.finalURL ?? inputURL, sourceURL: source.sourceUrl)
+            let contentString = dict["content"] as? String ?? raw
+            // 内置离线漫画示例使用包内 data:image/jpeg 图片，直接保留原始 <img> 标签交由漫画清单管线短路解码，
+            // 不改变任何普通香色漫画书源的 http(s) 解析规则。
+            if normalized.alias == BuiltinSampleKind.comic.alias,
+               source.sourceUrl == BuiltinSampleKind.comic.sourceURL,
+               contentString.localizedCaseInsensitiveContains("data:image/") {
+                raw = Self.comicManifestMarker + contentString
+            } else {
+                raw = Self.comicContent(contentString,
+                                        baseURL: output.finalURL ?? inputURL, sourceURL: source.sourceUrl)
+            }
         } else if source.sourceType == "video", raw.isEmpty {
             // 视频源的 JSParser 不返回 content，而是把媒体地址放在 url/httpHeaders 键里
             // （对应原版 VideoReadPlayerCon.lpNetWorkDelegateQueryFinish: 直接消费结果字典的行为）。

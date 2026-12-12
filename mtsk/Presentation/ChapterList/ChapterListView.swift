@@ -119,7 +119,7 @@ struct ChapterListView: View {
                             preferredURL: preferredURL,
                             container: container,
                             onDisableSource: {
-                                try? await viewModel.disableAlternativeSource(sourceID: sourceID)
+                                try await viewModel.disableAlternativeSource(sourceID: sourceID)
                             },
                             onCompleted: {
                                 await viewModel.loadAvailableSources(forceRefresh: true)

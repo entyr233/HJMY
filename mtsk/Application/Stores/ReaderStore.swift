@@ -381,6 +381,8 @@ final class ReaderStore: ObservableObject {
     @Published private(set) var sourceSearchProgress: CandidateSearchProgress?
     @Published private(set) var sourceSearchErrorMessage: String?
     private let candidateSearchRunner = AlternativeSourceSearchRunner()
+    private var sourceSearchID: UUID?
+    private var sessionDisabledSourceIDs: Set<String> = []
     @Published private(set) var isSwitchingSource = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var issue: ReaderIssue?
@@ -1763,22 +1765,34 @@ final class ReaderStore: ObservableObject {
     }
 
     func loadAlternativeSources(forceRefresh: Bool = false) async {
-        guard !isLoadingSources else { return }
+        if isLoadingSources {
+            guard forceRefresh else { return }
+            candidateSearchRunner.cancel()
+        }
         let keyword = bookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else {
+            sourceSearchID = nil
+            isLoadingSources = false
             availableSources = []
             return
         }
 
+        let searchID = UUID()
+        sourceSearchID = searchID
         isLoadingSources = true
         sourceSearchErrorMessage = nil
         sourceSearchProgress = nil
         if forceRefresh { availableSources = [] }
 
-        defer { isLoadingSources = false }
+        defer {
+            if sourceSearchID == searchID {
+                isLoadingSources = false
+                sourceSearchID = nil
+            }
+        }
 
         do {
-            availableSources = try await candidateSearchRunner.run(
+            let sources = try await candidateSearchRunner.run(
                 useCase: switchBookSourceUseCase,
                 title: bookTitle,
                 author: bookAuthor,
@@ -1786,12 +1800,15 @@ final class ReaderStore: ObservableObject {
                 expectedSourceType: sourceType,
                 forceRefresh: forceRefresh,
                 onProgress: { [weak self] progress in
-                    self?.applyCandidateProgress(progress)
+                    self?.applyCandidateProgress(progress, searchID: searchID)
                 }
             )
+            guard sourceSearchID == searchID else { return }
+            availableSources = sources.filter { !sessionDisabledSourceIDs.contains($0.sourceID) }
         } catch is CancellationError {
-            // 用户停止：保留已流式收到的候选。
+            // 用户停止或被新的 forceRefresh 取代：保留已流式收到的候选。
         } catch {
+            guard sourceSearchID == searchID else { return }
             if availableSources.isEmpty {
                 sourceSearchErrorMessage = error.localizedDescription
             }
@@ -1815,6 +1832,7 @@ final class ReaderStore: ObservableObject {
     /// 按书源 ID 禁用换源列表中的书源（包括未命中/需验证书源）。
     func disableAlternativeSource(sourceID: String) async throws {
         try await switchBookSourceUseCase.disableSource(id: sourceID)
+        sessionDisabledSourceIDs.insert(sourceID)
         availableSources.removeAll { $0.sourceID == sourceID }
         if var progress = sourceSearchProgress {
             progress.unmatchedSources.removeAll { $0.sourceID == sourceID }
@@ -1824,15 +1842,26 @@ final class ReaderStore: ObservableObject {
 
     /// 停止候选搜索，保留已收到的结果（对标 legado 换源面板的"停止"）。
     func cancelAlternativeSourceSearch() {
+        sourceSearchID = nil
         candidateSearchRunner.cancel()
+        isLoadingSources = false
     }
 
-    private func applyCandidateProgress(_ progress: CandidateSearchProgress) {
-        guard isLoadingSources else { return }
-        sourceSearchProgress = progress
+    private func applyCandidateProgress(_ progress: CandidateSearchProgress, searchID: UUID) {
+        guard sourceSearchID == searchID else { return }
+        let filteredCandidates = progress.candidates.filter { !sessionDisabledSourceIDs.contains($0.sourceID) }
+        let filteredUnmatched = progress.unmatchedSources.filter { !sessionDisabledSourceIDs.contains($0.sourceID) }
+        let filteredProgress = CandidateSearchProgress(
+            candidates: filteredCandidates,
+            completedSources: progress.completedSources,
+            failedSources: progress.failedSources,
+            snapshotDate: progress.snapshotDate,
+            unmatchedSources: filteredUnmatched
+        )
+        sourceSearchProgress = filteredProgress
         // 不用空结果覆盖已有候选（缓存命中回调、尚无匹配时）。
-        if !progress.candidates.isEmpty || availableSources.isEmpty {
-            availableSources = progress.candidates
+        if !filteredCandidates.isEmpty || availableSources.isEmpty {
+            availableSources = filteredCandidates
         }
     }
 
