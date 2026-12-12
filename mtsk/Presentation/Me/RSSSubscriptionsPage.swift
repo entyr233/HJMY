@@ -25,6 +25,8 @@ struct RSSSubscriptionsPage: View {
     @State private var isLoading = false
     @State private var isLoadingArticleContent = false
     @State private var errorMessage: String?
+    @State private var showsImportSheet = false
+    @State private var importErrorMessage: String?
     @State private var selectedArticle: RSSArticleRecord?
     @State private var rssLoginSource: LegadoRSSRuleSource?
     private let store = RSSSubscriptionStore()
@@ -45,45 +47,6 @@ struct RSSSubscriptionsPage: View {
 
     var body: some View {
         List {
-            Section("从链接导入订阅") {
-                TextField("订阅名称（可空）", text: $subscriptionTitle)
-                TextField("https://example.com/feed.xml", text: $subscriptionURL)
-                    .textInputAutocapitalization(.never)
-                    .disableAutocorrection(true)
-                    .keyboardType(.URL)
-
-                Button {
-                    Task { await addOrRefreshSubscription() }
-                } label: {
-                    if isLoading {
-                        HStack(spacing: AppSpacing.small) {
-                            ProgressView()
-                            Text("正在读取订阅…")
-                        }
-                    } else {
-                        Label("导入并刷新", systemImage: "tray.and.arrow.down")
-                    }
-                }
-                .disabled(isLoading)
-            }
-
-            Section {
-                Button {
-                    guard let json = UIPasteboard.general.string?.nonEmpty else {
-                        errorMessage = String(localized: "剪贴板没有规则源内容。")
-                        return
-                    }
-                    Task { await addRuleSourceSubscription(json) }
-                } label: {
-                    Label("从剪贴板导入规则源", systemImage: "doc.on.clipboard")
-                }
-                .disabled(isLoading)
-            } header: {
-                Text("Legado RSS 规则源")
-            } footer: {
-                Text("支持 Android 阅读的 RssSource JSON：ruleArticles、ruleTitle、ruleDescription、ruleImage、ruleLink、ruleContent 等会按同一套规则引擎解析。")
-            }
-
             if let errorMessage {
                 Section("错误") {
                     Text(errorMessage)
@@ -92,111 +55,44 @@ struct RSSSubscriptionsPage: View {
                 }
             }
 
-            Section("订阅列表") {
-                if subscriptions.isEmpty {
-                    Text("暂无订阅")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(subscriptionSections) { section in
-                        DisclosureGroup(section.id) {
-                            ForEach(section.subscriptions) { subscription in
-                                rssSubscriptionRow(subscription)
+            if subscriptions.isEmpty {
+                emptySubscriptionsSection
+            } else {
+                articlesSection
+                subscriptionsSection
+
+                if let subscription = selectedSubscription,
+                   let ruleSource = subscription.ruleSource {
+                    Section("规则源管理") {
+                        infoRow("分组", value: ruleSource.sourceGroup?.nonEmpty ?? "默认")
+                        infoRow("排序", value: "\(ruleSource.customOrder ?? 0)")
+                        if let variableComment = ruleSource.variableComment?.nonEmpty {
+                            VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
+                                Text("变量说明")
+                                Text(variableComment)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
                             }
                         }
-                    }
-                }
-            }
-
-            if let feedInfo {
-                Section("订阅信息") {
-                    infoRow("标题", value: feedInfo.title)
-                    if let link = feedInfo.link, !link.isEmpty {
-                        infoRow("链接", value: link)
-                    }
-                    infoRow("条目", value: "\(feedInfo.entries.count)")
-                }
-            }
-
-            if let subscription = selectedSubscription,
-               let ruleSource = subscription.ruleSource {
-                Section("规则源管理") {
-                    infoRow("分组", value: ruleSource.sourceGroup?.nonEmpty ?? "默认")
-                    infoRow("排序", value: "\(ruleSource.customOrder ?? 0)")
-                    if let variableComment = ruleSource.variableComment?.nonEmpty {
-                        VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
-                            Text("变量说明")
-                            Text(variableComment)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    if ruleSource.loginUi?.nonEmpty != nil || ruleSource.loginUrl?.nonEmpty != nil {
-                        Button {
-                            rssLoginSource = ruleSource
-                        } label: {
-                            Label("登录", systemImage: "person.badge.key")
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                }
-            }
-
-            Section("文章") {
-                if selectedSubscriptionID == nil {
-                    Text("选择一个订阅查看文章")
-                        .foregroundStyle(.secondary)
-                } else if articles.isEmpty {
-                    Text("当前订阅暂无文章")
-                        .foregroundStyle(.secondary)
-                } else {
-                    if let subscription = selectedSubscription,
-                       subscription.ruleSource != nil {
-                        Button {
-                            Task { await loadNextRulePage(subscription) }
-                        } label: {
-                            Label("加载规则源下一页", systemImage: "arrow.down.doc")
-                        }
-                        .disabled(isLoading)
-                    }
-                    ForEach(articles.prefix(80)) { article in
-                        Button {
-                            Task { await openArticle(article) }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(alignment: .firstTextBaseline) {
-                                    Text(article.title.isEmpty ? "无标题" : article.title)
-                                        .font(.subheadline.weight(article.read ? .regular : .semibold))
-                                        .foregroundStyle(.primary)
-                                    if !article.read {
-                                        Text("未读")
-                                            .font(.caption2.weight(.semibold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                            .foregroundStyle(Color.accentColor)
-                                    }
-                                }
-                                if let author = article.author, !author.isEmpty {
-                                    Text(author)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                if !article.displayText.isEmpty {
-                                    Text(article.displayText)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(3)
-                                }
-                                if let link = article.link, !link.isEmpty {
-                                    Text(link)
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
-                                        .lineLimit(1)
-                                }
+                        if ruleSource.loginUi?.nonEmpty != nil || ruleSource.loginUrl?.nonEmpty != nil {
+                            Button {
+                                rssLoginSource = ruleSource
+                            } label: {
+                                Label("登录", systemImage: "person.badge.key")
                             }
-                            .padding(.vertical, 3)
+                            .buttonStyle(.borderless)
                         }
+                    }
+                }
+
+                if let feedInfo {
+                    Section("订阅信息") {
+                        infoRow("标题", value: feedInfo.title)
+                        if let link = feedInfo.link, !link.isEmpty {
+                            infoRow("链接", value: link)
+                        }
+                        infoRow("条目", value: "\(feedInfo.entries.count)")
                     }
                 }
             }
@@ -204,8 +100,23 @@ struct RSSSubscriptionsPage: View {
         .appReadableListWidth()
         .inkScrollBackground()
         .navigationTitle("RSS 订阅")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    importErrorMessage = nil
+                    showsImportSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("添加订阅")
+                .accessibilityIdentifier("rss.addSubscription")
+            }
+        }
         .onAppear {
             reloadLocalData()
+        }
+        .sheet(isPresented: $showsImportSheet) {
+            importSubscriptionSheet
         }
         .sheet(item: $selectedArticle) { article in
             RSSArticleReaderPage(article: article)
@@ -219,6 +130,207 @@ struct RSSSubscriptionsPage: View {
         }
         .pageLifecycleLog("RSSSubscriptionsPage") {
             "subscriptions=\(subscriptions.count) articles=\(articles.count) loading=\(isLoading)"
+        }
+    }
+
+    private var emptySubscriptionsSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: AppSpacing.small) {
+                Text("暂无订阅")
+                    .font(.headline)
+                Text("点击右上角「+」或下方按钮添加 RSS/ATOM 链接，也可从剪贴板导入 Legado RSS 规则源。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+
+            Button {
+                importErrorMessage = nil
+                showsImportSheet = true
+            } label: {
+                Label("添加或导入订阅", systemImage: "plus.circle")
+            }
+            .disabled(isLoading)
+
+            Button {
+                guard let json = UIPasteboard.general.string?.nonEmpty else {
+                    errorMessage = String(localized: "剪贴板没有规则源内容。")
+                    return
+                }
+                Task { _ = await addRuleSourceSubscription(json, reportToSheet: false) }
+            } label: {
+                Label("从剪贴板导入规则源", systemImage: "doc.on.clipboard")
+            }
+            .disabled(isLoading)
+        } header: {
+            Text("开始使用")
+        }
+    }
+
+    private var articlesSection: some View {
+        Section {
+            if selectedSubscriptionID == nil {
+                Text("选择一个订阅查看文章")
+                    .foregroundStyle(.secondary)
+            } else if articles.isEmpty {
+                Text("当前订阅暂无文章")
+                    .foregroundStyle(.secondary)
+            } else {
+                if let subscription = selectedSubscription,
+                   subscription.ruleSource != nil {
+                    Button {
+                        Task { await loadNextRulePage(subscription) }
+                    } label: {
+                        Label("加载规则源下一页", systemImage: "arrow.down.doc")
+                    }
+                    .disabled(isLoading)
+                }
+                ForEach(articles.prefix(80)) { article in
+                    Button {
+                        Task { await openArticle(article) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(article.title.isEmpty ? "无标题" : article.title)
+                                    .font(.subheadline.weight(article.read ? .regular : .semibold))
+                                    .foregroundStyle(.primary)
+                                if !article.read {
+                                    Text("未读")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            if let author = article.author, !author.isEmpty {
+                                Text(author)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !article.displayText.isEmpty {
+                                Text(article.displayText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(3)
+                            }
+                            if let link = article.link, !link.isEmpty {
+                                Text(link)
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                if let subscription = selectedSubscription {
+                    Text("文章 · \(subscription.title.isEmpty ? subscription.url : subscription.title)")
+                        .lineLimit(1)
+                } else {
+                    Text("文章")
+                }
+                Spacer()
+                if let subscription = selectedSubscription {
+                    Button {
+                        Task { await refresh(subscription) }
+                    } label: {
+                        if isLoading {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .disabled(isLoading)
+                    .accessibilityLabel("刷新当前订阅")
+                }
+            }
+        }
+    }
+
+    private var subscriptionsSection: some View {
+        Section("订阅列表") {
+            ForEach(subscriptionSections) { section in
+                DisclosureGroup(section.id) {
+                    ForEach(section.subscriptions) { subscription in
+                        rssSubscriptionRow(subscription)
+                    }
+                }
+            }
+        }
+    }
+
+    private var importSubscriptionSheet: some View {
+        CompatibleNavigationRoot {
+            Form {
+                Section("从链接导入订阅") {
+                    TextField("订阅名称（可空）", text: $subscriptionTitle)
+                    TextField("https://example.com/feed.xml", text: $subscriptionURL)
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)
+                        .keyboardType(.URL)
+
+                    Button {
+                        Task {
+                            if await addOrRefreshSubscription(reportToSheet: true) {
+                                showsImportSheet = false
+                            }
+                        }
+                    } label: {
+                        if isLoading {
+                            HStack(spacing: AppSpacing.small) {
+                                ProgressView()
+                                Text("正在读取订阅…")
+                            }
+                        } else {
+                            Label("导入并刷新", systemImage: "tray.and.arrow.down")
+                        }
+                    }
+                    .disabled(isLoading)
+                }
+
+                Section {
+                    Button {
+                        guard let json = UIPasteboard.general.string?.nonEmpty else {
+                            importErrorMessage = String(localized: "剪贴板没有规则源内容。")
+                            return
+                        }
+                        Task {
+                            if await addRuleSourceSubscription(json, reportToSheet: true) {
+                                showsImportSheet = false
+                            }
+                        }
+                    } label: {
+                        Label("从剪贴板导入规则源", systemImage: "doc.on.clipboard")
+                    }
+                    .disabled(isLoading)
+                } header: {
+                    Text("Legado RSS 规则源")
+                } footer: {
+                    Text("支持 Android 阅读的 RssSource JSON：ruleArticles、ruleTitle、ruleDescription、ruleImage、ruleLink、ruleContent 等会按同一套规则引擎解析。")
+                }
+
+                if let importErrorMessage {
+                    Section("错误") {
+                        Text(importErrorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .appReadableListWidth()
+            .inkScrollBackground()
+            .navigationTitle("添加订阅")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { showsImportSheet = false }
+                }
+            }
         }
     }
 
@@ -290,15 +402,16 @@ struct RSSSubscriptionsPage: View {
         }
     }
 
-    private func addOrRefreshSubscription() async {
+    private func addOrRefreshSubscription(reportToSheet: Bool = false) async -> Bool {
         let trimmed = subscriptionURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), !trimmed.isEmpty else {
-            errorMessage = "请输入有效的 RSS/ATOM 地址。"
-            return
+            let message = "请输入有效的 RSS/ATOM 地址。"
+            if reportToSheet { importErrorMessage = message } else { errorMessage = message }
+            return false
         }
 
         isLoading = true
-        errorMessage = nil
+        if reportToSheet { importErrorMessage = nil } else { errorMessage = nil }
         defer { isLoading = false }
 
         do {
@@ -317,17 +430,25 @@ struct RSSSubscriptionsPage: View {
             selectedSubscriptionID = merged.subscription.id
             subscriptionURL = ""
             subscriptionTitle = ""
+            errorMessage = nil
+            importErrorMessage = nil
             reloadLocalData(selectedID: merged.subscription.id)
+            return true
         } catch {
             feedInfo = nil
-            errorMessage = error.localizedDescription
+            if reportToSheet {
+                importErrorMessage = error.localizedDescription
+            } else {
+                errorMessage = error.localizedDescription
+            }
+            return false
         }
     }
 
-    private func addRuleSourceSubscription(_ json: String) async {
-        guard !isLoading else { return }
+    private func addRuleSourceSubscription(_ json: String, reportToSheet: Bool = false) async -> Bool {
+        guard !isLoading else { return false }
         isLoading = true
-        errorMessage = nil
+        if reportToSheet { importErrorMessage = nil } else { errorMessage = nil }
         defer { isLoading = false }
 
         do {
@@ -346,10 +467,18 @@ struct RSSSubscriptionsPage: View {
                 currentPage: 1
             )
             let merged = try store.merge(feedInfo: loaded.feedInfo, subscription: subscription)
+            errorMessage = nil
+            importErrorMessage = nil
             reloadLocalData(selectedID: merged.subscription.id)
+            return true
         } catch {
             feedInfo = nil
-            errorMessage = error.localizedDescription
+            if reportToSheet {
+                importErrorMessage = error.localizedDescription
+            } else {
+                errorMessage = error.localizedDescription
+            }
+            return false
         }
     }
 
