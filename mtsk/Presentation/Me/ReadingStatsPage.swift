@@ -8,8 +8,15 @@
 
 import SwiftUI
 
+enum ReadingStatsHomePreference {
+    static let key = "home.showReadingStatsTab"
+    static let defaultValue = true
+}
+
 struct ReadingStatsPage: View {
     @StateObject var viewModel: ReadingStatsViewModel
+    var embedsInHome: Bool = false
+    var bottomSafeAreaInset: CGFloat = 0
 
     var body: some View {
         List {
@@ -70,8 +77,12 @@ struct ReadingStatsPage: View {
         }
         .appReadableListWidth()
         .inkScrollBackground()
-        .navigationTitle("阅读统计")
-        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) {
+            if bottomSafeAreaInset > 0 {
+                Color.clear.frame(height: bottomSafeAreaInset)
+            }
+        }
+        .modifier(ReadingStatsNavigationChrome(embedsInHome: embedsInHome))
         .task {
             await viewModel.load()
         }
@@ -83,6 +94,20 @@ struct ReadingStatsPage: View {
             Spacer()
             Text(value)
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct ReadingStatsNavigationChrome: ViewModifier {
+    let embedsInHome: Bool
+
+    func body(content: Content) -> some View {
+        if embedsInHome {
+            content
+        } else {
+            content
+                .navigationTitle("阅读统计")
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 }

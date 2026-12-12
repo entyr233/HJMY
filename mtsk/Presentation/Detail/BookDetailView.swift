@@ -1437,6 +1437,7 @@ struct BookDetailView: View {
     private var sourceSwitchPage: some View {
         SourceSwitchPage(
             sources: viewModel.availableSources,
+            unmatchedSources: viewModel.unmatchedAlternativeSources,
             currentSourceID: viewModel.detail?.sourceID ?? viewModel.item.sourceID,
             currentSourceName: viewModel.detail?.sourceName,
             currentSourceType: viewModel.currentSourceType,
@@ -1460,7 +1461,35 @@ struct BookDetailView: View {
             onDisable: { source in
                 (try? await viewModel.disableAlternativeSource(source)) != nil
             },
-            onRate: { source, score in viewModel.rateAlternativeSource(source, score: score) }
+            onDisableUnmatched: { item in
+                (try? await viewModel.disableAlternativeSource(sourceID: item.sourceID)) != nil
+            },
+            onRate: { source, score in viewModel.rateAlternativeSource(source, score: score) },
+            onLoginSource: { sourceID, preferredURL in
+                SourceSwitchAuthLauncher.openLogin(
+                    sourceID: sourceID,
+                    preferredURL: preferredURL,
+                    container: container,
+                    onMessage: { message in showTip(message) },
+                    onCompleted: {
+                        await viewModel.loadAvailableSources(forceRefresh: true)
+                    }
+                )
+            },
+            onOpenOriginWebPage: { sourceID, preferredURL in
+                SourceSwitchAuthLauncher.openOriginWebPage(
+                    sourceID: sourceID,
+                    preferredURL: preferredURL,
+                    container: container,
+                    onMessage: { message in showTip(message) },
+                    onDisableSource: {
+                        try? await viewModel.disableAlternativeSource(sourceID: sourceID)
+                    },
+                    onCompleted: {
+                        await viewModel.loadAvailableSources(forceRefresh: true)
+                    }
+                )
+            }
         )
         .task {
             await viewModel.loadSourceSwitchPage()

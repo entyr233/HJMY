@@ -5,8 +5,10 @@ struct SourceSwitchPage: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectionTask: Task<Void, Never>?
     @State private var selectingSourceID: String?
+    @State private var expandsUnmatchedSources = false
 
     let sources: [AlternativeSource]
+    var unmatchedSources: [UnmatchedSwitchSource] = []
     let currentSourceID: String
     var currentSourceName: String?
     var currentSourceType: String?
@@ -24,8 +26,14 @@ struct SourceSwitchPage: View {
     var onStop: (() -> Void)?
     /// 长按候选禁用对应书源，返回是否成功。
     var onDisable: ((AlternativeSource) async -> Bool)?
+    /// 长按未命中书源禁用对应书源，返回是否成功。
+    var onDisableUnmatched: ((UnmatchedSwitchSource) async -> Bool)?
     /// 长按候选标记好/差评（-1/0/1）。
     var onRate: ((AlternativeSource, Int) -> Void)?
+    /// 长按书源打开登录页。
+    var onLoginSource: ((_ sourceID: String, _ preferredURL: String?) -> Void)?
+    /// 长按书源打开原网页（过 CF 盾/验证码）。
+    var onOpenOriginWebPage: ((_ sourceID: String, _ preferredURL: String?) -> Void)?
     /// 新版顶栏的关闭方式：推入用返回箭头，以表单呈现时用关闭叉。经典走系统导航栏，不读这个值。
     var closeStyle: CloseStyle = .back
 
@@ -36,6 +44,7 @@ struct SourceSwitchPage: View {
 
     init(
         sources: [AlternativeSource],
+        unmatchedSources: [UnmatchedSwitchSource] = [],
         currentSourceID: String,
         currentSourceName: String? = nil,
         currentSourceType: String? = nil,
@@ -49,10 +58,14 @@ struct SourceSwitchPage: View {
         onRetry: (() async -> Void)? = nil,
         onStop: (() -> Void)? = nil,
         onDisable: ((AlternativeSource) async -> Bool)? = nil,
+        onDisableUnmatched: ((UnmatchedSwitchSource) async -> Bool)? = nil,
         onRate: ((AlternativeSource, Int) -> Void)? = nil,
+        onLoginSource: ((_ sourceID: String, _ preferredURL: String?) -> Void)? = nil,
+        onOpenOriginWebPage: ((_ sourceID: String, _ preferredURL: String?) -> Void)? = nil,
         closeStyle: CloseStyle = .back
     ) {
         self.sources = sources
+        self.unmatchedSources = unmatchedSources
         self.currentSourceID = currentSourceID
         self.currentSourceName = currentSourceName
         self.currentSourceType = currentSourceType
@@ -66,7 +79,10 @@ struct SourceSwitchPage: View {
         self.onRetry = onRetry
         self.onStop = onStop
         self.onDisable = onDisable
+        self.onDisableUnmatched = onDisableUnmatched
         self.onRate = onRate
+        self.onLoginSource = onLoginSource
+        self.onOpenOriginWebPage = onOpenOriginWebPage
         self.closeStyle = closeStyle
     }
 
@@ -147,6 +163,20 @@ struct SourceSwitchPage: View {
 
     @ViewBuilder
     private func candidateContextMenu(_ source: AlternativeSource, isCurrent: Bool) -> some View {
+        if let onLoginSource {
+            Button {
+                onLoginSource(source.sourceID, source.detailUrl)
+            } label: {
+                Label("登录书源", systemImage: "person.crop.circle")
+            }
+        }
+        if let onOpenOriginWebPage {
+            Button {
+                onOpenOriginWebPage(source.sourceID, source.detailUrl)
+            } label: {
+                Label("打开原网页（过验证）", systemImage: "safari")
+            }
+        }
         if let onRate {
             Button {
                 onRate(source, source.bookScore > 0 ? 0 : 1)
@@ -162,6 +192,49 @@ struct SourceSwitchPage: View {
         if let onDisable, !isCurrent {
             Button(role: .destructive) {
                 Task { _ = await onDisable(source) }
+            } label: {
+                Label("禁用此书源", systemImage: "nosign")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func currentSourceContextMenu() -> some View {
+        if let onLoginSource {
+            Button {
+                onLoginSource(currentSourceID, nil)
+            } label: {
+                Label("登录书源", systemImage: "person.crop.circle")
+            }
+        }
+        if let onOpenOriginWebPage {
+            Button {
+                onOpenOriginWebPage(currentSourceID, nil)
+            } label: {
+                Label("打开原网页（过验证）", systemImage: "safari")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func unmatchedContextMenu(_ item: UnmatchedSwitchSource) -> some View {
+        if let onLoginSource {
+            Button {
+                onLoginSource(item.sourceID, nil)
+            } label: {
+                Label("登录书源", systemImage: "person.crop.circle")
+            }
+        }
+        if let onOpenOriginWebPage {
+            Button {
+                onOpenOriginWebPage(item.sourceID, nil)
+            } label: {
+                Label("打开原网页（过验证）", systemImage: "safari")
+            }
+        }
+        if let onDisableUnmatched {
+            Button(role: .destructive) {
+                Task { _ = await onDisableUnmatched(item) }
             } label: {
                 Label("禁用此书源", systemImage: "nosign")
             }
@@ -208,6 +281,39 @@ struct SourceSwitchPage: View {
                         ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
                             inkCandidateCard(source, rank: index + 1)
                                 .inkStaggeredAppear(index: index, enabled: true)
+                        }
+                    }
+
+                    if !unmatchedSources.isEmpty {
+                        let showsUnmatched = sources.isEmpty || expandsUnmatchedSources
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                expandsUnmatchedSources.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                InkSectionHeader(title: "未命中 / 需验证书源", trailing: "\(unmatchedSources.count) 个")
+                                if !sources.isEmpty {
+                                    Image(systemName: showsUnmatched ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(InkPaper.inkTertiary)
+                                }
+                            }
+                            .padding(.horizontal, 4)
+                            .padding(.top, 8)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(sources.isEmpty)
+
+                        if showsUnmatched {
+                            Text("长按书源可「登录」或「打开原网页（过 CF 盾）」，关闭后自动重新搜索。")
+                                .appFont(size: 12)
+                                .foregroundStyle(InkPaper.inkTertiary)
+                                .padding(.horizontal, 4)
+                            ForEach(unmatchedSources) { item in
+                                inkUnmatchedCard(item)
+                            }
                         }
                     }
                 }
@@ -332,7 +438,35 @@ struct SourceSwitchPage: View {
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .inkCard(cornerRadius: 18)
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .contextMenu { currentSourceContextMenu() }
         .accessibilityElement(children: .combine)
+    }
+
+    private func inkUnmatchedCard(_ item: UnmatchedSwitchSource) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.sourceName)
+                    .appFont(size: 15, weight: .medium)
+                    .foregroundStyle(InkPaper.ink)
+                    .lineLimit(1)
+                Text(item.message ?? (item.failed ? "搜索失败 · 长按可过验证或登录" : "未搜到结果 · 长按可打开原网页"))
+                    .appFont(size: 12)
+                    .foregroundStyle(item.failed ? InkPaper.accent : InkPaper.inkTertiary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: item.failed ? "exclamationmark.shield" : "safari")
+                .font(.system(size: 14))
+                .foregroundStyle(item.failed ? InkPaper.accent : InkPaper.inkTertiary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .inkCard(cornerRadius: 16, fill: InkPaper.fill)
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contextMenu { unmatchedContextMenu(item) }
+        .accessibilityIdentifier("sourceswitch.unmatched.\(item.sourceID)")
     }
 
     private var inkEmptyState: some View {
@@ -496,6 +630,8 @@ struct SourceSwitchPage: View {
                         sourceName: currentSourceName,
                         sourceType: currentSourceType
                     )
+                    .contentShape(Rectangle())
+                    .contextMenu { currentSourceContextMenu() }
                 }
             }
 
@@ -534,6 +670,37 @@ struct SourceSwitchPage: View {
                         }
                     }
                 }
+
+            if !unmatchedSources.isEmpty {
+                Section {
+                    ForEach(unmatchedSources) { item in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.sourceName)
+                                    .appFont(size: 15, weight: .medium)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(item.message ?? (item.failed ? "搜索失败 · 长按可过验证或登录" : "未搜到结果 · 长按可打开原网页"))
+                                    .appFont(size: 12)
+                                    .foregroundStyle(item.failed ? Color.red : Color.secondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: item.failed ? "exclamationmark.shield" : "safari")
+                                .font(.system(size: 14))
+                                .foregroundStyle(item.failed ? Color.red : Color.secondary)
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                        .contextMenu { unmatchedContextMenu(item) }
+                        .accessibilityIdentifier("sourceswitch.unmatched.\(item.sourceID)")
+                    }
+                } header: {
+                    Text("未命中 / 需验证书源（\(unmatchedSources.count)）")
+                } footer: {
+                    Text("长按书源可「登录」或「打开原网页（过 CF 盾）」，关闭后自动重新搜索。")
+                }
+            }
         }
     }
 }

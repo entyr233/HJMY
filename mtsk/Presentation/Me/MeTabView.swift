@@ -33,6 +33,7 @@ struct MeTabView: View {
     @AppStorage("sourceCheck.showBanner") private var showSourceCheckBanner = false
     @AppStorage(AppHaptics.userDefaultsKey) private var hapticsEnabled = true
     @AppStorage(BookOpenAnimationPreference.key) private var bookOpenAnimation = true
+    @AppStorage(ReadingStatsHomePreference.key) private var showHomeReadingStats = ReadingStatsHomePreference.defaultValue
 
     init(viewModel: MeViewModel, initialDestination: MeDestination? = nil, localLibrary: LocalBookLibrary? = nil) {
         _viewModel = StateObject(wrappedValue: viewModel)
@@ -63,6 +64,8 @@ struct MeTabView: View {
                 Toggle("阅读时屏幕常亮", isOn: $keepScreenOn)
                 Toggle("文本阅读界面长按选择文字", isOn: $longPressSelectText)
                 settingsRow(title: String(localized: "阅读统计"), destination: .readingStats)
+                Toggle(String(localized: "在首页显示阅读统计入口"), isOn: $showHomeReadingStats)
+                    .accessibilityIdentifier("settings.home.readingStatsTab")
             }
 
             Section("书架与搜索") {

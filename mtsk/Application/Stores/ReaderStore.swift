@@ -1803,10 +1803,23 @@ final class ReaderStore: ObservableObject {
         availableSources = availableSources.ratingApplied(to: source, score: score)
     }
 
+    var unmatchedAlternativeSources: [UnmatchedSwitchSource] {
+        sourceSearchProgress?.unmatchedSources ?? []
+    }
+
     /// 禁用候选书源并从当前列表移除（对标 legado 换源菜单"禁用书源"）。
     func disableAlternativeSource(_ source: AlternativeSource) async throws {
-        try await switchBookSourceUseCase.disableCandidateSource(source)
-        availableSources.removeAll { $0.sourceID == source.sourceID }
+        try await disableAlternativeSource(sourceID: source.sourceID)
+    }
+
+    /// 按书源 ID 禁用换源列表中的书源（包括未命中/需验证书源）。
+    func disableAlternativeSource(sourceID: String) async throws {
+        try await switchBookSourceUseCase.disableSource(id: sourceID)
+        availableSources.removeAll { $0.sourceID == sourceID }
+        if var progress = sourceSearchProgress {
+            progress.unmatchedSources.removeAll { $0.sourceID == sourceID }
+            sourceSearchProgress = progress
+        }
     }
 
     /// 停止候选搜索，保留已收到的结果（对标 legado 换源面板的"停止"）。

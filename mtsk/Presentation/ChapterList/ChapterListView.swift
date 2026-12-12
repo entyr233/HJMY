@@ -9,6 +9,7 @@ import SwiftUI
 
 struct ChapterListView: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var container: DependencyContainer
     @State private var cachedChapterIDs: Set<String> = []
     @ObservedObject var viewModel: ChapterListViewModel
     @ObservedObject private var audioBookSession = AudioBookSessionStore.shared
@@ -74,6 +75,7 @@ struct ChapterListView: View {
             CompatibleNavigationRoot {
                 SourceSwitchPage(
                     sources: viewModel.availableSources,
+                    unmatchedSources: viewModel.unmatchedAlternativeSources,
                     currentSourceID: viewModel.detail.sourceID,
                     currentSourceName: viewModel.detail.sourceName,
                     currentSourceType: viewModel.sourceType,
@@ -97,7 +99,33 @@ struct ChapterListView: View {
                     onDisable: { source in
                         (try? await viewModel.disableAlternativeSource(source)) != nil
                     },
+                    onDisableUnmatched: { item in
+                        (try? await viewModel.disableAlternativeSource(sourceID: item.sourceID)) != nil
+                    },
                     onRate: { source, score in viewModel.rateAlternativeSource(source, score: score) },
+                    onLoginSource: { sourceID, preferredURL in
+                        SourceSwitchAuthLauncher.openLogin(
+                            sourceID: sourceID,
+                            preferredURL: preferredURL,
+                            container: container,
+                            onCompleted: {
+                                await viewModel.loadAvailableSources(forceRefresh: true)
+                            }
+                        )
+                    },
+                    onOpenOriginWebPage: { sourceID, preferredURL in
+                        SourceSwitchAuthLauncher.openOriginWebPage(
+                            sourceID: sourceID,
+                            preferredURL: preferredURL,
+                            container: container,
+                            onDisableSource: {
+                                try? await viewModel.disableAlternativeSource(sourceID: sourceID)
+                            },
+                            onCompleted: {
+                                await viewModel.loadAvailableSources(forceRefresh: true)
+                            }
+                        )
+                    },
                     closeStyle: .close
                 )
                 .task {

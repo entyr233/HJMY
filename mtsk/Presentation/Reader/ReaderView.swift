@@ -3720,6 +3720,7 @@ private struct ReaderScreen: View {
             currentSourceID: viewModel.currentChapter.sourceID,
             bookTitle: viewModel.bookTitle,
             availableSources: viewModel.availableSources,
+            unmatchedSources: viewModel.unmatchedAlternativeSources,
             isLoadingSources: viewModel.isLoadingSources,
             isSwitchingSource: viewModel.isSwitchingSource,
             switchingSourceID: sourceSwitchingSourceID,
@@ -3784,6 +3785,41 @@ private struct ReaderScreen: View {
                     do {
                         try await viewModel.disableAlternativeSource(source)
                         await showToast("已禁用 \(source.sourceName)")
+                    } catch {
+                        await showToast("禁用失败：\(error.localizedDescription)")
+                    }
+                }
+            },
+            onLoginSource: { sourceID, preferredURL in
+                SourceSwitchAuthLauncher.openLogin(
+                    sourceID: sourceID,
+                    preferredURL: preferredURL,
+                    container: container,
+                    onMessage: { message in Task { await showToast(message) } },
+                    onCompleted: {
+                        await viewModel.loadAlternativeSources(forceRefresh: true)
+                    }
+                )
+            },
+            onOpenOriginWebPage: { sourceID, preferredURL in
+                SourceSwitchAuthLauncher.openOriginWebPage(
+                    sourceID: sourceID,
+                    preferredURL: preferredURL,
+                    container: container,
+                    onMessage: { message in Task { await showToast(message) } },
+                    onDisableSource: {
+                        try? await viewModel.disableAlternativeSource(sourceID: sourceID)
+                    },
+                    onCompleted: {
+                        await viewModel.loadAlternativeSources(forceRefresh: true)
+                    }
+                )
+            },
+            onDisableUnmatchedSource: { item in
+                Task {
+                    do {
+                        try await viewModel.disableAlternativeSource(sourceID: item.sourceID)
+                        await showToast("已禁用 \(item.sourceName)")
                     } catch {
                         await showToast("禁用失败：\(error.localizedDescription)")
                     }

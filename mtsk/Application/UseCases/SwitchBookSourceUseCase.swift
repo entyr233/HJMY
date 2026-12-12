@@ -31,6 +31,9 @@ protocol SwitchBookSourceUseCaseProtocol {
     /// 禁用候选对应的书源（对标 legado 换源菜单"禁用书源"）。
     func disableCandidateSource(_ candidate: AlternativeSource) async throws
 
+    /// 按书源 ID 禁用书源（用于未命中/需验证书源列表）。
+    func disableSource(id sourceID: String) async throws
+
     func prepareSwitch(
         candidate: AlternativeSource,
         currentDetail: BookDetailModel?,
@@ -51,16 +54,31 @@ enum SourceSwitchPreferences {
     }
 }
 
+/// 换源搜索中未命中的启用书源（可能因 CF 盾、需登录、网络错误或无结果导致）。
+struct UnmatchedSwitchSource: Identifiable, Equatable, Sendable {
+    let sourceID: String
+    let sourceName: String
+    let failed: Bool
+    let message: String?
+
+    var id: String { sourceID }
+}
+
 /// 换源候选搜索进度。`completedSources` 是已返回（成功或失败）的书源数。
 struct CandidateSearchProgress: Equatable, Sendable {
     let candidates: [AlternativeSource]
     let completedSources: Int
     let failedSources: Int
     var snapshotDate: Date? = nil
+    var unmatchedSources: [UnmatchedSwitchSource] = []
 }
 
 extension SwitchBookSourceUseCaseProtocol {
     func disableCandidateSource(_ candidate: AlternativeSource) async throws {
+        throw ReaderError.storageFailure("当前环境不支持禁用书源")
+    }
+
+    func disableSource(id sourceID: String) async throws {
         throw ReaderError.storageFailure("当前环境不支持禁用书源")
     }
 
@@ -123,6 +141,79 @@ private func candidateResponseTimes(from reports: [SourceRunReport]) -> [String:
     return times
 }
 
+private func makeUnmatchedSwitchSources(
+    from reports: [SourceRunReport],
+    matchedCandidates: [AlternativeSource],
+    currentSourceID: String
+) -> [UnmatchedSwitchSource] {
+    let matchedIDs = Set(matchedCandidates.map(\.sourceID))
+    var entries: [String: UnmatchedSwitchSource] = [:]
+    for report in reports {
+        let sourceID = report.sourceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sourceID.isEmpty, sourceID != currentSourceID, !matchedIDs.contains(sourceID) else { continue }
+        let displayName = report.sourceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = displayName.isEmpty ? sourceID : displayName
+        let rawMessage = report.message?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let summaryMessage: String? = {
+            if !report.success {
+                if let code = report.responseStatusCode, code >= 400 {
+                    if let rawMessage, !rawMessage.isEmpty {
+                        return "HTTP \(code) · \(String(rawMessage.prefix(48)))"
+                    }
+                    return "HTTP \(code)（可能需要过验证或登录）"
+                }
+                if let rawMessage, !rawMessage.isEmpty {
+                    return String(rawMessage.prefix(60))
+                }
+                return "搜索失败（可能需要过验证或登录）"
+            }
+            return nil
+        }()
+        let item = UnmatchedSwitchSource(
+            sourceID: sourceID,
+            sourceName: resolvedName,
+            failed: !report.success,
+            message: summaryMessage
+        )
+        if let existing = entries[sourceID] {
+            if !existing.failed && item.failed {
+                entries[sourceID] = item
+            }
+        } else {
+            entries[sourceID] = item
+        }
+    }
+    return entries.values.sorted { lhs, rhs in
+        if lhs.failed != rhs.failed { return lhs.failed }
+        return lhs.sourceName.localizedStandardCompare(rhs.sourceName) == .orderedAscending
+    }
+}
+
+private func fallbackUnmatchedSwitchSources(
+    from summaries: [SourceSummary],
+    filter: SearchSourceTypeFilter,
+    matchedCandidates: [AlternativeSource],
+    currentSourceID: String
+) -> [UnmatchedSwitchSource] {
+    let matchedIDs = Set(matchedCandidates.map(\.sourceID))
+    return summaries
+        .filter { summary in
+            summary.isEnabled
+                && summary.alias != currentSourceID
+                && !matchedIDs.contains(summary.alias)
+                && filter.matches(sourceType: summary.sourceType)
+        }
+        .map { summary in
+            UnmatchedSwitchSource(
+                sourceID: summary.alias,
+                sourceName: summary.name.isEmpty ? summary.alias : summary.name,
+                failed: false,
+                message: nil
+            )
+        }
+        .sorted { $0.sourceName.localizedStandardCompare($1.sourceName) == .orderedAscending }
+}
+
 private final class CandidateProgressObserver: SearchProgressObserver, @unchecked Sendable {
     private let title: String
     private let author: String?
@@ -155,10 +246,16 @@ private final class CandidateProgressObserver: SearchProgressObserver, @unchecke
             requireAuthorMatch: requireAuthorMatch,
             responseTimes: candidateResponseTimes(from: reports)
         )
+        let unmatched = makeUnmatchedSwitchSources(
+            from: reports,
+            matchedCandidates: candidates,
+            currentSourceID: currentSourceID
+        )
         onProgress(CandidateSearchProgress(
             candidates: candidates,
             completedSources: reports.count,
-            failedSources: reports.filter { !$0.success }.count
+            failedSources: reports.filter { !$0.success }.count,
+            unmatchedSources: unmatched
         ))
     }
 
@@ -263,9 +360,14 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
         guard !trimmedTitle.isEmpty else { return [] }
         let filter = searchFilter(for: expectedSourceType)
         let requireAuthorMatch = SourceSwitchPreferences.requireAuthorMatch
+        let cachedSummaries: [SourceSummary]?
+        if let sourceRepository {
+            cachedSummaries = try? await sourceRepository.fetchSummaries()
+        } else {
+            cachedSummaries = nil
+        }
         let sourceRevision: String?
-        if let sourceRepository, candidatesCache != nil,
-           let sources = try? await sourceRepository.fetchSummaries() {
+        if candidatesCache != nil, let sources = cachedSummaries {
             let revisions = sources.filter(\.isEnabled).sorted { $0.alias < $1.alias }.map {
                 "\($0.alias.count):\($0.alias):\($0.updatedAt.timeIntervalSince1970)"
             }
@@ -277,7 +379,20 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
         if !forceRefresh,
            let hit = candidatesCache?.cached(title: trimmedTitle, author: author, filter: filter, currentSourceID: currentSourceID,
                                              strictAuthor: requireAuthorMatch, sourceRevision: sourceRevision) {
-            onProgress(CandidateSearchProgress(candidates: hit, completedSources: 0, failedSources: 0))
+            let fallbackUnmatched = cachedSummaries.map {
+                fallbackUnmatchedSwitchSources(
+                    from: $0,
+                    filter: filter,
+                    matchedCandidates: hit,
+                    currentSourceID: currentSourceID
+                )
+            } ?? []
+            onProgress(CandidateSearchProgress(
+                candidates: hit,
+                completedSources: 0,
+                failedSources: 0,
+                unmatchedSources: fallbackUnmatched
+            ))
             return hit
         }
         let snapshot = forceRefresh ? nil : sourceRevision.flatMap { revision in
@@ -286,8 +401,21 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
                                             sourceRevision: revision)
         }
         if let snapshot {
-            onProgress(CandidateSearchProgress(candidates: snapshot.candidates, completedSources: 0,
-                                               failedSources: 0, snapshotDate: snapshot.savedAt))
+            let fallbackUnmatched = cachedSummaries.map {
+                fallbackUnmatchedSwitchSources(
+                    from: $0,
+                    filter: filter,
+                    matchedCandidates: snapshot.candidates,
+                    currentSourceID: currentSourceID
+                )
+            } ?? []
+            onProgress(CandidateSearchProgress(
+                candidates: snapshot.candidates,
+                completedSources: 0,
+                failedSources: 0,
+                snapshotDate: snapshot.savedAt,
+                unmatchedSources: fallbackUnmatched
+            ))
         }
         let observer = CandidateProgressObserver(
             title: trimmedTitle,
@@ -312,15 +440,26 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
         )
         let completedSources = response.sourceReports.count
         let failedSources = response.sourceReports.filter { !$0.success }.count
+        let unmatchedSources = makeUnmatchedSwitchSources(
+            from: response.sourceReports,
+            matchedCandidates: candidates,
+            currentSourceID: currentSourceID
+        )
         if candidates.isEmpty, failedSources == completedSources, let snapshot {
-            onProgress(CandidateSearchProgress(candidates: snapshot.candidates, completedSources: completedSources,
-                                               failedSources: failedSources, snapshotDate: snapshot.savedAt))
+            onProgress(CandidateSearchProgress(
+                candidates: snapshot.candidates,
+                completedSources: completedSources,
+                failedSources: failedSources,
+                snapshotDate: snapshot.savedAt,
+                unmatchedSources: unmatchedSources
+            ))
             return snapshot.candidates
         }
         onProgress(CandidateSearchProgress(
             candidates: candidates,
             completedSources: completedSources,
-            failedSources: failedSources
+            failedSources: failedSources,
+            unmatchedSources: unmatchedSources
         ))
         candidates = await enrichMissingLatestChapterTitles(
             for: candidates,
@@ -328,6 +467,7 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
             searchAuthor: author,
             completedSources: completedSources,
             failedSources: failedSources,
+            unmatchedSources: unmatchedSources,
             onProgress: onProgress
         )
         if !Task.isCancelled, !candidates.isEmpty || completedSources > failedSources {
@@ -338,10 +478,14 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
     }
 
     func disableCandidateSource(_ candidate: AlternativeSource) async throws {
+        try await disableSource(id: candidate.sourceID)
+    }
+
+    func disableSource(id sourceID: String) async throws {
         guard let sourceRepository else {
             throw ReaderError.storageFailure("当前环境不支持禁用书源")
         }
-        try await sourceRepository.disableSource(candidate.sourceID)
+        try await sourceRepository.disableSource(sourceID)
         candidatesCache?.invalidateAll()
     }
 
@@ -837,6 +981,7 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
         searchAuthor: String?,
         completedSources: Int,
         failedSources: Int,
+        unmatchedSources: [UnmatchedSwitchSource],
         onProgress: @escaping @Sendable (CandidateSearchProgress) -> Void
     ) async -> [AlternativeSource] {
         let targetIndices = Array(
@@ -879,7 +1024,8 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
                     onProgress(CandidateSearchProgress(
                         candidates: enriched,
                         completedSources: completedSources,
-                        failedSources: failedSources
+                        failedSources: failedSources,
+                        unmatchedSources: unmatchedSources
                     ))
                 }
             }

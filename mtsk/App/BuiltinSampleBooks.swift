@@ -33,7 +33,7 @@ final class BuiltinSampleBooks {
             defer { installation = nil }
             for kind in BuiltinSampleKind.allCases {
                 let marker = "builtin-sample.installed.v1.\(kind.rawValue)"
-                let sourceMarker = "builtin-sample.source.v2.\(kind.rawValue)"
+                let sourceMarker = "builtin-sample.source.v3.\(kind.rawValue)"
                 if !force, defaults.bool(forKey: marker) {
                     // 已装过的用户：v1 书源在香色内核下会去联网、永远打不开。只换一次书源，
                     // 不重新加回书架（用户删掉的示例不复活）；书源已被删或被别的书源占用就不动。
@@ -182,7 +182,7 @@ actor BuiltinSampleResources {
 
     private func action(_ id: String, script: String, fields: [String: String], kind: BuiltinSampleKind,
                         keepsHTML: [String] = []) -> [String: Any] {
-        var value: [String: Any] = ["actionID": id, "parserID": "DOM", "host": kind.sourceURL,
+        var value: [String: Any] = ["actionID": id, "validConfig": "", "parserID": "DOM", "host": kind.sourceURL,
                                   "requestInfo": script, "responseFormatType": "html"]
         for (key, field) in fields { value[key] = field }
         if !keepsHTML.isEmpty { value["moreKeys"] = ["removeHtmlKeys": keepsHTML.joined(separator: "\n")] }

@@ -924,6 +924,7 @@ struct ReaderSourceSwitchPanelContent: View {
     let currentSourceID: String
     let bookTitle: String
     let availableSources: [AlternativeSource]
+    var unmatchedSources: [UnmatchedSwitchSource] = []
     let isLoadingSources: Bool
     let isSwitchingSource: Bool
     let switchingSourceID: String?
@@ -936,6 +937,11 @@ struct ReaderSourceSwitchPanelContent: View {
     let onSelectSource: (AlternativeSource) -> Void
     let onRateSource: (AlternativeSource, Int) -> Void
     let onDisableSource: (AlternativeSource) -> Void
+    var onLoginSource: ((_ sourceID: String, _ preferredURL: String?) -> Void)? = nil
+    var onOpenOriginWebPage: ((_ sourceID: String, _ preferredURL: String?) -> Void)? = nil
+    var onDisableUnmatchedSource: ((UnmatchedSwitchSource) -> Void)? = nil
+
+    @State private var expandsUnmatchedSources = false
 
     private var sourceSearchProgressText: String {
         if let date = searchProgress?.snapshotDate {
@@ -960,6 +966,23 @@ struct ReaderSourceSwitchPanelContent: View {
                         .appChromeFont(size: 12)
                         .foregroundStyle(ReadingChromeStyle.iconTint)
                         .lineLimit(1)
+                }
+                .contentShape(Rectangle())
+                .contextMenu {
+                    if let onLoginSource {
+                        Button {
+                            onLoginSource(currentSourceID, nil)
+                        } label: {
+                            Label("登录书源", systemImage: "person.crop.circle")
+                        }
+                    }
+                    if let onOpenOriginWebPage {
+                        Button {
+                            onOpenOriginWebPage(currentSourceID, nil)
+                        } label: {
+                            Label("打开原网页（过验证）", systemImage: "safari")
+                        }
+                    }
                 }
                 Spacer()
                 if isLoadingSources {
@@ -1098,6 +1121,20 @@ struct ReaderSourceSwitchPanelContent: View {
                         .contentShape(Rectangle())
                         .disabled(isSwitchingSource || (switchingSourceID != nil && !isSwitchingThisSource))
                         .contextMenu {
+                            if let onLoginSource {
+                                Button {
+                                    onLoginSource(source.sourceID, source.detailUrl)
+                                } label: {
+                                    Label("登录书源", systemImage: "person.crop.circle")
+                                }
+                            }
+                            if let onOpenOriginWebPage {
+                                Button {
+                                    onOpenOriginWebPage(source.sourceID, source.detailUrl)
+                                } label: {
+                                    Label("打开原网页（过验证）", systemImage: "safari")
+                                }
+                            }
                             Button {
                                 onRateSource(source, source.bookScore > 0 ? 0 : 1)
                             } label: {
@@ -1117,6 +1154,96 @@ struct ReaderSourceSwitchPanelContent: View {
                         .accessibilityIdentifier("sourceswitch.candidate.\(source.sourceID)")
                         .accessibilityLabel("\(source.sourceName)，权重 \(source.weight)")
                         .accessibilityHint("双击切换到此书源")
+                    }
+                }
+            }
+
+            if !unmatchedSources.isEmpty {
+                let showsUnmatched = availableSources.isEmpty || expandsUnmatchedSources
+                VStack(alignment: .leading, spacing: AppSpacing.small) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            expandsUnmatchedSources.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("未命中 / 需验证书源（\(unmatchedSources.count)）")
+                                .appChromeFont(size: 12, weight: .semibold)
+                                .foregroundStyle(ReadingChromeStyle.onChrome(0.75))
+                            Spacer()
+                            if !availableSources.isEmpty {
+                                Image(systemName: showsUnmatched ? "chevron.up" : "chevron.down")
+                                    .appChromeFont(size: 11, weight: .semibold)
+                                    .foregroundStyle(ReadingChromeStyle.onChrome(0.5))
+                            }
+                        }
+                        .padding(.top, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(availableSources.isEmpty)
+
+                    if showsUnmatched {
+                        Text("长按书源可「登录」或「打开原网页（过 CF 盾）」，关闭后自动重新搜索。")
+                            .appChromeFont(size: 11)
+                            .foregroundStyle(ReadingChromeStyle.onChrome(0.5))
+
+                        LazyVStack(spacing: AppSpacing.small) {
+                            ForEach(unmatchedSources) { item in
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.sourceName)
+                                            .appChromeFont(size: 14, weight: .medium)
+                                            .foregroundStyle(ReadingChromeStyle.onChrome(0.9))
+                                            .lineLimit(1)
+                                        Text(item.message ?? (item.failed ? "搜索失败 · 长按可过验证或登录" : "未搜到结果 · 长按可打开原网页"))
+                                            .appChromeFont(size: 11)
+                                            .foregroundStyle(item.failed ? ReadingChromeStyle.accent.opacity(0.9) : ReadingChromeStyle.onChrome(0.48))
+                                            .lineLimit(2)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Image(systemName: item.failed ? "exclamationmark.shield" : "safari")
+                                        .appChromeFont(size: 13)
+                                        .foregroundStyle(item.failed ? ReadingChromeStyle.accent : ReadingChromeStyle.onChrome(0.45))
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: AppRadius.large, style: .continuous)
+                                        .fill(ReadingChromeStyle.onChrome(0.04))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: AppRadius.large, style: .continuous)
+                                        .stroke(ReadingChromeStyle.subtleFill, lineWidth: 1)
+                                )
+                                .contentShape(Rectangle())
+                                .contextMenu {
+                                    if let onLoginSource {
+                                        Button {
+                                            onLoginSource(item.sourceID, nil)
+                                        } label: {
+                                            Label("登录书源", systemImage: "person.crop.circle")
+                                        }
+                                    }
+                                    if let onOpenOriginWebPage {
+                                        Button {
+                                            onOpenOriginWebPage(item.sourceID, nil)
+                                        } label: {
+                                            Label("打开原网页（过验证）", systemImage: "safari")
+                                        }
+                                    }
+                                    if let onDisableUnmatchedSource {
+                                        Button(role: .destructive) {
+                                            onDisableUnmatchedSource(item)
+                                        } label: {
+                                            Label("禁用此书源", systemImage: "nosign")
+                                        }
+                                    }
+                                }
+                                .accessibilityIdentifier("sourceswitch.unmatched.\(item.sourceID)")
+                            }
+                        }
                     }
                 }
             }

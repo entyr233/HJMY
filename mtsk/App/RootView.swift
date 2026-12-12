@@ -80,6 +80,7 @@ private enum QuickGroupMoveTarget: Equatable, Identifiable {
 private enum HomeMode: String, CaseIterable, Identifiable {
     case bookshelf = "书架"
     case discover = "发现"
+    case stats = "统计"
 
     var id: String { rawValue }
 
@@ -88,6 +89,15 @@ private enum HomeMode: String, CaseIterable, Identifiable {
         // Own keys: the header switch is narrow, so English uses a shorter word than the shelf title.
         case .bookshelf: String(localized: "home.mode.bookshelf", defaultValue: "书架")
         case .discover: String(localized: "home.mode.discover", defaultValue: "发现")
+        case .stats: String(localized: "home.mode.stats", defaultValue: "统计")
+        }
+    }
+
+    var accessibilityKey: String {
+        switch self {
+        case .bookshelf: return "bookshelf"
+        case .discover: return "discover"
+        case .stats: return "stats"
         }
     }
 }
@@ -122,20 +132,29 @@ private struct RootHomeHeaderMetrics {
     var discoverBottomPadding: CGFloat { 0 }
     var discoverMinHeight: CGFloat { AppControlMetrics.homeBarHeight }
 
-    var modePickerWidth: CGFloat {
+    func modePickerWidth(count: Int) -> CGFloat {
         let reservedSideWidth = touchTarget * 2 + iconSpacing
         let available = normalizedWidth - bookshelfHorizontalPadding * 2 - reservedSideWidth * 2 - 4
-        return min(Self.modePickerPreferredWidth, max(104, available))
+        let preferred = count > 2 ? Self.threeItemModePickerPreferredWidth : Self.twoItemModePickerPreferredWidth
+        return min(preferred, max(104, available))
     }
 
-    /// 120pt fits the two-character Chinese titles; longer localized titles may take
-    /// whatever room the header has left (clamped by `available` above).
-    private static let modePickerPreferredWidth: CGFloat = {
+    /// 120pt fits two two-character Chinese titles; three items use tighter horizontal padding
+    /// so `书架 | 发现 | 统计` fits comfortably between the leading/trailing buttons.
+    private static let twoItemModePickerPreferredWidth: CGFloat = {
+        let font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+        let widest = [HomeMode.bookshelf, .discover]
+            .map { ceil(($0.title as NSString).size(withAttributes: [.font: font]).width) }
+            .max() ?? 0
+        return max(120, (widest + 24) * 2)
+    }()
+
+    private static let threeItemModePickerPreferredWidth: CGFloat = {
         let font = UIFont.systemFont(ofSize: 15, weight: .semibold)
         let widest = HomeMode.allCases
             .map { ceil(($0.title as NSString).size(withAttributes: [.font: font]).width) }
             .max() ?? 0
-        return max(120, (widest + 24) * 2)
+        return max(168, (widest + 20) * 3)
     }()
 
     var discoverTitleMaxWidth: CGFloat {
@@ -168,6 +187,7 @@ struct RootView: View {
 
     @StateObject private var bookshelfViewModel: BookshelfViewModel
     @StateObject private var discoverViewModel: DiscoverViewModel
+    @StateObject private var readingStatsViewModel: ReadingStatsViewModel
     @StateObject private var sourceLibraryViewModel: SourceLibraryViewModel
     @StateObject private var searchViewModelHolder: RootSearchViewModelHolder
 
@@ -176,6 +196,11 @@ struct RootView: View {
     }
 
     @State private var homeMode: HomeMode = .bookshelf
+    @AppStorage(ReadingStatsHomePreference.key) private var showHomeReadingStats = ReadingStatsHomePreference.defaultValue
+
+    private var visibleHomeModes: [HomeMode] {
+        showHomeReadingStats ? [.bookshelf, .discover, .stats] : [.bookshelf, .discover]
+    }
     @Namespace private var dengxiaModeNamespace
     /// 书架删除先确认：移出会连带删掉阅读进度、书签和自定义封面，没有撤销。
     @State private var pendingBookshelfDeletion: BookshelfItemViewData?
@@ -293,6 +318,9 @@ struct RootView: View {
                 appLogger: container.logger,
                 onInvalidateResponseCache: { container.invalidateXBSResponseCache(for: [$0]) }
             )
+        )
+        _readingStatsViewModel = StateObject(
+            wrappedValue: ReadingStatsViewModel(repository: container.readingStatsRepository)
         )
         _sourceLibraryViewModel = StateObject(
             wrappedValue: SourceLibraryViewModel(
@@ -763,6 +791,11 @@ struct RootView: View {
                 closeDrawer(animated: false)
             }
         }
+        .onChangeCompat(of: showHomeReadingStats) { enabled in
+            if !enabled, homeMode == .stats {
+                homeMode = .bookshelf
+            }
+        }
         // 对标安卓：书架数据变化时同步更新搜索页的 bookshelf 匹配集合
         .onChangeCompat(of: bookshelfViewModel.books.count) { _ in
             searchViewModel.updateBookshelfKeys(from: bookshelfViewModel.books)
@@ -989,6 +1022,14 @@ struct RootView: View {
                             detailFactory: { makeBookDetailView($0) }
                         )
                     }
+
+                    if homeMode == .stats {
+                        ReadingStatsPage(
+                            viewModel: readingStatsViewModel,
+                            embedsInHome: true,
+                            bottomSafeAreaInset: bottomSafeAreaInset
+                        )
+                    }
                 }
             }
             .frame(width: screenSize.width, height: screenSize.height)
@@ -1068,15 +1109,15 @@ struct RootView: View {
             ZStack {
                 if HomeHeaderAppearanceKind.active.usesInkControls {
                     InkSegmentedControl(
-                        options: HomeMode.allCases.map { (value: $0, title: $0.title) },
+                        options: visibleHomeModes.map { (value: $0, title: $0.title) },
                         selection: $homeMode,
                         accessibilityIdentifier: "home.mode.picker",
                         providesSelectionFeedback: false
                     )
-                    .frame(width: metrics.modePickerWidth)
+                    .frame(width: metrics.modePickerWidth(count: visibleHomeModes.count))
                 } else {
                     Picker("", selection: $homeMode) {
-                        ForEach(HomeMode.allCases) { mode in
+                        ForEach(visibleHomeModes) { mode in
                             Text(mode.title)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.82)
@@ -1084,7 +1125,7 @@ struct RootView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: metrics.modePickerWidth)
+                    .frame(width: metrics.modePickerWidth(count: visibleHomeModes.count))
                     .accessibilityIdentifier("home.mode.picker")
                 }
 
@@ -1145,6 +1186,20 @@ struct RootView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("home.mode.discover")
+
+                if showHomeReadingStats {
+                    Button { homeMode = .stats } label: {
+                        Text(HomeMode.stats.title)
+                            .appFont(size: 14, weight: .medium)
+                            .foregroundStyle(InkPaper.inkSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("home.mode.stats")
+                }
             }
             homeHeaderTrailing(metrics: metrics, tint: InkPaper.ink)
         }
@@ -1258,10 +1313,12 @@ struct RootView: View {
         .padding(.top, 2)
     }
 
-    /// 「书架 / 发现」胶囊：选中项白底轻投影。
+    /// 「书架 / 发现 / 统计」胶囊：选中项白底轻投影。
     private var dengxiaModeSwitch: some View {
-        HStack(spacing: 0) {
-            ForEach(HomeMode.allCases) { mode in
+        let modes = visibleHomeModes
+        let horizontalPadding: CGFloat = modes.count > 2 ? 14 : 20
+        return HStack(spacing: 0) {
+            ForEach(modes) { mode in
                 let selected = homeMode == mode
                 Button {
                     withAnimation(AppSkinTokens.active.standard.animation) { homeMode = mode }
@@ -1269,7 +1326,7 @@ struct RootView: View {
                     Text(mode.title)
                         .appFont(size: 15, weight: selected ? .medium : .regular)
                         .foregroundStyle(selected ? InkPaper.ink : InkPaper.inkSecondary)
-                        .padding(.horizontal, 20)
+                        .padding(.horizontal, horizontalPadding)
                         .frame(height: 34)
                         .background {
                             if selected {
@@ -1282,7 +1339,7 @@ struct RootView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier("home.mode.\(mode == .bookshelf ? "bookshelf" : "discover")")
+                .accessibilityIdentifier("home.mode.\(mode.accessibilityKey)")
             }
         }
         .padding(3)
@@ -1866,12 +1923,12 @@ struct RootView: View {
     private var discoverBackGesture: some Gesture {
         DragGesture(minimumDistance: 20)
             .onEnded { value in
-                guard homeMode == .discover,
+                guard homeMode == .discover || homeMode == .stats,
                       value.translation.width >= 72,
                       value.translation.width > abs(value.translation.height) * 1.5,
-                      !discoverViewModel.isSourceSheetPresented,
+                      !(homeMode == .discover && discoverViewModel.isSourceSheetPresented),
                       !container.sourceAuthCoordinator.isPrompting,
-                      !isDiscoverBackGuarded(trigger: "edgeSwipe") else { return }
+                      !(homeMode == .discover && isDiscoverBackGuarded(trigger: "edgeSwipe")) else { return }
                 withAnimation(AppMotion.navigation(reduceMotion: reduceMotion)) {
                     homeMode = .bookshelf
                 }
