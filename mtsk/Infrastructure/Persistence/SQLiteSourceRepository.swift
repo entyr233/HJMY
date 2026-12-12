@@ -306,60 +306,51 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
 
     // MARK: - 书源管理（对标 Android menu_disable_source / menu_delete_source）
 
-    /// 禁用书源：将 enable 设为 0
-    /// 对标 Android: `bookSource.enable = false; AppDb.dbBookSourceDao.update(bookSource)`
-    ///
-    /// ★ P1-7 修正：通知传的 key 是 bookSourceUrl/sourceUrl（LegadoRuleEngine __sourceKey），
-    /// 但数据库主键是 id。改为同时匹配 id 和 source_url，确保两种 key 都能命中。
+    /// Legado 使用独立的网址索引。不能回退到 source_url，同站的香色源也会命中。
+    func sourceIDForLegadoAction(_ key: String) async throws -> String {
+        let value = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { throw ReaderError.invalidSource("缺少书源标识。") }
+        let rows = try await database.query(
+            "SELECT id FROM sources WHERE book_source_url <> '' AND (book_source_url = ? OR id = ?) LIMIT 2;",
+            bindings: [.text(value), .text(value)]
+        )
+        guard rows.count == 1, let first = rows.first else {
+            throw ReaderError.invalidSource("无法唯一确定书源，请在书源管理中操作。")
+        }
+        return first.string("id")
+    }
+
     func disableSource(_ alias: String) async throws {
         try await setSourceEnabled(alias, enabled: false)
     }
 
-    /// 仅按唯一主键 id 禁用单个书源，避免同 source_url 的其他别名书源被误伤。
     func disableSourceByID(_ id: String) async throws {
-        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        defer { invalidateExecutionIndex() }
-        try await database.execute(
-            "UPDATE sources SET enable = 0, updated_at = ? WHERE id = ?;",
-            bindings: [.double(Date().timeIntervalSince1970), .text(trimmed)]
-        )
+        try await setSourceEnabled(id, enabled: false)
     }
 
     /// Explicit enable/disable flip. This is the only writer of the `enable`
     /// column besides `upsert` for fresh rows; `upsert` never changes the
     /// flag of an existing row.
     func setSourceEnabled(_ alias: String, enabled: Bool) async throws {
-        let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !alias.isEmpty else { return }
         defer { invalidateExecutionIndex() }
         try await database.execute(
-            "UPDATE sources SET enable = ?, updated_at = ? WHERE id = ? OR source_url = ?;",
-            bindings: [.integer(enabled ? 1 : 0), .double(Date().timeIntervalSince1970), .text(trimmed), .text(trimmed)]
+            "UPDATE sources SET enable = ?, updated_at = ? WHERE id = ?;",
+            bindings: [.integer(enabled ? 1 : 0), .double(Date().timeIntervalSince1970), .text(alias)]
         )
     }
 
-    /// 删除书源：从数据库完全移除
-    /// 对标 Android: `AppDb.dbBookSourceDao.delete(bookSource)`
-    /// ★ P1-7 同上，支持 id 或 source_url 匹配
     func deleteSource(_ alias: String) async throws {
-        let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        defer { invalidateExecutionIndex() }
-        try await database.execute(
-            "DELETE FROM sources WHERE id = ? OR source_url = ?;",
-            bindings: [.text(trimmed), .text(trimmed)]
-        )
+        try await deleteSourceByID(alias)
     }
 
     /// 仅按唯一主键 id 删除单个书源，避免同 source_url 的其他别名书源被连带删除。
     func deleteSourceByID(_ id: String) async throws {
-        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !id.isEmpty else { return }
         defer { invalidateExecutionIndex() }
         try await database.execute(
             "DELETE FROM sources WHERE id = ?;",
-            bindings: [.text(trimmed)]
+            bindings: [.text(id)]
         )
     }
 
@@ -383,6 +374,12 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
             start += chunkSize
         }
         try await database.executeTransaction(statements)
+    }
+
+    func fetchSourceByID(_ id: String) async throws -> StoredSource? {
+        let rows = try await database.query("SELECT * FROM sources WHERE id = ?;", bindings: [.text(id)])
+        guard let row = rows.first else { return nil }
+        return try decodeStoredSource(row: row)
     }
 
     func fetchSource(alias: String) async throws -> StoredSource? {

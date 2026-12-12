@@ -29,7 +29,7 @@ import UIKit
     /// 与小说 barsHidden=true 一致：进书默认不展示工具栏，点按正文中央显示。
     @State private var isChromeVisible = false
     @State private var didRequestReaderExit = false
-    @AppStorage("r_popGestureType") private var popGestureType = ReaderPopGestureMode.guarded.rawValue
+    @AppStorage(ReaderSwipeGestureConfiguration.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
     @State private var isSettingsPresented = false
     @State private var isCacheActionPresented = false
     @State private var isPageTurnMenuPresented = false
@@ -541,8 +541,7 @@ import UIKit
 /// 漫画设置页（行与标题同参考漫画设置页逐项对齐；预加载开关为引擎内部默认，不占设置行）。
 @MainActor struct ComicReaderSettingsView: View {
     @ObservedObject var settings: ComicReaderSettings
-    /// 与小说偏好共用（参考 plist_settingComicRead 第 0 组直接复用 r_popGestureType）。
-    @AppStorage("r_popGestureType") private var popGestureType = ReaderPopGestureMode.guarded.rawValue
+    @AppStorage(ReaderSwipeGestureConfiguration.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

@@ -31,11 +31,12 @@ final class RootAppStateController: ObservableObject {
 
         Task {
             do {
+                let id = try await container.sourceRepository.sourceIDForLegadoAction(key)
                 switch action {
                 case .disable:
-                    try await container.sourceRepository.disableSource(key)
+                    try await container.sourceRepository.disableSourceByID(id)
                 case .delete:
-                    try await container.sourceRepository.deleteSource(key)
+                    try await container.sourceRepository.deleteSourceByID(id)
                 }
                 showToast(action.successMessage(sourceName: displayName))
                 if sourceLibraryViewModel.isLoaded {

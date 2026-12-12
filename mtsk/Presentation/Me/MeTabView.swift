@@ -471,7 +471,7 @@ private struct BookshelfSettingsPage: View {
 }
 
 private struct ComicReaderSettingsPage: View {
-    @AppStorage("r_popGestureType") private var popGestureType = ReaderPopGestureMode.guarded.rawValue
+    @AppStorage(ReaderSwipeGestureConfiguration.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
     @AppStorage("comic.chapter.fontSize") private var chapterFontSize = 15.0
     @AppStorage("comic.chapter.fontWeight") private var chapterFontWeight = 2.0
     @AppStorage("cr_showCpTitle") private var showChapterTitle = true

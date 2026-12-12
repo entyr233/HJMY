@@ -300,16 +300,29 @@ final class CloudKitReadingSyncEngine: ObservableObject {
                 } while requestedAgain
                 status = .succeeded(Date())
             } catch CloudKitUnavailableError.missingEntitlement(let reason) {
-                disableForMissingEntitlement(reason)
+                if generation == currentGeneration { disableForMissingEntitlement(reason) }
             } catch {
+                guard generation == currentGeneration else { return }
+                if Self.isMissingEntitlement(error) {
+                    disableForMissingEntitlement(CloudKitEntitlementInspector.missingEntitlementMessage)
+                    return
+                }
                 if let ckError = error as? CKError, [.zoneNotFound, .userDeletedZone].contains(ckError.code) {
                     preparedAccount = nil
                 }
-                if generation == currentGeneration { status = .failed(Self.failureMessage(for: error)) }
+                status = .failed(Self.failureMessage(for: error))
             }
         }
         syncTask = task
         await task.value
+    }
+
+    nonisolated static func isMissingEntitlement(_ error: Error) -> Bool {
+        guard let cloudError = error as? CKError else { return false }
+        if cloudError.code == .missingEntitlement { return true }
+        return cloudError.partialErrorsByItemID?.values.contains {
+            ($0 as? CKError)?.code == .missingEntitlement
+        } ?? false
     }
 
     nonisolated static func failureMessage(for error: Error) -> String {

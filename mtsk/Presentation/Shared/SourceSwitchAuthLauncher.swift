@@ -144,12 +144,8 @@ enum SourceSwitchAuthLauncher {
     }
 
     private static func resolveSource(sourceID: String, container: DependencyContainer) async -> StoredSource? {
-        let trimmed = sourceID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if let byAlias = try? await container.sourceRepository.fetchSource(alias: trimmed) {
-            return byAlias
-        }
-        return try? await container.sourceRepository.fetchSource(bookSourceUrl: trimmed)
+        guard !sourceID.isEmpty else { return nil }
+        return try? await container.sourceRepository.fetchSourceByID(sourceID)
     }
 
     private static func originWebURL(for stored: StoredSource, preferredURL: String?) -> String? {

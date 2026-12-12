@@ -55,19 +55,16 @@ enum CloudKitEntitlementInspector {
             machOResult = .unreadable
         }
 
-        if case .plist(let entitlements) = machOResult {
-            return evaluate(entitlements: entitlements, preferredContainer: preferredContainer)
-        }
+        return availability(for: machOResult, preferredContainer: preferredContainer)
+    }
 
-        if let provisionURL = bundle.url(forResource: "embedded", withExtension: "mobileprovision"),
-           let data = try? Data(contentsOf: provisionURL),
-           let entitlements = extractEntitlementsFromMobileProvision(data: data) {
+    // 描述文件只规定允许申请的权限，实际授权以可执行文件的签名为准。
+    static func availability(
+        for signature: MachOEntitlementResult, preferredContainer: String
+    ) -> CloudKitAvailability {
+        switch signature {
+        case .plist(let entitlements):
             return evaluate(entitlements: entitlements, preferredContainer: preferredContainer)
-        }
-
-        switch machOResult {
-        case .plist:
-            return .unknown(fallbackContainerIdentifier: preferredContainer)
         case .derOnly, .unreadable:
             return .unknown(fallbackContainerIdentifier: preferredContainer)
         case .signedWithoutEntitlements, .unsigned:
@@ -98,20 +95,6 @@ enum CloudKitEntitlementInspector {
             return .available(containerIdentifier: firstConcrete)
         }
         return .unavailable(reason: missingEntitlementMessage)
-    }
-
-    static func extractEntitlementsFromMobileProvision(data: Data) -> [String: Any]? {
-        let openTag = Data("<plist".utf8)
-        let closeTag = Data("</plist>".utf8)
-        guard let openRange = data.range(of: openTag),
-              let closeRange = data.range(of: closeTag, options: [], in: openRange.lowerBound..<data.endIndex) else {
-            return nil
-        }
-        let plistData = Data(data[openRange.lowerBound..<closeRange.upperBound])
-        guard let root = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any] else {
-            return nil
-        }
-        return root["Entitlements"] as? [String: Any]
     }
 
     static func inspectMachO(data: Data) -> MachOEntitlementResult {
@@ -176,20 +159,16 @@ enum CloudKitEntitlementInspector {
             cursor += cmdsize
         }
 
-        var sawSignedSuperBlob = false
-        var sawDEREntitlements = false
-
         if let codeSign = codeSignLocation {
             switch inspectCodeSignature(reader: reader, offset: codeSign.offset, size: codeSign.size) {
             case .plist(let dict):
                 return .plist(dict)
             case .derOnly:
-                sawSignedSuperBlob = true
-                sawDEREntitlements = true
+                return .derOnly
             case .signedWithoutEntitlements:
-                sawSignedSuperBlob = true
+                return .signedWithoutEntitlements
             case .unreadable:
-                break
+                return .unreadable
             }
         }
 
@@ -199,12 +178,6 @@ enum CloudKitEntitlementInspector {
             return .plist(dict)
         }
 
-        if sawDEREntitlements {
-            return .derOnly
-        }
-        if sawSignedSuperBlob {
-            return .signedWithoutEntitlements
-        }
         return .unsigned
     }
 

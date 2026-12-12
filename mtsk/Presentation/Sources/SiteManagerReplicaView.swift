@@ -304,7 +304,7 @@ struct SiteManagerReplicaView: View {
             SourceQRCodeScannerSheet { scannedText in
                 Task {
                     showToast("正在解析二维码书源…")
-                    let parsed = await viewModel.importFromScannedText(scannedText)
+                    guard let parsed = await viewModel.importFromScannedText(scannedText) else { return }
                     if parsed {
                         presentImportPreviewAfterModalDismissal()
                         showToast("已解析，请确认导入")
@@ -327,7 +327,7 @@ struct SiteManagerReplicaView: View {
                     case .success(let urls):
                         guard let url = urls.first else { return }
                         Task {
-                            let parsed = await viewModel.previewFileImport(at: url)
+                            guard let parsed = await viewModel.previewFileImport(at: url) else { return }
                             if parsed {
                                 presentImportPreviewAfterModalDismissal()
                                 showToast("已解析，请确认导入")
@@ -354,7 +354,7 @@ struct SiteManagerReplicaView: View {
                 },
                 onImport: {
                     Task {
-                        let parsed = await viewModel.importFromURL(importURLText)
+                        guard let parsed = await viewModel.importFromURL(importURLText) else { return }
                         if parsed {
                             isURLImportPresented = false
                             presentImportPreviewAfterModalDismissal()
@@ -1139,7 +1139,7 @@ struct SiteManagerReplicaView: View {
         dismissedClipboardBanner = true
         Task {
             showToast("正在解析剪贴板书源…")
-            let parsed = await viewModel.importFromURL(raw)
+            guard let parsed = await viewModel.importFromURL(raw) else { return }
             if parsed {
                 presentImportPreviewAfterModalDismissal()
                 showToast("已解析，请确认导入")

@@ -417,7 +417,14 @@ enum BackupConstants {
         "tr_autoHomeIndicator": .bool,
         "r_statusBarStatus": .int,
         ReaderStatusBarVisibility.defaultsKey: .int,
-        "r_popGestureType": .int,
+        "r_popGestureType": .int, // 仅用于读取旧备份
+        ReaderSwipeGestureConfiguration.comicPopGestureKey: .int,
+        ReaderSwipeDirection.up.storageKey: .string,
+        ReaderSwipeDirection.down.storageKey: .string,
+        ReaderSwipeDirection.left.storageKey: .string,
+        ReaderSwipeDirection.right.storageKey: .string,
+        ReadingStatsHomePreference.key: .bool,
+        "bs_notifyOnUpdate": .bool,
         "reader.page.turn.animation": .bool,
         "tr_showTime": .bool,
         "tr_showBatView": .bool,
@@ -999,7 +1006,7 @@ final class MeViewModel: ObservableObject {
         let searchHistory = category == nil || category == .readingHistory
             ? fetchSearchHistoryUseCase.execute().map(\.keyword)
             : []
-        let settings = category == nil ? try collectBackupSettings() : []
+        let settings = category == nil ? try Self.collectBackupSettings(userDefaults: userDefaults) : []
         // 只有全量和书架备份带书籍资料；阅读足迹与站点备份不带。
         let bookData: BackupBookData?
         if let bookDataStore, category == nil || category == .bookshelf {
@@ -1840,7 +1847,7 @@ final class MeViewModel: ObservableObject {
             saveSearchHistoryUseCase.save(keyword: keyword)
         }
 
-        try applyBackupSettings(package.settings)
+        try Self.applyBackupSettings(package.settings, userDefaults: userDefaults)
         await loadSummary()
         // 首页书架只在收到这个通知时重载；不发的话恢复的书要下拉或重启才出现。
         NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
@@ -2002,11 +2009,12 @@ final class MeViewModel: ObservableObject {
         return try? JSONDecoder.webDAVStateDecoder.decode(type, from: data)
     }
 
-    private func collectBackupSettings() throws -> [BackupSettingRecord] {
+    static func collectBackupSettings(userDefaults: UserDefaults) throws -> [BackupSettingRecord] {
         var settings: [BackupSettingRecord] = BackupConstants.settingKinds.compactMap { entry in
             let key = entry.key
             let kind = entry.value
-            guard key != BackupConstants.rssSubscriptionsKey,
+            guard key != "r_popGestureType",
+                  key != BackupConstants.rssSubscriptionsKey,
                   key != BackupConstants.rssArticlesKey else {
                 return nil
             }
@@ -2055,7 +2063,7 @@ final class MeViewModel: ObservableObject {
         return settings.sorted { $0.key < $1.key }
     }
 
-    private func applyBackupSettings(_ settings: [BackupSettingRecord]) throws {
+    static func applyBackupSettings(_ settings: [BackupSettingRecord], userDefaults: UserDefaults) throws {
         let rssSubscriptions = try decodeRSSBackupValue(
             [RSSSubscription].self,
             key: BackupConstants.rssSubscriptionsKey,
@@ -2069,7 +2077,18 @@ final class MeViewModel: ObservableObject {
         let ordinarySettings = settings.filter {
             $0.key != BackupConstants.rssSubscriptionsKey && $0.key != BackupConstants.rssArticlesKey
         }
-        for item in ordinarySettings {
+        let comicKey = ReaderSwipeGestureConfiguration.comicPopGestureKey
+        if !ordinarySettings.contains(where: { $0.key == comicKey }),
+           let legacy = ordinarySettings.first(where: { $0.key == "r_popGestureType" }),
+           let mode = Int(legacy.value) {
+            userDefaults.set(mode, forKey: comicKey)
+            let rightKey = ReaderSwipeDirection.right.storageKey
+            if mode == ReaderPopGestureMode.always.rawValue, userDefaults.object(forKey: rightKey) == nil,
+               !ordinarySettings.contains(where: { $0.key == rightKey }) {
+                userDefaults.set(ReaderSwipeGestureAction.exitReader.rawValue, forKey: rightKey)
+            }
+        }
+        for item in ordinarySettings where item.key != "r_popGestureType" {
             switch item.kind {
             case .string:
                 userDefaults.set(item.value, forKey: item.key)
@@ -2100,7 +2119,7 @@ final class MeViewModel: ObservableObject {
         }
     }
 
-    private func decodeRSSBackupValue<T: Decodable>(
+    private static func decodeRSSBackupValue<T: Decodable>(
         _ type: T.Type,
         key: String,
         settings: [BackupSettingRecord]

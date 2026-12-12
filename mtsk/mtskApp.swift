@@ -65,6 +65,7 @@ struct mtskApp: App {
             C15ReadingFlowFixture.applyReaderLayoutOverrides()
         }
         #endif
+        ReaderSwipeGestureConfiguration.migrateLegacyPopGestureIfNeeded()
         let enableWidgets = (!isUITesting && processInfo.environment["XCTestConfigurationFilePath"] == nil)
             || processInfo.arguments.contains("-ui-test-widgets")
         let widgets = enableWidgets ? ReadingWidgetPublisher() : nil

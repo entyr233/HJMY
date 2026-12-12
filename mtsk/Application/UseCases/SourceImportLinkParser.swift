@@ -16,7 +16,7 @@ enum SourceImportLinkParser {
     ]
 
     private static let deepLinkQueryKeys = [
-        "src", "url", "source", "bookSource", "booksource", "link"
+        "src", "url", "source", "bookSource", "link"
     ]
 
     private static let extractableSchemePrefixes = [
@@ -63,30 +63,12 @@ enum SourceImportLinkParser {
         let host = (effectiveURL?.host ?? hostAndPathParts.first.map(String.init) ?? "").lowercased()
         let path = (effectiveURL?.path ?? (hostAndPathParts.count > 1 ? "/\(hostAndPathParts[1])" : "")).lowercased()
 
-        // 优先从原始 query 提取未转义的内嵌 http(s) URL，避免 URLComponents.queryItems
-        // 在内嵌 URL 自带 `&key=value` 参数时把它错误截断。
-        let candidateFromRawQuery = extractRawQueryValue(from: trimmed, keys: deepLinkQueryKeys)
-        let candidateFromComponents: String? = {
-            guard let effectiveURL,
-                  let queryItems = URLComponents(url: effectiveURL, resolvingAgainstBaseURL: false)?.queryItems else {
-                return nil
-            }
-            for key in deepLinkQueryKeys {
-                if let item = queryItems.first(where: { $0.name.lowercased() == key.lowercased() }),
-                   let value = item.value?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !value.isEmpty {
-                    return value
-                }
-            }
-            return nil
-        }()
-
-        let candidateFromQuery = candidateFromRawQuery ?? candidateFromComponents
+        var candidateFromQuery: String? { remoteURLFromQuery(from: trimmed, keys: deepLinkQueryKeys) }
 
         switch scheme {
         case "mtsk":
             guard host == "import" || path.contains("import") else { return nil }
-            return normalizedHTTPURL(candidateFromQuery)
+            return candidateFromQuery
 
         case "yuedu", "legado":
             // 兼容：
@@ -100,31 +82,21 @@ enum SourceImportLinkParser {
                 || path.contains("importonline")
                 || path.contains("import")
             guard isSourceRoute else { return nil }
-            return normalizedHTTPURL(candidateFromQuery)
+            return candidateFromQuery
 
         case "xiangse", "xsreader":
-            if let fromQuery = normalizedHTTPURL(candidateFromQuery) {
-                return fromQuery
-            }
-            // 兼容形如 xiangse://https://...、xiangse://https%3A%2F%2F... 或 xiangse://import/https://...
+            // 路径中的直链拥有自己的查询参数，不能把其中的 url 或 src 当成外层参数。
             if let direct = normalizedHTTPURL(afterScheme) {
                 return direct
             }
-            if let range = afterScheme.range(of: "https://", options: .caseInsensitive)
-                ?? afterScheme.range(of: "http://", options: .caseInsensitive) {
-                let extracted = String(afterScheme[range.lowerBound...])
-                if let valid = normalizedHTTPURL(extracted) {
+            let pathEnd = afterScheme.firstIndex(of: "?") ?? afterScheme.endIndex
+            for prefix in ["https://", "http://", "https%3a%2f%2f", "http%3a%2f%2f"] {
+                if let range = afterScheme.range(of: prefix, options: .caseInsensitive, range: afterScheme.startIndex..<pathEnd),
+                   let valid = normalizedHTTPURL(String(afterScheme[range.lowerBound...])) {
                     return valid
                 }
             }
-            if let range = afterScheme.range(of: "https%3a%2f%2f", options: .caseInsensitive)
-                ?? afterScheme.range(of: "http%3a%2f%2f", options: .caseInsensitive) {
-                let extracted = String(afterScheme[range.lowerBound...])
-                if let valid = normalizedHTTPURL(extracted) {
-                    return valid
-                }
-            }
-            return nil
+            return candidateFromQuery
 
         default:
             return nil
@@ -142,61 +114,31 @@ enum SourceImportLinkParser {
             return .inlineJSON(trimmed)
         }
 
-        // 2. 整段是深度链接或 http(s) URL（兼容包含未转义中文或空格的链接）
-        if let remote = extractRemoteURL(fromDeepLinkString: trimmed) {
-            return .remoteURL(remote)
-        }
-        if let direct = normalizedHTTPURL(trimmed) {
-            return .remoteURL(direct)
-        }
-
-        // 3. 分享文案里混杂了文字和链接，尝试提取第一条支持的链接（支持中文标点紧贴链接）
-        for token in trimmed.components(separatedBy: .whitespacesAndNewlines) {
-            let cleaned = stripWrappingPunctuation(token)
-            if let remote = extractRemoteURL(fromDeepLinkString: cleaned) {
-                return .remoteURL(remote)
-            }
-            if let direct = normalizedHTTPURL(cleaned) {
-                return .remoteURL(direct)
-            }
-            if let embedded = extractEmbeddedLinkCandidate(from: cleaned) {
-                if let remote = extractRemoteURL(fromDeepLinkString: embedded) {
-                    return .remoteURL(remote)
-                }
-                if let direct = normalizedHTTPURL(embedded) {
-                    return .remoteURL(direct)
-                }
-            }
-        }
-
-        return nil
+        return parseLink(in: trimmed, explicitOnly: false)
     }
 
-    /// 从剪贴板文本中仅提取「明确的书源链接」（避免把普通网页链接误判为书源）。
     static func parseExplicitSourceLink(_ rawText: String) -> SourceImportPayload? {
-        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        parseLink(in: rawText, explicitOnly: true)
+    }
 
-        if let remote = extractRemoteURL(fromDeepLinkString: trimmed) {
-            return .remoteURL(remote)
-        }
-        if let direct = normalizedHTTPURL(trimmed), let url = URL(string: direct), isDirectSourceFileURL(url) {
-            return .remoteURL(direct)
-        }
-
-        for token in trimmed.components(separatedBy: .whitespacesAndNewlines) {
-            let cleaned = stripWrappingPunctuation(token)
-            let candidates = [cleaned, extractEmbeddedLinkCandidate(from: cleaned)].compactMap { $0 }
-            for candidate in candidates {
-                if let remote = extractRemoteURL(fromDeepLinkString: candidate) {
-                    return .remoteURL(remote)
-                }
-                if let direct = normalizedHTTPURL(candidate), let url = URL(string: direct), isDirectSourceFileURL(url) {
-                    return .remoteURL(direct)
-                }
+    private static func parseLink(in text: String, explicitOnly: Bool) -> SourceImportPayload? {
+        for line in text.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            // 保留文件名中的空格，仅在文件扩展名后的空白处分离分享说明。
+            var candidate = extractEmbeddedLinkCandidate(from: trimmed) ?? stripWrappingPunctuation(trimmed)
+            if let end = candidate.range(of: #"\.(?:json|js|xbs|txt)(?=\s)"#, options: [.regularExpression, .caseInsensitive]),
+               !candidate[..<end.lowerBound].contains("?") {
+                candidate = String(candidate[..<end.upperBound])
+            }
+            if let remote = extractRemoteURL(fromDeepLinkString: candidate) {
+                return .remoteURL(remote)
+            }
+            if let direct = normalizedHTTPURL(candidate), let url = URL(string: direct),
+               !explicitOnly || isDirectSourceFileURL(url) {
+                return .remoteURL(direct)
             }
         }
-
         return nil
     }
 
@@ -217,34 +159,22 @@ enum SourceImportLinkParser {
         return "dat"
     }
 
-    private static func extractRawQueryValue(from urlString: String, keys: [String]) -> String? {
+    private static func remoteURLFromQuery(from urlString: String, keys: [String]) -> String? {
         guard let questionIndex = urlString.firstIndex(of: "?") else { return nil }
         let query = String(urlString[urlString.index(after: questionIndex)...])
         guard !query.isEmpty else { return nil }
 
-        for key in keys {
-            let pattern = "\(key)="
-            var searchStart = query.startIndex
-            while searchStart < query.endIndex,
-                  let range = query.range(of: pattern, options: .caseInsensitive, range: searchStart..<query.endIndex) {
-                let isBoundary = range.lowerBound == query.startIndex
-                    || query[query.index(before: range.lowerBound)] == "&"
-                if isBoundary {
-                    let remainder = String(query[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !remainder.isEmpty else { break }
-                    let lower = remainder.lowercased()
-                    // 未转义的内嵌 http(s) URL 可能自身带有 `&a=1&b=2`，必须完整保留。
-                    if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
-                        return remainder
-                    }
-                    // 已百分号编码的值在第一个 `&` 处结束。
-                    if let ampIndex = remainder.firstIndex(of: "&") {
-                        return String(remainder[..<ampIndex])
-                    }
-                    return remainder
-                }
-                searchStart = range.upperBound
+        // 按出现顺序读取外层参数。未转义直链之后的 & 属于内嵌网址。
+        for field in query.split(separator: "&") {
+            guard let separator = field.firstIndex(of: "=") else { continue }
+            let key = String(field[..<separator]).removingPercentEncoding ?? ""
+            guard keys.contains(where: { $0.caseInsensitiveCompare(key) == .orderedSame }) else { continue }
+            let start = field.index(after: separator)
+            let value = field[start...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if value.lowercased().hasPrefix("https://") || value.lowercased().hasPrefix("http://") {
+                return normalizedHTTPURL(String(query[start...]))
             }
+            if let decoded = normalizedHTTPURL(value) { return decoded }
         }
         return nil
     }
@@ -263,7 +193,11 @@ enum SourceImportLinkParser {
             }
         }
         guard let earliest else { return nil }
-        return stripWrappingPunctuation(String(token[earliest.lowerBound...]))
+        let link = String(token[earliest.lowerBound...])
+        if earliest.lowerBound == token.startIndex {
+            return link.trimmingCharacters(in: CharacterSet(charactersIn: "，。；！？、"))
+        }
+        return stripWrappingPunctuation(link)
     }
 
     private static func normalizedHTTPURL(_ raw: String?) -> String? {

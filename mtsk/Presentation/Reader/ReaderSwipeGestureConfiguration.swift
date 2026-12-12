@@ -81,20 +81,23 @@ public struct ReaderSwipeGestureConfiguration: Equatable, Sendable {
 
     private static let legacyPopMigrationKey = "reader.swipeGesture.migratedLegacyPop.v1"
 
-    /// 一次性保留老用户此前显式开启「始终允许边缘返回」（r_popGestureType == 2）的右滑退出习惯；
-    /// 新用户、默认 guarded 模式或已主动配置过「右拉」的用户均不受影响。
+    static let comicPopGestureKey = "cr_popGestureType"
+
+    /// 在设置页可写入之前迁移，保留用户已指定的正文右拉动作。
     public static func migrateLegacyPopGestureIfNeeded(defaults: UserDefaults = .standard) {
+        let legacy = defaults.object(forKey: "r_popGestureType") as? Int
+        if defaults.object(forKey: comicPopGestureKey) == nil, let legacy {
+            defaults.set(legacy, forKey: comicPopGestureKey)
+        }
         guard !defaults.bool(forKey: legacyPopMigrationKey) else { return }
-        defaults.set(true, forKey: legacyPopMigrationKey)
-        guard defaults.object(forKey: ReaderSwipeDirection.right.storageKey) == nil else { return }
-        if let legacyMode = defaults.object(forKey: "r_popGestureType") as? Int,
-           legacyMode == 2 {
+        if defaults.object(forKey: ReaderSwipeDirection.right.storageKey) == nil,
+           legacy == ReaderPopGestureMode.always.rawValue {
             defaults.set(ReaderSwipeGestureAction.exitReader.rawValue, forKey: ReaderSwipeDirection.right.storageKey)
         }
+        defaults.set(true, forKey: legacyPopMigrationKey)
     }
 
     public static func current(defaults: UserDefaults = .standard) -> Self {
-        migrateLegacyPopGestureIfNeeded(defaults: defaults)
         return Self(
             up: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.up.storageKey)),
             down: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.down.storageKey)),
@@ -287,7 +290,6 @@ struct ReaderSwipeGestureEditor: View {
             }
         }
         .onAppear {
-            ReaderSwipeGestureConfiguration.migrateLegacyPopGestureIfNeeded()
             normalizeLegacyStoredValues()
         }
     }
@@ -375,9 +377,6 @@ struct ReaderSwipeGestureSummaryGrid: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(direction.title)，\(action.title)")
             }
-        }
-        .onAppear {
-            ReaderSwipeGestureConfiguration.migrateLegacyPopGestureIfNeeded()
         }
     }
 }

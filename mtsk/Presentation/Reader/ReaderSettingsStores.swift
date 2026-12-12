@@ -247,7 +247,6 @@ final class ReaderPreferencesStore: ObservableObject {
         static let autoDarkMode = "tr_autoDarkModel"
         static let autoHideHomeIndicator = "tr_autoHomeIndicator"
         static let statusBarStatus = "r_statusBarStatus"
-        static let popGestureType = "r_popGestureType"
         static let turnPageType = "tr_turnPageType"
         static let pageTurnAnimationEnabled = "reader.page.turn.animation"
         static let showTime = "tr_showTime"
@@ -511,7 +510,6 @@ final class ReaderPreferencesStore: ObservableObject {
     }
     @Published var autoHideHomeIndicator: Bool { didSet { defaults.set(autoHideHomeIndicator, forKey: Key.autoHideHomeIndicator) } }
     @Published var statusBarStatus: Int { didSet { defaults.set(statusBarStatus, forKey: Key.statusBarStatus) } }
-    @Published var popGestureType: Int { didSet { defaults.set(popGestureType, forKey: Key.popGestureType) } }
     @Published var turnPageType: Int { didSet { defaults.set(turnPageType, forKey: Key.turnPageType) } }
     @Published var pageTurnAnimationEnabled: Bool { didSet { defaults.set(pageTurnAnimationEnabled, forKey: Key.pageTurnAnimationEnabled) } }
     @Published var showTime: Bool { didSet { defaults.set(showTime, forKey: Key.showTime) } }
@@ -589,7 +587,6 @@ final class ReaderPreferencesStore: ObservableObject {
         standardAutoDarkMode = defaults.bool(forKey: Key.autoDarkMode)
         autoHideHomeIndicator = defaults.object(forKey: Key.autoHideHomeIndicator) as? Bool ?? true
         statusBarStatus = defaults.integer(forKey: Key.statusBarStatus)
-        popGestureType = defaults.object(forKey: Key.popGestureType) as? Int ?? ReaderPopGestureMode.guarded.rawValue
         turnPageType = defaults.object(forKey: Key.turnPageType) as? Int ?? 0
         pageTurnAnimationEnabled = defaults.object(forKey: Key.pageTurnAnimationEnabled) as? Bool ?? true
         showTime = defaults.bool(forKey: Key.showTime)

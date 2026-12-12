@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 import XCTest
 @testable import mtsk
@@ -73,34 +74,23 @@ final class CloudKitReadingSyncGuardTests: XCTestCase {
         }
     }
 
-    // MARK: - Provisioning profile & Mach-O parsing
+    func testSignatureWithoutEntitlementsCannotEnableSync() {
+        for result in [CloudKitEntitlementInspector.MachOEntitlementResult.signedWithoutEntitlements, .unsigned] {
+            XCTAssertEqual(CloudKitEntitlementInspector.availability(for: result, preferredContainer: "app"),
+                           .unavailable(reason: CloudKitEntitlementInspector.missingEntitlementMessage))
+        }
+        for result in [CloudKitEntitlementInspector.MachOEntitlementResult.derOnly, .unreadable] {
+            XCTAssertEqual(CloudKitEntitlementInspector.availability(for: result, preferredContainer: "app"),
+                           .unknown(fallbackContainerIdentifier: "app"))
+        }
+    }
 
-    func testExtractEntitlementsFromMobileProvision() {
-        let xml = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-        <dict>
-            <key>Entitlements</key>
-            <dict>
-                <key>com.apple.developer.icloud-services</key>
-                <array><string>CloudKit</string></array>
-                <key>com.apple.developer.icloud-container-identifiers</key>
-                <array><string>iCloud.com.mantou.mtsk</string></array>
-            </dict>
-        </dict>
-        </plist>
-        """
-        var cms = Data([0x30, 0x82, 0x01, 0x00])
-        cms.append(Data(xml.utf8))
-        cms.append(Data([0x00, 0x01, 0x02]))
-
-        let extracted = CloudKitEntitlementInspector.extractEntitlementsFromMobileProvision(data: cms)
-        XCTAssertNotNil(extracted)
-        XCTAssertEqual(
-            CloudKitEntitlementInspector.evaluate(entitlements: extracted ?? [:]),
-            .available(containerIdentifier: "iCloud.com.mantou.mtsk")
-        )
+    func testCloudKitCallbackEntitlementErrors() {
+        let missing = CKError(.missingEntitlement)
+        XCTAssertTrue(CloudKitReadingSyncEngine.isMissingEntitlement(missing))
+        let partial = CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: ["one": missing]])
+        XCTAssertTrue(CloudKitReadingSyncEngine.isMissingEntitlement(partial))
+        XCTAssertFalse(CloudKitReadingSyncEngine.isMissingEntitlement(CKError(.networkFailure)))
     }
 
     func testInspectMachOParsesEmbeddedCodeSignatureEntitlements() {

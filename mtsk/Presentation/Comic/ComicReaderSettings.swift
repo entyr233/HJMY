@@ -5,7 +5,7 @@
 //  PR-4：漫画阅读设置。与参考实现（StandarReader 2.56.1
 //  `dir_res/plist_settingComicRead.plist` + `plist_settingKeyInfo.plist`）
 //  键名、标题、默认值逐项对齐：
-//  - r_popGestureType：阅读时侧滑返回方式（与小说共用，default 2）
+//  - cr_popGestureType：漫画阅读时侧滑返回方式
 //  - cr_showCpTitle：显示章节标题（default true）
 //  - cr_showPProgress：显示章节页进度（default true）
 //  - cr_showFProgress：显示全书百分比进度（default false）
@@ -31,7 +31,6 @@ import Foundation
         static let showScrollIndicator = "cr_showSI"
         static let prefetchingEnabled = "comic_prefetchingEnabled"
         static let pageTurn = "cr_pageType"
-        // r_popGestureType 由小说偏好统一管理，此处只读。
     }
 
     static let titles: [String: String] = [

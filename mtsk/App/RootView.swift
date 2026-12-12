@@ -680,7 +680,7 @@ struct RootView: View {
             navigationCoordinator.present(.siteManager)
             Task { @MainActor in
                 appState.showToast(String(localized: "正在解析二维码书源…"))
-                let parsed = await sourceLibraryViewModel.importFromScannedText(scannedText)
+                guard let parsed = await sourceLibraryViewModel.importFromScannedText(scannedText) else { return }
                 if parsed {
                     sourceLibraryViewModel.isExternalImportPreviewPending = true
                 } else {
@@ -1661,7 +1661,7 @@ struct RootView: View {
             navigationCoordinator.present(.siteManager)
             Task { @MainActor in
                 appState.showToast(String(localized: "正在下载书源…"))
-                let parsed = await sourceLibraryViewModel.importFromURL(remoteSourceURL)
+                guard let parsed = await sourceLibraryViewModel.importFromURL(remoteSourceURL) else { return }
                 if parsed {
                     sourceLibraryViewModel.isExternalImportPreviewPending = true
                 } else {
@@ -1721,7 +1721,7 @@ struct RootView: View {
             navigationCoordinator.present(.siteManager)
             Task { @MainActor in
                 appState.showToast(String(localized: "正在下载书源…"))
-                let parsed = await sourceLibraryViewModel.importFromURL(src)
+                guard let parsed = await sourceLibraryViewModel.importFromURL(src) else { return }
                 if parsed {
                     sourceLibraryViewModel.isExternalImportPreviewPending = true
                 } else {
@@ -1853,10 +1853,10 @@ struct RootView: View {
                     navigationCoordinator.resetPath()
                     navigationCoordinator.present(.siteManager)
                     appState.showToast(String(localized: "正在解析共享的书源文件…"))
-                    await sourceLibraryViewModel.previewFileImport(at: file.url)
-                    if sourceLibraryViewModel.importPreview != nil {
+                    let parsed = await sourceLibraryViewModel.previewFileImport(at: file.url)
+                    if parsed == true {
                         sourceLibraryViewModel.isExternalImportPreviewPending = true
-                    } else {
+                    } else if parsed == false {
                         appState.showToast(sourceLibraryViewModel.notice?.message ?? String(localized: "书源文件解析失败"))
                     }
                 } else {

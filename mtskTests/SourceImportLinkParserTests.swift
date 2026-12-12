@@ -3,6 +3,24 @@ import XCTest
 @testable import mtsk
 
 final class SourceImportLinkParserTests: XCTestCase {
+    func testShareTextStopsAtLineBreakOrPunctuation() {
+        let link = "https://example.com/a.json"
+        for raw in [link + "\n复制导入", link + "。", "书源：" + link + " 复制导入",
+                    "yuedu://booksource/importonline?src=" + link + "\r\n备注"] {
+            XCTAssertEqual(SourceImportLinkParser.parse(raw), .remoteURL(link))
+            XCTAssertEqual(SourceImportLinkParser.parseExplicitSourceLink(raw), .remoteURL(link))
+        }
+    }
+
+    func testInnerQueryDoesNotReplaceOuterDownloadURL() {
+        let inner = "https://example.com/download?id=7&src=mobile&url=https://other.example/a.json"
+        for prefix in ["yuedu://booksource/importonline?url=", "xiangse://import/", "xsreader://"] {
+            XCTAssertEqual(SourceImportLinkParser.parse(prefix + inner), .remoteURL(inner))
+        }
+        XCTAssertEqual(SourceImportLinkParser.parse("mtsk://import?type=book&src=https%3A%2F%2Fexample.com%2Fa.json&v=2"),
+                       .remoteURL("https://example.com/a.json"))
+    }
+
     func testDeepLinkPreservesUnencodedInnerQueryParameters() {
         let raw = "yuedu://booksource/importonline?src=https://www.yckceo.com/yuedu/shuyuan/json/id/123.json?token=abc&v=2"
         XCTAssertEqual(
