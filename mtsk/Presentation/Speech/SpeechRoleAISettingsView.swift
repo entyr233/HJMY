@@ -47,8 +47,13 @@ struct SpeechRoleAISettingsView: View {
                 Toggle("允许发送本章进行角色分析", isOn: $allowed)
                     .accessibilityIdentifier("speech.roles.ai.consent")
                 if settings.usesOfficialGateway {
-                    Text("主动获取说话人或角色音色建议时，当前章节正文会发送给小米 MiMo。")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    if !OfficialReaderSpeechWebsite.isConfigured() {
+                        Text(OfficialReaderSpeechWebsite.unavailableInSelfBuiltMessage)
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Text("主动获取说话人或角色音色建议时，当前章节正文会发送给小米 MiMo。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 } else {
                     Text("点击“获取 AI 建议”后，当前章节正文和待确认对白会发送至上方服务，用于建议候选角色。服务可能收费，其数据处理规则由服务商决定。更改接口或模型后需重新允许。")
                         .font(.footnote).foregroundStyle(.secondary)

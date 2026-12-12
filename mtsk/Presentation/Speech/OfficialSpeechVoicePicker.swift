@@ -7,7 +7,12 @@ struct OfficialSpeechVoicePicker: View {
 
     var body: some View {
         Group {
-            if let config {
+            if !OfficialReaderSpeechWebsite.isConfigured() {
+                Text(OfficialReaderSpeechWebsite.unavailableInSelfBuiltMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("official.speech.unavailable")
+            } else if let config {
                 let selected = selection.isEmpty ? "" : (try? config.voiceID(for: selection)) ?? selection
                 Picker("声音角色", selection: Binding(get: { selected }, set: { selection = $0 })) {
                     Text("默认（\(config.catalog.defaultVoice)）").tag("")
@@ -27,7 +32,10 @@ struct OfficialSpeechVoicePicker: View {
                 ProgressView("读取声音角色")
             }
         }
-        .task { await load() }
+        .task {
+            guard OfficialReaderSpeechWebsite.isConfigured() else { return }
+            await load()
+        }
     }
 
     @MainActor private func load() async {

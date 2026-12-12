@@ -162,7 +162,7 @@ struct SpeechListeningSetupView: View {
             if profile.accessTier == .customThirdParty && !allowsCustom { return nil }
             return profile.id
         }
-        let defaultID = allowsCustom
+        let defaultID = (allowsCustom && OfficialReaderSpeechWebsite.isConfigured())
             ? (mode == .multiple ? TTSProviderProfile.defaultSystem.id : OfficialTTSConfig.profileID)
             : TTSProviderProfile.defaultSystem.id
         _profileID = State(initialValue: usableSavedID ?? defaultID)
@@ -890,7 +890,7 @@ struct SpeechListeningSetupView: View {
                     .padding(.horizontal, AppSpacing.standard)
                 }
             }
-            if !isSelectedProfileLockedCustom && !catalogReady && profile?.isOfficial == true {
+            if !isSelectedProfileLockedCustom && !catalogReady && profile?.isOfficial == true && OfficialReaderSpeechWebsite.isConfigured() {
                 rowDivider()
                 if message == nil {
                     HStack(spacing: AppSpacing.small) {
@@ -995,6 +995,10 @@ struct SpeechListeningSetupView: View {
         do {
             let list: [TTSVoice]
             if profile.isOfficial {
+                guard OfficialReaderSpeechWebsite.isConfigured() else {
+                    message = OfficialReaderSpeechWebsite.unavailableInSelfBuiltMessage
+                    return
+                }
                 let config = try await OfficialReaderSpeechGateway.shared.configuration(refresh: reload > 0)
                 guard config.catalog.officialServiceEnabled else { throw OfficialReaderSpeechError.unavailable }
                 list = config.catalog.voices.map { TTSVoice(id: $0.id, name: $0.id, language: $0.language, gender: $0.gender, description: $0.castingHint) }
