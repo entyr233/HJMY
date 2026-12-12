@@ -28,7 +28,7 @@ struct CloudReadingSyncSection: View {
                     Task {
                         do {
                             try await container.premiumGate.requireResolved(.iCloudBackup)
-                            engine.isEnabled = true
+                            engine.enable()
                         } catch is PremiumRequiredError {
                             paywall = .iCloudBackup
                         } catch {
@@ -37,6 +37,7 @@ struct CloudReadingSyncSection: View {
                     }
                 }
             ))
+            .disabled(engine.unavailableReason != nil)
             .accessibilityIdentifier("cloudSync.reading.toggle")
 
             if engine.isEnabled {
@@ -48,7 +49,12 @@ struct CloudReadingSyncSection: View {
                 .accessibilityIdentifier("cloudSync.reading.now")
 
             }
-            if let accessError {
+            if let unavailableReason = engine.unavailableReason {
+                Text(unavailableReason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("cloudSync.reading.unavailable")
+            } else if let accessError {
                 Text(accessError).font(.footnote).foregroundStyle(.red)
             } else {
                 statusLine
