@@ -13,11 +13,13 @@ MTSK_OFFICIAL_SPEECH_CONFIG_URL = https:$(MTSK_URL_SLASH)$(MTSK_URL_SLASH)speech
 
 ## main 合并
 
-[`main-owner.json`](../.github/rulesets/main-owner.json) 只允许仓库所有者 `cloudmantou` 通过 Pull Request 更新 `main`。[`main-audit.json`](../.github/rulesets/main-audit.json) 另行要求 PR、`CODEOWNERS` 指定的仓库所有者批准、最新的主分支和成功的 `local-audit/owner` 状态，并阻止强推与删除。两套规则共同生效。
+所有改动都要通过 PR 合并到 `main`，包括维护者自己的改动。只有 `cloudmantou` 可以执行合并。GitHub 的批准票数设为 0，`CODEOWNERS` 用于指派审阅者。合并前须解决所有讨论，分支须包含最新的 `main`，且当前提交的 `local-audit/owner` 必须通过。强制推送和删除均被禁止。
 
-1. 在本机检出 PR，获取最新 `origin/main`，阅读改动并运行适用测试。
-2. 确认当前检出的提交与 GitHub PR 的最新提交一致，且包含当前远端 `main`。PR 代码或基线变更后重新审计。
-3. 由维护者使用自己的 GitHub 凭据为这个提交登记审计状态，批准对应 PR 后合并。
+这些要求由 [所有者合并规则](../.github/rulesets/main-owner.json)和 [本地审计规则](../.github/rulesets/main-audit.json)共同执行。
+
+1. 在本机检出 PR，核对目标分支和完整提交号，审阅改动并运行适用测试。
+2. 维护者确认后，将草稿标为可供审阅。若 PR 的提交或 `main` 基线已变更，先更新分支并重新审计。
+3. 由 `cloudmantou` 在本机运行下方命令，输入已审计的完整提交号登记状态。合并前再次核对 PR 的最新提交。
 
 ```sh
 (
@@ -41,4 +43,4 @@ MTSK_OFFICIAL_SPEECH_CONFIG_URL = https:$(MTSK_URL_SLASH)$(MTSK_URL_SLASH)speech
 )
 ```
 
-GitHub 禁止批准自己创建的 PR。需要进入 `main` 的改动应由贡献者账号开 PR，由仓库所有者在本地审计后批准。GitHub 可以执行所有者审批与检查门槛，本地审计由所有者本人确认。
+GitHub 检查当前提交的状态，实际审计由维护者在本机完成。有写入权限的账号或集成也可以提交同名状态，新增写入权限时应复核状态来源。

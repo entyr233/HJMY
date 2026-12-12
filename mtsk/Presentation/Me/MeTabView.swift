@@ -2297,7 +2297,7 @@ struct AboutPage: View {
     private let developerGroupURL = URL(string: "https://qm.qq.com/q/izSWsOvSv0")!
     private let appStoreURL = URL(string: "https://apps.apple.com/us/app/%E7%BA%A2%E7%AC%BA%E5%A2%A8%E8%AF%AD/id6768168121")!
     private let sourceRepositoryURL = URL(string: "https://github.com/cloudmantou/mtsk-open-source")!
-    private let bilibiliProfileURL = URL(string: "https://space.bilibili.com/275649236?spm_id_from=333.1007.0.0")!
+    private let bilibiliProfileURL = URL(string: "https://bili2233.cn/EQjJDx3")!
 
     private var feedbackPageURL: URL {
         let base = URL(string: "https://cloudmantoua.top/post/hongjian-mtsk#feedback")!
