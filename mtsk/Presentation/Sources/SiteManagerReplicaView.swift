@@ -48,6 +48,8 @@ struct SiteManagerReplicaView: View {
 
     var body: some View {
         let snapshot = listSnapshot
+        let visibleSelected = visibleSelectedSources(in: snapshot.filteredSources)
+        let visibleSelectedCount = visibleSelected.count
 
         ZStack(alignment: .bottom) {
             InkPaper.groupedCanvas
@@ -60,7 +62,12 @@ struct SiteManagerReplicaView: View {
                     enabledCount: snapshot.filteredSources.reduce(0) { $0 + ($1.isEnabled ? 1 : 0) },
                     onBack: { dismiss() },
                     onImport: { isImportMenuPresented = true },
-                    moreMenu: { siteMoreMenuContent }
+                    moreMenu: {
+                        siteMoreMenuContent(
+                            filteredSources: snapshot.filteredSources,
+                            visibleSelected: visibleSelected
+                        )
+                    }
                 )
 
                 // 宽屏上过滤栏与列表一起限制宽度并居中；手机上无变化。
@@ -107,12 +114,9 @@ struct SiteManagerReplicaView: View {
                         ),
                         searchText: $searchText,
                         isEditingList: isEditingList,
-                        selectedCount: selectedSourceIDs.count,
+                        selectedCount: visibleSelectedCount,
                         onExitEditing: {
-                            withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
-                                isEditingList = false
-                                selectedSourceIDs.removeAll()
-                            }
+                            exitEditingMode()
                         }
                     )
 
@@ -122,7 +126,7 @@ struct SiteManagerReplicaView: View {
                         SiteManagerTableView(
                             sections: snapshot.sectionModels,
                             isEditingList: isEditingList,
-                            selectedSourceIDs: selectedSourceIDs,
+                            selectedSourceIDs: Set(visibleSelected.map(\.id)),
                             pinnedTopIDs: pinnedTopIDs,
                             searchFailingAliases: viewModel.searchFailingAliases,
                             bottomPadding: siteListBottomPadding,
@@ -201,26 +205,25 @@ struct SiteManagerReplicaView: View {
             }
 
             if isEditingList {
-                SiteListBatchActionBar(
-                    selectedCount: snapshot.filteredSources.reduce(0) { count, source in
-                        count + (selectedSourceIDs.contains(source.id) ? 1 : 0)
-                    },
-                    totalCount: snapshot.filteredSources.count,
-                    isChecking: viewModel.isCheckingSources,
-                    checkProgress: viewModel.isCheckingSources ? viewModel.sourceCheckProgress : nil,
-                    onCancel: {
-                        withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
-                            isEditingList = false
-                            selectedSourceIDs.removeAll()
-                        }
-                    },
-                    onSelectAll: { selectAllFilteredSources() },
-                    onClearSelection: { clearSelectedSources() },
-                    onExport: { exportActionTargets() },
-                    onFlip: { invertFilteredSourceSelection() },
-                    onDelete: { requestDeleteSelectedSources() },
-                    onCheck: { checkActionTargets() }
-                )
+                VStack(spacing: AppSpacing.small) {
+                    siteBatchAvailabilityBar(visibleSelected: visibleSelected)
+
+                    SiteListBatchActionBar(
+                        selectedCount: visibleSelectedCount,
+                        totalCount: snapshot.filteredSources.count,
+                        isChecking: viewModel.isCheckingSources,
+                        checkProgress: viewModel.isCheckingSources ? viewModel.sourceCheckProgress : nil,
+                        onCancel: {
+                            exitEditingMode()
+                        },
+                        onSelectAll: { selectAllFilteredSources() },
+                        onClearSelection: { clearSelectedSources() },
+                        onExport: { exportActionTargets() },
+                        onFlip: { invertFilteredSourceSelection() },
+                        onDelete: { requestDeleteSelectedSources() },
+                        onCheck: { checkActionTargets() }
+                    )
+                }
                 .padding(.horizontal, 10)
                 .padding(.bottom, 14)
                 .transition(.appMoveFade(edge: .bottom))
@@ -485,7 +488,7 @@ struct SiteManagerReplicaView: View {
     }
 
     private var siteListBottomPadding: CGFloat {
-        isEditingList ? 184 : 48
+        isEditingList ? 240 : 48
     }
 
     private var disableRedundantMirrorsMessage: String {
@@ -505,85 +508,198 @@ struct SiteManagerReplicaView: View {
     }
 
     @ViewBuilder
-    private var siteMoreMenuContent: some View {
-        Button {
-            exportActionTargets()
-        } label: {
-            Label("导出站点", systemImage: "square.and.arrow.up")
-        }
+    private func siteMoreMenuContent(
+        filteredSources: SiteManagerSourceCollection,
+        visibleSelected: [SourceSummary]
+    ) -> some View {
+        let availabilityTargets = isEditingList ? visibleSelected : Array(filteredSources)
+        let enableTargets = availabilityTargets.filter { !$0.isEnabled }
+        let disableTargets = availabilityTargets.filter(\.isEnabled)
+        let exportTargets = isEditingList ? visibleSelected : Array(filteredSources)
 
-        Button {
-            isCheckSheetPresented = true
-        } label: {
-            Label("检测站点", systemImage: "checkmark.shield")
-        }
-
-        // 只在确实有这样的源时出现：大多数用户的菜单保持原样。
-        if !viewModel.enabledSearchFailingSources.isEmpty {
+        Group {
             Button {
-                isDisableSearchFailingConfirmPresented = true
+                exportActionTargets()
             } label: {
                 Label(
-                    "禁用失效站点（\(viewModel.enabledSearchFailingSources.count)）",
-                    systemImage: "exclamationmark.triangle"
+                    isEditingList ? "导出已选（\(exportTargets.count)）" : "导出站点",
+                    systemImage: "square.and.arrow.up"
                 )
             }
-        }
+            .disabled(exportTargets.isEmpty)
 
-        if !viewModel.redundantMirrorSources.isEmpty {
             Button {
-                isDisableRedundantMirrorsConfirmPresented = true
+                guard !isEditingList || !selectedRealSources.isEmpty else {
+                    showToast("请先选中书源")
+                    return
+                }
+                isCheckSheetPresented = true
             } label: {
                 Label(
-                    "整理重复站点（\(viewModel.redundantMirrorGroupCount) 组）",
-                    systemImage: "square.on.square"
+                    isEditingList ? "检测已选（\(visibleSelected.count)）" : "检测站点",
+                    systemImage: "checkmark.shield"
                 )
             }
-        }
+            .disabled(isEditingList && visibleSelected.isEmpty)
 
-        Button {
-            invertEnabledForTargets()
-        } label: {
-            Label("反转可用性", systemImage: "arrow.triangle.2.circlepath")
-        }
-
-        Button {
-            withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
-                isEditingList.toggle()
-                if !isEditingList {
-                    selectedSourceIDs.removeAll()
+            // 只在确实有这样的源时出现：大多数用户的菜单保持原样。
+            if !viewModel.enabledSearchFailingSources.isEmpty {
+                Button {
+                    isDisableSearchFailingConfirmPresented = true
+                } label: {
+                    Label(
+                        "禁用失效站点（\(viewModel.enabledSearchFailingSources.count)）",
+                        systemImage: "exclamationmark.triangle"
+                    )
                 }
             }
-        } label: {
-            Label(
-                isEditingList ? String(localized: "退出批量选择") : String(localized: "批量选择"),
-                systemImage: isEditingList ? "checkmark.circle.fill" : "checkmark.circle"
-            )
+
+            if !viewModel.redundantMirrorSources.isEmpty {
+                Button {
+                    isDisableRedundantMirrorsConfirmPresented = true
+                } label: {
+                    Label(
+                        "整理重复站点（\(viewModel.redundantMirrorGroupCount) 组）",
+                        systemImage: "square.on.square"
+                    )
+                }
+            }
+        }
+
+        Group {
+            Button {
+                setEnabledForCurrentTargets(true)
+            } label: {
+                Label(
+                    isEditingList ? "启用已选（\(enableTargets.count)）" : "启用（\(enableTargets.count)）",
+                    systemImage: "checkmark"
+                )
+            }
+            .disabled(enableTargets.isEmpty)
+
+            Button {
+                setEnabledForCurrentTargets(false)
+            } label: {
+                Label(
+                    isEditingList ? "禁用已选（\(disableTargets.count)）" : "禁用（\(disableTargets.count)）",
+                    systemImage: "nosign"
+                )
+            }
+            .disabled(disableTargets.isEmpty)
+
+            Button {
+                invertEnabledForTargets()
+            } label: {
+                Label(
+                    "反转可用性（\(availabilityTargets.count)）",
+                    systemImage: "arrow.triangle.2.circlepath"
+                )
+            }
+            .disabled(availabilityTargets.isEmpty)
+
+            Button {
+                withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
+                    isEditingList.toggle()
+                    if !isEditingList {
+                        selectedSourceIDs.removeAll()
+                    }
+                }
+            } label: {
+                Label(
+                    isEditingList ? String(localized: "退出批量选择") : String(localized: "批量选择"),
+                    systemImage: isEditingList ? "checkmark.circle.fill" : "checkmark.circle"
+                )
+            }
         }
 
         Divider()
 
-        Button(role: .destructive) {
-            requestDeleteSelectedSources()
-        } label: {
-            Label("删除被选中站点", systemImage: "trash")
-        }
+        Group {
+            Button(role: .destructive) {
+                requestDeleteSelectedSources()
+            } label: {
+                Label(
+                    isEditingList ? "删除已选（\(visibleSelected.count)）" : "删除被选中站点",
+                    systemImage: "trash"
+                )
+            }
+            .disabled(!isEditingList || visibleSelected.isEmpty)
 
-        Button(role: .destructive) {
-            requestDeleteDisabledSources()
-        } label: {
-            Label("删除被禁用站点", systemImage: "trash.slash")
-        }
+            Button(role: .destructive) {
+                requestDeleteDisabledSources()
+            } label: {
+                Label("删除被禁用站点", systemImage: "trash.slash")
+            }
 
-        Button(role: .destructive) {
-            deleteConfirmation = SiteDeleteConfirmation(
-                title: "重置站点",
-                message: "将删除全部 \(viewModel.sources.count) 个站点并清除对应置顶状态。书架、阅读进度和已下载内容会保留；联网阅读需重新导入书源。此操作无法撤销。",
-                sourceIDs: Set(viewModel.sources.map(\.id))
+            Button(role: .destructive) {
+                deleteConfirmation = SiteDeleteConfirmation(
+                    title: "重置站点",
+                    message: "将删除全部 \(viewModel.sources.count) 个站点并清除对应置顶状态。书架、阅读进度和已下载内容会保留；联网阅读需重新导入书源。此操作无法撤销。",
+                    sourceIDs: Set(viewModel.sources.map(\.id))
+                )
+            } label: {
+                Label("重置站点", systemImage: "arrow.counterclockwise")
+            }
+        }
+    }
+
+    private func siteBatchAvailabilityBar(visibleSelected: [SourceSummary]) -> some View {
+        let enableCount = visibleSelected.reduce(0) { $0 + ($1.isEnabled ? 0 : 1) }
+        let disableCount = visibleSelected.count - enableCount
+        let invertCount = visibleSelected.count
+
+        return HStack(spacing: AppSpacing.small) {
+            batchAvailabilityButton(
+                title: "启用（\(enableCount)）",
+                enabled: enableCount > 0,
+                action: { setEnabledForCurrentTargets(true) }
             )
-        } label: {
-            Label("重置站点", systemImage: "arrow.counterclockwise")
+            batchAvailabilityButton(
+                title: "禁用（\(disableCount)）",
+                enabled: disableCount > 0,
+                action: { setEnabledForCurrentTargets(false) }
+            )
+            batchAvailabilityButton(
+                title: "反转可用性（\(invertCount)）",
+                enabled: invertCount > 0,
+                action: { invertEnabledForTargets() }
+            )
         }
+        .padding(.horizontal, AppSpacing.compact)
+        .padding(.vertical, 8)
+        .background(InkPaper.cardSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(InkPaper.separator, lineWidth: 0.5)
+        }
+        .appFloatingShadow()
+    }
+
+    private func batchAvailabilityButton(
+        title: String,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let enabledTextColor: Color = AppSkinLayout.active.siteManager.isInk ? InkPaper.ink : .white
+        return Button(action: action) {
+            Text(title)
+                .appFont(size: 12, weight: .semibold)
+                .foregroundStyle(enabled ? enabledTextColor : InkPaper.secondaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 32)
+                .background(
+                    RoundedRectangle(
+                        cornerRadius: AppSkinLayout.active.siteManager.isInk ? 10 : 8,
+                        style: .continuous
+                    )
+                    .fill(enabled ? Color.skin(.siteBatchNeutral) : Color.skin(.tertiaryFill))
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
     private var emptySourceState: some View {
@@ -611,22 +727,49 @@ struct SiteManagerReplicaView: View {
         UserDefaults.standard.set(Array(pinnedTopIDs), forKey: "site_manager_pinned_top_ids")
     }
 
-    private func invertEnabledForTargets() {
-        let targets: [SourceSummary]
-        if isEditingList && !selectedSourceIDs.isEmpty {
-            targets = viewModel.sources.filter { selectedSourceIDs.contains($0.id) }
-        } else {
-            targets = Array(listSnapshot.filteredSources)
+    private func exitEditingMode() {
+        withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
+            isEditingList = false
+            selectedSourceIDs.removeAll()
         }
+    }
+
+    private func visibleSelectedSources(in filtered: SiteManagerSourceCollection) -> [SourceSummary] {
+        filtered.filter { selectedSourceIDs.contains($0.id) }
+    }
+
+    private var currentAvailabilityTargets: [SourceSummary] {
+        isEditingList ? selectedRealSources : filteredSources
+    }
+
+    private func setEnabledForCurrentTargets(_ enabled: Bool) {
+        let targets = currentAvailabilityTargets.filter { $0.isEnabled != enabled }
         guard !targets.isEmpty else {
-            showToast("当前没有可操作的站点")
+            showToast(isEditingList ? "请先选中可操作的书源" : "当前筛选下没有可操作的书源")
             return
         }
         Task {
-            for source in targets {
-                await viewModel.setSourcesEnabled([source], enabled: !source.isEnabled)
+            await viewModel.setSourcesEnabled(targets, enabled: enabled)
+            showToast(enabled ? "已启用 \(targets.count) 个书源" : "已禁用 \(targets.count) 个书源")
+        }
+    }
+
+    private func invertEnabledForTargets() {
+        let targets = currentAvailabilityTargets
+        guard !targets.isEmpty else {
+            showToast(isEditingList ? "请先选中书源" : "当前没有可操作的书源")
+            return
+        }
+        let toEnable = targets.filter { !$0.isEnabled }
+        let toDisable = targets.filter(\.isEnabled)
+        Task {
+            if !toEnable.isEmpty {
+                await viewModel.setSourcesEnabled(toEnable, enabled: true)
             }
-            showToast("已反转 \(targets.count) 个站点的可用性")
+            if !toDisable.isEmpty {
+                await viewModel.setSourcesEnabled(toDisable, enabled: false)
+            }
+            showToast("已反转 \(targets.count) 个书源的可用性")
         }
     }
 
@@ -645,11 +788,7 @@ struct SiteManagerReplicaView: View {
     }
 
     private var selectedRealSources: [SourceSummary] {
-        selectedRealSources(in: filteredSources)
-    }
-
-    private func selectedRealSources(in sources: [SourceSummary]) -> [SourceSummary] {
-        sources.filter { selectedSourceIDs.contains($0.id) }
+        visibleSelectedSources(in: listSnapshot.filteredSources)
     }
 
     private var currentExportTargets: [SourceSummary] {
@@ -794,17 +933,21 @@ struct SiteManagerReplicaView: View {
     }
 
     private func selectAllFilteredSources() {
-        withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
-            selectedSourceIDs = Set(filteredSources.map(\.id))
-        }
-        if filteredSources.isEmpty {
+        let visibleIDs = filteredSources.map(\.id)
+        guard !visibleIDs.isEmpty else {
             showToast("当前筛选下没有可选择书源")
+            return
+        }
+        withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
+            selectedSourceIDs.formUnion(visibleIDs)
         }
     }
 
     private func clearSelectedSources() {
+        let visibleIDs = Set(filteredSources.map(\.id))
+        guard !visibleIDs.isEmpty else { return }
         withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
-            selectedSourceIDs.removeAll()
+            selectedSourceIDs.subtract(visibleIDs)
         }
     }
 
@@ -884,9 +1027,13 @@ struct SiteManagerReplicaView: View {
     }
 
     private func requestDeleteSelectedSources() {
+        guard isEditingList else {
+            showToast("请先长按并选中书源")
+            return
+        }
         let targets = selectedRealSources
         guard !targets.isEmpty else {
-            showToast("请先长按并选中书源")
+            showToast("请先选中书源")
             return
         }
         requestDelete(sources: targets, title: "删除被选中书源")
