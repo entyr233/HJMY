@@ -95,7 +95,7 @@ final class TTSProfileStore: ObservableObject {
 
     func resolvedRuntimeProfile(
         for candidate: TTSProviderProfile,
-        isConsentGranted: ((TTSProviderProfile) -> Bool)? = nil
+        isConsentGranted: (TTSProviderProfile) -> Bool = { _ in true }
     ) -> TTSProviderProfile {
         Self.resolveRuntimeProfile(
             candidate,
@@ -140,7 +140,7 @@ final class TTSProfileStore: ObservableObject {
         in profiles: [TTSProviderProfile],
         allowsCustomThirdParty: Bool,
         secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared,
-        isConsentGranted: ((TTSProviderProfile) -> Bool)? = nil
+        isConsentGranted: (TTSProviderProfile) -> Bool = { _ in true }
     ) -> TTSProviderProfile {
         if let custom = profiles.first(where: { candidate in
             guard isUsableCustomProfile(
@@ -150,10 +150,7 @@ final class TTSProfileStore: ObservableObject {
             ) else {
                 return false
             }
-            if let isConsentGranted {
-                return isConsentGranted(candidate)
-            }
-            return true
+            return isConsentGranted(candidate)
         }) {
             return custom
         }
@@ -169,7 +166,7 @@ final class TTSProfileStore: ObservableObject {
         officialServiceConfigured: Bool = OfficialReaderSpeechWebsite.isConfigured(),
         allowsCustomThirdParty: Bool = true,
         secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared,
-        isConsentGranted: ((TTSProviderProfile) -> Bool)? = nil
+        isConsentGranted: (TTSProviderProfile) -> Bool = { _ in true }
     ) -> TTSProviderProfile {
         guard candidate.isOfficial, !officialServiceConfigured else {
             return candidate

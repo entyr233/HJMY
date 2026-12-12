@@ -746,7 +746,7 @@ final class ReaderPreferencesStore: ObservableObject {
 
     private static func loadStandardLayout(
         from defaults: UserDefaults,
-        deviceClass: ReaderLayoutPreset.DeviceClass = defaultDeviceClass
+        deviceClass: ReaderLayoutPreset.DeviceClass
     ) -> ReaderLayoutPreferences {
         let preset = ReaderLayoutPreset.preset(
             id: defaults.string(forKey: Key.layoutPresetID) ?? "default1",
