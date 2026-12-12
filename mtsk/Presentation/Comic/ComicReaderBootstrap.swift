@@ -507,6 +507,14 @@ struct ComicReaderBootstrapView: View {
         startPage = start.pageIndex
         viewModel = vm
         await vm.loadInitial(startPage: start.pageIndex, startProgress: startProgress)
+        if gen == sessionGeneration {
+            LastActualReadingStore.shared.record(
+                bookID: context.bookID,
+                sourceID: context.sourceID,
+                mediaKind: "comic",
+                isLocal: false
+            )
+        }
     }
 
     /// 试看转入书架：先排空自动保存，再以当前位置写一次带书架标记的进度（同一原子双写）。

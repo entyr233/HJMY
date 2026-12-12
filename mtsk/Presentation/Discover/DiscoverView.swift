@@ -69,7 +69,7 @@ struct DiscoverView<Detail: View>: View {
                             },
                             onOpenControls: viewModel.selectedSource != nil && !viewModel.exploreControls.isEmpty
                                 ? { isControlsSheetPresented = true } : nil,
-                            notice: viewModel.exploreControlNotice,
+                            notice: visibleExploreControlNotice,
                             reloadKey: dengxiaReloadKey
                         )
                     } else {
@@ -141,7 +141,7 @@ struct DiscoverView<Detail: View>: View {
             XBSCommunityEntryBar(alias: viewModel.selectedSource?.alias, detailFactory: detailFactory)
             if !appearance.placesTabBarAboveSourceActions { topTabBar }
 
-            if let notice = viewModel.exploreControlNotice {
+            if let notice = visibleExploreControlNotice {
                 DiscoverSourceNotice(text: notice)
                     .padding(.horizontal, AppSpacing.standard)
                     .padding(.top, AppSpacing.small)
@@ -761,6 +761,19 @@ struct DiscoverView<Detail: View>: View {
             return String(localized: "「\(currentSourceName)」的「\(label)」暂时没有书。")
         }
         return String(localized: "这个书源还没有可浏览的分类。")
+    }
+
+    private var visibleExploreControlNotice: String? {
+        guard let raw = viewModel.exploreControlNotice?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              !SourceUserFacingMessage.isTechnicalDiagnostic(raw) else {
+            return nil
+        }
+        if viewModel.items.isEmpty, let error = viewModel.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !error.isEmpty, raw == error || raw.contains(error) || error.contains(raw) {
+            return nil
+        }
+        return raw
     }
 
     private var userFacingHintText: String? {

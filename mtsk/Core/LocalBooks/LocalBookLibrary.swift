@@ -440,6 +440,12 @@ final class LocalBookLibrary: ObservableObject {
     func saveProgress(id: String, chapter: Int, progression: Double, resourcePath: String? = nil, textOffset: Int? = nil, comicPageOffset: Double? = nil, refreshShelf: Bool = false) async {
         do {
             let updated = try await worker.updateProgress(id: id, chapter: chapter, progression: progression, resourcePath: resourcePath, textOffset: textOffset, comicPageOffset: comicPageOffset)
+            LastActualReadingStore.shared.record(
+                bookID: id,
+                sourceID: "",
+                mediaKind: comicPageOffset != nil ? "comic" : "text",
+                isLocal: true
+            )
             if refreshShelf { books = updated } else { onReadingChange?() }
         }
         catch { errorMessage = "阅读进度保存失败：\(error.localizedDescription)" }
@@ -463,7 +469,11 @@ final class LocalBookLibrary: ObservableObject {
         books = try await worker.rebuildTXTChapters(id: id, pattern: pattern, replacement: replacement)
     }
     @discardableResult func remove(_ book: LocalBook) async -> Bool {
-        do { books = try await worker.remove(id: book.id); return true }
+        do {
+            books = try await worker.remove(id: book.id)
+            LastActualReadingStore.shared.clearIfMatches(bookID: book.id, isLocal: true)
+            return true
+        }
         catch { errorMessage = "本地书籍删除失败：\(error.localizedDescription)"; return false }
     }
 }

@@ -210,15 +210,15 @@ final class SourceDetailViewModel: ObservableObject {
     }
 
     private func stageMessage(from error: Error) -> String {
-        let message = error.localizedDescription
+        let message = SourceUserFacingMessage.sanitize(
+            error.localizedDescription,
+            fallback: "加载失败，请稍后重试。"
+        )
         if message.contains("URL 无效") || message.contains("HTTP") {
             return "书源请求失败：\(message)"
         }
-        if message.contains("解析规则不匹配") || message.contains("list") {
-            return "规则匹配为空：\(message)"
-        }
-        if message.contains("JSON") || message.contains("missing") {
-            return "数据解码失败：\(message)"
+        if message.contains("解析规则不匹配") {
+            return "内容解析失败：\(message)"
         }
         return message
     }
@@ -229,27 +229,22 @@ final class SourceDetailViewModel: ObservableObject {
             return "该站点跳转到了登录页，需要先登录后才能浏览。请先完成站点登录，或换一个可公开访问的站点。"
         }
         switch output.bookWorldParseDiagnostics?.parseFailureKind {
-        case .invalidXPathPredicate:
-            return "分类规则 XPath 谓词无效，请更新书源规则。"
-        case .jsonRuleMismatch:
-            return "分类返回 JSON/API 数据，但当前规则未匹配到书籍。"
+        case .invalidXPathPredicate, .jsonRuleMismatch, .unsupportedRule:
+            return "当前分类内容解析失败，请更新书源规则。"
         case .apiRejected:
-            return "分类接口返回失败，请重试或检查书源请求凭证。"
+            return "分类接口返回失败，请重试或检查登录与验证状态。"
         case .emptyNodes:
-            return "分类列表节点为空，可能是页面结构变化或规则不匹配。"
-        case .unsupportedRule:
-            return "分类规则能找到节点但字段映射失败，请更新书源规则。"
+            return "当前分类暂未获取到书籍，可能是页面结构变化或规则不匹配。"
         case .weakFallbackOnly:
-            return "分类只得到弱兜底结果，已停止自动分页。"
+            return "当前分类暂无有效内容，请切换分类或更新书源规则。"
         case .emptyConfirmed:
             return "该分类暂无结果。"
         case nil:
             if report.runtimeEngine == "local", report.message?.contains("blockedBySourceStructuralFuse=true") == true {
-                return "分类规则连续失效，已暂停自动探测。请切换分类或更新书源规则。"
+                return "当前书源分类暂不可用，请切换分类或更新书源规则。"
             }
-            if let message = report.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                return message
-            }
+            // 不再把内部 runner 调试报告（如 page=1、items=xx、legado.bookWorld ...）直接展示给用户；
+            // 完整诊断信息保留在书源调试器中。
             return "该分类暂无结果。"
         }
     }
@@ -271,3 +266,42 @@ final class SourceDetailViewModel: ObservableObject {
 typealias SourceDiscoverMode = DiscoverMode
 typealias SourceDiscoverFilterGroup = DiscoverFilterGroup
 typealias SourceDiscoverFilterEntry = DiscoverFilterEntry
+
+/// 过滤书源运行器产生的内部技术调试字段（如 `page=1`、`items=xx`、`nodes=` 等），
+/// 保留登录、验证、网络失败等面向用户的必要提示；完整技术报告保留在书源调试器中。
+enum SourceUserFacingMessage {
+    private static let technicalDebugMarkers: [String] = [
+        "page=",
+        "pages=",
+        "items=",
+        "nodes=",
+        "dropped=",
+        "rawItems=",
+        "parseFailureKind=",
+        "weakFallbackOnly=",
+        "blockedBySourceStructuralFuse=",
+        "legado.bookWorld",
+        "legado.search",
+        "legado.js.",
+        "fieldError=",
+        "ruleSource=",
+        "runtimeEngine=",
+        "detailURL=",
+        "fallbackDetailURL="
+    ]
+
+    static func isTechnicalDiagnostic(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return technicalDebugMarkers.contains { trimmed.contains($0) }
+    }
+
+    static func sanitize(_ raw: String?, fallback: String) -> String {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              !isTechnicalDiagnostic(trimmed) else {
+            return fallback
+        }
+        return trimmed
+    }
+}

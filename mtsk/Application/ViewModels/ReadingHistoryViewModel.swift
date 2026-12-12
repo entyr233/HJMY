@@ -413,7 +413,11 @@ final class ReadingHistoryViewModel: ObservableObject {
         let resolvedSourceName = (sourceName?.isEmpty == false ? sourceName : nil)
             ?? (sourceID.isEmpty ? String(localized: "在线书源") : sourceID)
 
-        let runtimeKind = BookRuntimeKindStore.shared.sourceType(sourceID: sourceID, urls: [detailURL])
+        let runtimeKind = BookRuntimeKindStore.shared.sourceType(
+            sourceID: sourceID,
+            bookID: entry.bookID,
+            urls: [detailURL]
+        )
         let resolvedSourceType = runtimeKind ?? storedSource?.sourceType
         let customCoverPath: String? = {
             guard let name = extra?.customCover,

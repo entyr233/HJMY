@@ -34,6 +34,9 @@ struct RemoveBookFromBookshelfUseCase: Sendable {
         let comicSourceID = (try? await comicProgressRepository?.fetch(bookID: trimmedBookID))?.sourceID
         let sourceRemoval = await prepareSourceRemoval?(trimmedBookID, catalogURL)
         try await repository.remove(bookID: trimmedBookID)
+        await MainActor.run {
+            LastActualReadingStore.shared.clearIfMatches(bookID: trimmedBookID, isLocal: false)
+        }
         if let sourceRemoval { await sourceRemoval() }
         await removeOrphanedCover(customCover)
         if let comicSourceID, let comicImageCache {

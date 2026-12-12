@@ -510,9 +510,19 @@ final class DiscoverViewModel: ObservableObject {
         guard !Task.isCancelled, selectedSource?.alias == source.alias else { return nil }
         exploreInfo = outcome.infoMap
         if let message = outcome.errorMessage {
-            exploreControlNotice = String(localized: "执行失败：\(message)")
+            let sanitized = SourceUserFacingMessage.sanitize(
+                message,
+                fallback: String(localized: "操作执行失败，请稍后重试。")
+            )
+            exploreControlNotice = String(localized: "执行失败：\(sanitized)")
         }
-        if outcome.refreshRequested { await retryCurrentEntry() }
+        if outcome.refreshRequested {
+            await retryCurrentEntry()
+            // 刷新后若书单已显示同一错误提示，避免顶部通知栏与错误页重复显示。
+            if items.isEmpty, errorMessage != nil {
+                exploreControlNotice = nil
+            }
+        }
         guard !Task.isCancelled, selectedSource?.alias == source.alias else { return nil }
         if outcome.loginRequested { return .login(source) }
         guard let search = outcome.search else { return nil }
@@ -940,17 +950,10 @@ final class DiscoverViewModel: ObservableObject {
     }
 
     var sourceHintText: String? {
-        var fragments: [String] = []
-        if let latestLoadHint {
-            fragments.append(latestLoadHint)
+        guard let sourceResolution, sourceResolution.fallbackApplied else {
+            return nil
         }
-        if hiddenEmptyEntryCount > 0 {
-            fragments.append(String(localized: "已隐藏 \(hiddenEmptyEntryCount) 个空分类"))
-        }
-        if let sourceResolution, sourceResolution.fallbackApplied {
-            fragments.append(String(localized: "当前源：\(sourceResolution.activeSource)（自动切换自 \(sourceResolution.originalSource)）"))
-        }
-        return fragments.isEmpty ? nil : fragments.joined(separator: " · ")
+        return String(localized: "当前书源不可用，已自动切到 \(sourceResolution.activeSource)。")
     }
 
     @discardableResult
@@ -1102,18 +1105,18 @@ final class DiscoverViewModel: ObservableObject {
     }
 
     private func stageMessage(from error: Error) -> String {
-        let message = error.localizedDescription
+        let message = SourceUserFacingMessage.sanitize(
+            error.localizedDescription,
+            fallback: String(localized: "加载失败，请稍后重试。")
+        )
         if message.contains("自动切换后仍失败") {
             return message
         }
         if message.contains("URL 无效") || message.contains("HTTP") {
             return String(localized: "书源请求失败：\(message)")
         }
-        if message.contains("解析规则不匹配") || message.contains("list") {
-            return String(localized: "规则匹配为空：\(message)")
-        }
-        if message.contains("JSON") || message.contains("missing") {
-            return String(localized: "数据解码失败：\(message)")
+        if message.contains("解析规则不匹配") {
+            return String(localized: "内容解析失败：\(message)")
         }
         return message
     }
@@ -1142,12 +1145,7 @@ final class DiscoverViewModel: ObservableObject {
         sourceResolution = output.sourceResolution
         fallbackTrace = output.fallbackTrace
         loadedEntryKey = loadKey
-        latestLoadHint = loadHint(
-            output: output,
-            pageIndex: 1,
-            wasCached: wasCached,
-            startedAt: startedAt
-        )
+        latestLoadHint = nil
 
         if items.isEmpty {
             errorMessage = emptyMessage(for: output.bookWorldParseDiagnostics)
@@ -1175,7 +1173,7 @@ final class DiscoverViewModel: ObservableObject {
         refreshVisibleEntries(preferredGroup: entry.group, preferredLabel: nil)
         if let replacement = selectedEntry, replacement.id != entry.id {
             errorMessage = nil
-            latestLoadHint = String(localized: "已自动隐藏空分类：\(entry.label)")
+            latestLoadHint = nil
             persistPreferredEntryLabel(replacement.label, for: sourceAlias)
             return replacement
         }
@@ -1184,7 +1182,7 @@ final class DiscoverViewModel: ObservableObject {
         resetPagination()
         loadedEntryKey = nil
         errorMessage = String(localized: "当前书源的可用分类均为空或规则失效，请切换书源或更新规则。")
-        latestLoadHint = String(localized: "已自动隐藏空分类：\(entry.label)")
+        latestLoadHint = nil
         return nil
     }
 
@@ -1197,22 +1195,22 @@ final class DiscoverViewModel: ObservableObject {
         errorMessage = emptyMessage(for: diagnostics)
 
         guard diagnostics?.isStructuralFailure == true else {
-            latestLoadHint = String(localized: "分类为空：\(entry.label)")
+            latestLoadHint = nil
             return nil
         }
 
         let failureCount = (structuralFailureCountsBySource[sourceAlias] ?? 0) + 1
         structuralFailureCountsBySource[sourceAlias] = failureCount
         guard failureCount < structuralFailureAutoProbeLimit else {
-            latestLoadHint = String(localized: "已停止自动探测：连续 \(failureCount) 个分类规则失效")
+            latestLoadHint = nil
             return nil
         }
 
         guard let replacement = nextEntry(after: entry) else {
-            latestLoadHint = String(localized: "分类规则失效：\(entry.label)")
+            latestLoadHint = nil
             return nil
         }
-        latestLoadHint = String(localized: "分类规则失效，尝试下一个分类：\(replacement.label)")
+        latestLoadHint = nil
         return replacement
     }
 
@@ -1295,12 +1293,7 @@ final class DiscoverViewModel: ObservableObject {
             canLoadMore = canLoadMore(after: output)
             sourceResolution = output.sourceResolution
             fallbackTrace = output.fallbackTrace
-            latestLoadHint = loadHint(
-                output: output,
-                pageIndex: pageIndex,
-                wasCached: wasCached,
-                startedAt: startedAt
-            )
+            latestLoadHint = nil
             return
         }
 
@@ -1309,12 +1302,7 @@ final class DiscoverViewModel: ObservableObject {
         canLoadMore = canLoadMore(after: output)
         sourceResolution = output.sourceResolution
         fallbackTrace = output.fallbackTrace
-        latestLoadHint = loadHint(
-            output: output,
-            pageIndex: pageIndex,
-            wasCached: wasCached,
-            startedAt: startedAt
-        )
+        latestLoadHint = nil
     }
 
     private func canLoadMore(after output: FetchSourceBookWorldOutput) -> Bool {
@@ -1336,38 +1324,17 @@ final class DiscoverViewModel: ObservableObject {
 
     private func emptyMessage(for diagnostics: BookWorldParseDiagnostics?) -> String {
         switch diagnostics?.parseFailureKind {
-        case .invalidXPathPredicate:
-            return String(localized: "分类规则 XPath 谓词无效，已暂停自动隐藏。")
-        case .jsonRuleMismatch:
-            return String(localized: "分类返回 JSON/API 数据，但当前规则未匹配到书籍，已暂停自动隐藏。")
+        case .invalidXPathPredicate, .jsonRuleMismatch, .unsupportedRule:
+            return String(localized: "当前分类内容解析失败，请更新书源规则或尝试其他书源。")
         case .apiRejected:
-            return String(localized: "分类接口返回失败，请重试或检查书源请求凭证。")
+            return String(localized: "分类接口返回失败，请重试或检查登录与验证状态。")
         case .emptyNodes:
-            return String(localized: "分类列表节点为空，可能是页面结构变化或规则不匹配，已暂停自动隐藏。")
-        case .unsupportedRule:
-            return String(localized: "分类规则能找到节点但字段映射失败，请更新书源规则。")
+            return String(localized: "当前分类暂未获取到书籍，可能是页面结构变化或规则不匹配。")
         case .weakFallbackOnly:
-            return String(localized: "分类只得到弱兜底结果，已停止自动分页。")
-        case .emptyConfirmed:
-            return String(localized: "该分类暂无书籍。")
-        case nil:
+            return String(localized: "当前分类暂无有效内容，请切换分类或尝试其他书源。")
+        case .emptyConfirmed, nil:
             return String(localized: "该分类暂无书籍。")
         }
-    }
-
-    private func loadHint(
-        output: FetchSourceBookWorldOutput,
-        pageIndex: Int,
-        wasCached: Bool,
-        startedAt: Date?
-    ) -> String {
-        let prefix = wasCached ? String(localized: "分类缓存命中") : String(localized: "分类加载完成")
-        let count = output.items.count
-        guard let startedAt else {
-            return String(localized: "\(prefix)：第 \(pageIndex) 页，\(count) 本")
-        }
-        let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1_000)
-        return String(localized: "\(prefix)：第 \(pageIndex) 页，\(count) 本，\(elapsedMs)ms")
     }
 }
 

@@ -69,6 +69,17 @@ struct SaveComicProgressUseCase {
             locator: updatedLocator,
             generalProgress: generalEntry
         )
+        if applied && !addToBookshelf {
+            await MainActor.run {
+                LastActualReadingStore.shared.record(
+                    bookID: updatedLocator.bookID,
+                    sourceID: updatedLocator.sourceID,
+                    mediaKind: "comic",
+                    isLocal: false,
+                    lastReadAt: updatedAt
+                )
+            }
+        }
         // 协同跳过时两表都未改动，广播只会让书架做一次无意义刷新；
         // 阅读滚动期间的后台自动落盘可关闭通知（与文字阅读器一致），待退出阅读时统一通知一次书架。
         if applied && notifyBookshelf {

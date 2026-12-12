@@ -8,6 +8,12 @@
 import SwiftUI
 
 struct ChapterListView: View {
+    private enum ActiveDestination {
+        case text(ChapterItem)
+        case comic(ComicLaunchContext)
+        case video(VideoPlayerViewModel)
+    }
+
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var container: DependencyContainer
     @State private var cachedChapterIDs: Set<String> = []
@@ -17,7 +23,7 @@ struct ChapterListView: View {
     @State private var isReversed = false
     @State private var catalogSearchText = ""
     @State private var catalogSegmentSelection = 0
-    @State private var selectedChapter: ChapterItem?
+    @State private var activeDestination: ActiveDestination?
     @State private var isSourceSwitchPresented = false
 
     init(viewModel: ChapterListViewModel) {
@@ -40,14 +46,37 @@ struct ChapterListView: View {
             searchText: $catalogSearchText,
             onClose: dismiss.callAsFunction,
             onSelectChapter: { chapter in
-                if viewModel.supportsAudioPlayer {
+                switch viewModel.effectiveDestinationKind {
+                case .audio:
                     // 有声书统一由根视图全屏呈现，不推进目录所在的导航栈。
                     audioBookSession.presentFullPlayer(
                         with: viewModel.makeAudioPlayerViewModel(for: chapter),
                         switchingToSelectedChapter: true
                     )
-                } else {
-                    selectedChapter = chapter
+                case .comic:
+                    activeDestination = .comic(viewModel.makeComicLaunchContext(for: chapter))
+                case .video:
+                    Task {
+                        let source = try? await container.sourceRepository.resolveBookSource(
+                            alias: viewModel.detail.sourceID
+                        )
+                        let route = VideoReaderRoute(
+                            title: viewModel.detail.displayTitle,
+                            sourceURL: viewModel.detail.url ?? ReadingDataHealth.detailURL(from: viewModel.bookID),
+                            baseURL: source?.normalized.sourceUrl,
+                            coverURL: viewModel.detail.cover,
+                            sourceKey: source?.cookiePartitionKey
+                        )
+                        activeDestination = .video(
+                            viewModel.makeVideoPlayerViewModel(
+                                for: chapter,
+                                sourceRepository: container.sourceRepository,
+                                webFallback: route
+                            )
+                        )
+                    }
+                case .text:
+                    activeDestination = .text(chapter)
                 }
             },
             onSelectBookmark: { _ in },
@@ -78,7 +107,7 @@ struct ChapterListView: View {
                     unmatchedSources: viewModel.unmatchedAlternativeSources,
                     currentSourceID: viewModel.detail.sourceID,
                     currentSourceName: viewModel.detail.sourceName,
-                    currentSourceType: viewModel.sourceType,
+                    currentSourceType: viewModel.effectiveSourceType,
                     isLoading: viewModel.isLoadingSources,
                     progress: viewModel.sourceSearchProgress,
                     errorMessage: viewModel.sourceSearchErrorMessage ?? viewModel.errorMessage,
@@ -133,8 +162,19 @@ struct ChapterListView: View {
                 }
             }
         }
-        .compatibleNavigationDestination(item: $selectedChapter) { chapter in
-            ReaderView(viewModel: viewModel.makeReaderViewModel(for: chapter))
+        .compatibleNavigationDestination(item: $activeDestination) { destination in
+            switch destination {
+            case .text(let chapter):
+                ReaderView(viewModel: viewModel.makeReaderViewModel(for: chapter))
+            case .comic(let context):
+                ComicReaderBootstrapView(
+                    context: context,
+                    container: container,
+                    onDismiss: { activeDestination = nil }
+                )
+            case .video(let playerVM):
+                VideoPlayerView(viewModel: playerVM)
+            }
         }
         .hidesNavigationBarCompat()
         .hidesTabBarOnPush()

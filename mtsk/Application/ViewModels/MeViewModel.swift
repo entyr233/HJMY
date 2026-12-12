@@ -358,6 +358,9 @@ struct BackupPackage: Codable, Sendable {
                     return false
                 }
             }
+            if setting.key == BookReadingModeOverrideStore.storageKey {
+                return BookReadingModeOverrideStore.isValidBackupJSON(setting.value)
+            }
             return true
         case .bool:
             return setting.value == "true" || setting.value == "false"
@@ -463,6 +466,7 @@ enum BackupConstants {
         "webdav.lastAutoSyncAt": .double,
         rssSubscriptionsKey: .string,
         rssArticlesKey: .string,
+        BookReadingModeOverrideStore.storageKey: .string,
         "reader.bookmarks": .stringArray
     ]
 }

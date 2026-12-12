@@ -12,14 +12,25 @@ final class BookRuntimeKindStore {
     static let shared = BookRuntimeKindStore()
 
     private let defaults: UserDefaults
+    private let overrideStore: BookReadingModeOverrideStore
     private let storageKey = "mtsk.bookRuntimeKind.v1"
     private let limit = 400
     /// 本次运行里已经确认过类型的书（含文字书：持久表里不留文字的记录），避免每次打开都重新判定。
     private var checkedKeys: Set<String> = []
     private var recordWaiters: [UUID: (keys: Set<String>, continuation: CheckedContinuation<Bool, Never>)] = [:]
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        overrideStore: BookReadingModeOverrideStore? = nil
+    ) {
         self.defaults = defaults
+        if let overrideStore {
+            self.overrideStore = overrideStore
+        } else if defaults === UserDefaults.standard {
+            self.overrideStore = .shared
+        } else {
+            self.overrideStore = BookReadingModeOverrideStore(defaults: defaults)
+        }
     }
 
     /// Legado 的 book.type：iOS 系阅读用 0 文字 / 1 音频 / 2 漫画；Android 用位标志 8 文字 / 32 音频 / 64 漫画。
@@ -129,10 +140,43 @@ final class BookRuntimeKindStore {
     }
 
     func sourceType(sourceID: String, urls: [String?]) -> String? {
+        sourceType(sourceID: sourceID, bookID: nil, urls: urls)
+    }
+
+    /// 按优先级解析单书类型：用户手动指定 > 书源运行时脚本动态声明。
+    func sourceType(sourceID: String, bookID: String?, urls: [String?]) -> String? {
+        if let manual = overrideStore.overrideSourceType(sourceID: sourceID, bookID: bookID, urls: urls) {
+            return manual
+        }
         let keys = urls.compactMap { Self.key(sourceID: sourceID, url: $0) }
         guard !keys.isEmpty else { return nil }
         let map = defaults.dictionary(forKey: storageKey) as? [String: String] ?? [:]
         return keys.lazy.compactMap { map[$0] }.first
+    }
+
+    func resolvedSourceType(
+        sourceID: String,
+        bookID: String? = nil,
+        urls: [String?],
+        fallbackSourceType: String?
+    ) -> String? {
+        sourceType(sourceID: sourceID, bookID: bookID, urls: urls) ?? fallbackSourceType
+    }
+
+    func resolvedDestinationKind(
+        sourceID: String,
+        bookID: String? = nil,
+        urls: [String?],
+        fallbackSourceType: String?
+    ) -> ReaderDestinationKind {
+        ReaderDestinationKind(
+            sourceType: resolvedSourceType(
+                sourceID: sourceID,
+                bookID: bookID,
+                urls: urls,
+                fallbackSourceType: fallbackSourceType
+            )
+        )
     }
 
     private static func key(sourceID: String, url: String?) -> String? {

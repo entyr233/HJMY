@@ -575,6 +575,12 @@ final class ReaderStore: ObservableObject {
             pageWindowCenterChapterIndex = chapterIndex
             storePageWindowSlot(output, for: currentChapter)
             trimChapterSlots(around: currentChapter)
+            LastActualReadingStore.shared.record(
+                bookID: bookID,
+                sourceID: currentChapter.sourceID,
+                mediaKind: "text",
+                isLocal: false
+            )
         } else {
             currentChapterSlot = nil
         }
@@ -1395,6 +1401,13 @@ final class ReaderStore: ObservableObject {
                 locator: snapshot.locator,
                 isInBookshelf: belongsToShelf,
                 updatedAt: snapshot.updatedAt
+            )
+            LastActualReadingStore.shared.record(
+                bookID: snapshot.bookID,
+                sourceID: snapshot.locator.sourceID,
+                mediaKind: "text",
+                isLocal: false,
+                lastReadAt: snapshot.updatedAt
             )
             if bookID == snapshot.bookID { isPersistedBookshelfEntry = belongsToShelf }
             if let chapter = checkpointChapter, let context = checkpointContext {

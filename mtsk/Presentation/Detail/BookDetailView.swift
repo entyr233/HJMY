@@ -729,9 +729,9 @@ struct BookDetailView: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// 悬浮顶栏：左「‹ 返回」，右侧圆形「⋯」（切换书源 / 加入书架）。
+    /// 悬浮顶栏：左「‹ 返回」，右侧书评入口（如有）与圆形「⋯」更多菜单。
     private var inkTopBar: some View {
-        HStack {
+        HStack(spacing: 8) {
             UnifiedBackButton(
                 title: roundTopBar ? nil : "返回",
                 style: roundTopBar ? .glassmorphic : .standard,
@@ -743,8 +743,6 @@ struct BookDetailView: View {
 
             Spacer()
 
-            // 「切换书源」在书源卡片里，「加入书架」在下方操作按钮里，顶栏不再放 ⋯ 菜单。
-            // 书评入口只在书源提供书评时保留在右上角。
             if hasReviewsEntry {
                 UnifiedToolButton(
                     icon: "text.bubble",
@@ -754,9 +752,64 @@ struct BookDetailView: View {
                 }
                 .accessibilityLabel(reviewButtonTitle)
             }
+
+            detailMoreMenu(glassmorphic: true)
         }
         .padding(.horizontal, 16)
         .padding(.top, 2)
+    }
+
+    private func detailMoreMenu(glassmorphic: Bool) -> some View {
+        Menu {
+            Menu {
+                ForEach(BookReadingModeOverride.allCases) { mode in
+                    Button {
+                        Task {
+                            await viewModel.setReadingModeOverride(mode)
+                            bookshelfNotice = mode == .auto
+                                ? String(localized: "已恢复自动识别阅读模式")
+                                : String(localized: "已切换为\(mode.title)模式")
+                        }
+                    } label: {
+                        if viewModel.readingModeOverride == mode {
+                            Label(mode.title, systemImage: "checkmark")
+                        } else {
+                            Text(mode.title)
+                        }
+                    }
+                    .accessibilityIdentifier("detail.readingMode.\(mode.rawValue)")
+                }
+            } label: {
+                Label("阅读模式", systemImage: "book.closed")
+            }
+            .accessibilityIdentifier("detail.readingMode.menu")
+        } label: {
+            Image(systemName: glassmorphic ? "ellipsis" : "ellipsis.circle")
+                .font(.system(size: 18, weight: glassmorphic ? .semibold : .medium))
+                .foregroundStyle(glassmorphic ? InkPaper.ink : AppPalette.navigationTint)
+                .frame(
+                    width: glassmorphic ? 40 : nil,
+                    height: glassmorphic ? 40 : nil,
+                    alignment: .center
+                )
+                .frame(
+                    minWidth: AppControlMetrics.minimumTouchTarget,
+                    minHeight: AppControlMetrics.minimumTouchTarget
+                )
+                .background {
+                    if glassmorphic {
+                        Circle()
+                            .fill(InkPaper.surface.opacity(0.6))
+                            .background {
+                                Circle()
+                                    .fill(.ultraThinMaterial)
+                            }
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("更多")
+        .accessibilityIdentifier("detail.more.menu")
     }
 
     /// 封面在左；右侧从顶部起依次为：书名、作者、类别、状态，各占一行。
@@ -1051,13 +1104,17 @@ struct BookDetailView: View {
             }
             .accessibilityIdentifier("detail.back.button")
         } trailing: {
-            if hasReviewsEntry {
-                Button(action: openReviews) {
-                    Label(reviewButtonTitle, systemImage: "text.bubble")
-                        .appFont(size: 15)
-                        .frame(minHeight: 44)
+            HStack(spacing: 4) {
+                if hasReviewsEntry {
+                    Button(action: openReviews) {
+                        Label(reviewButtonTitle, systemImage: "text.bubble")
+                            .appFont(size: 15)
+                            .frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier(reviewContext == nil ? "detail.legado.reviews" : "detail.xbs.reviews")
                 }
-                .accessibilityIdentifier(reviewContext == nil ? "detail.legado.reviews" : "detail.xbs.reviews")
+
+                detailMoreMenu(glassmorphic: false)
             }
         }
     }

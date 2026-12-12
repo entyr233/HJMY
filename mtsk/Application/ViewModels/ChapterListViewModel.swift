@@ -562,8 +562,116 @@ final class ChapterListViewModel: ObservableObject {
         sourceSwitchConflict = nil
     }
 
+    var effectiveSourceType: String {
+        BookRuntimeKindStore.shared.resolvedSourceType(
+            sourceID: detail.sourceID,
+            bookID: bookID,
+            urls: [detail.chapterListUrl, detail.url, ReadingDataHealth.detailURL(from: bookID)],
+            fallbackSourceType: sourceType
+        ) ?? sourceType
+    }
+
+    var effectiveDestinationKind: ReaderDestinationKind {
+        ReaderDestinationKind(sourceType: effectiveSourceType)
+    }
+
     var supportsAudioPlayer: Bool {
-        normalizedSourceType(sourceType) == "audio"
+        effectiveDestinationKind == .audio
+    }
+
+    var supportsComicReader: Bool {
+        effectiveDestinationKind == .comic
+    }
+
+    var supportsVideoReader: Bool {
+        effectiveDestinationKind == .video
+    }
+
+    func makeComicLaunchContext(for chapter: ChapterItem) -> ComicLaunchContext {
+        let descriptors = chapters
+            .filter { !$0.isVolume }
+            .map {
+                ComicChapterDescriptor(
+                    index: $0.index,
+                    id: $0.id,
+                    url: $0.url,
+                    title: $0.title,
+                    bookURL: $0.bookUrl ?? detail.url ?? ReadingDataHealth.detailURL(from: bookID),
+                    tocURL: $0.baseUrl ?? $0.detailUrl ?? detail.chapterListUrl,
+                    ruleVariables: $0.ruleVariables
+                )
+            }
+        let resolvedDescriptors: [ComicChapterDescriptor]
+        if descriptors.isEmpty {
+            resolvedDescriptors = [
+                ComicChapterDescriptor(
+                    index: chapter.index,
+                    id: chapter.id,
+                    url: chapter.url,
+                    title: chapter.title,
+                    bookURL: chapter.bookUrl ?? detail.url ?? ReadingDataHealth.detailURL(from: bookID),
+                    tocURL: chapter.baseUrl ?? chapter.detailUrl ?? detail.chapterListUrl,
+                    ruleVariables: chapter.ruleVariables
+                )
+            ]
+        } else {
+            resolvedDescriptors = descriptors
+        }
+        return ComicLaunchContext(
+            bookID: bookID,
+            title: detail.displayTitle,
+            author: detail.author,
+            coverURL: detail.cover,
+            sourceID: detail.sourceID,
+            bookURL: detail.url ?? ReadingDataHealth.detailURL(from: bookID),
+            tocURL: detail.chapterListUrl,
+            chapters: resolvedDescriptors,
+            requestedStart: ComicNavigationTarget(chapterIndex: chapter.index, pageIndex: 0)
+        )
+    }
+
+    func makeVideoPlayerViewModel(
+        for chapter: ChapterItem,
+        sourceRepository: SQLiteSourceRepository,
+        webFallback: VideoReaderRoute?
+    ) -> VideoPlayerViewModel {
+        let chapterListURL = resolveChapterListURL()
+        let loader: () async throws -> [ChapterItem] = { [self] in
+            guard !chapterListURL.isEmpty else { return [] }
+            return try await self.fetchChapterListUseCase.execute(
+                sourceID: chapter.sourceID,
+                chapterListURL: chapterListURL,
+                forceRefresh: false,
+                refreshContext: nil,
+                bookContext: self.legadoBookContext(from: self.detail, url: chapterListURL)
+            ).0
+        }
+        let resolver = ResolveVideoStreamUseCase(
+            fetchChapterContentUseCase: fetchChapterContentUseCase,
+            sourceRepository: sourceRepository
+        )
+        return VideoPlayerViewModel(
+            bookID: bookID,
+            bookTitle: detail.displayTitle,
+            bookAuthor: detail.author,
+            bookCoverURL: detail.cover,
+            bookDetailURL: detail.url ?? ReadingDataHealth.detailURL(from: bookID),
+            sourceName: detail.sourceName,
+            chapter: chapter,
+            chapters: chapters,
+            chapterListLoader: loader,
+            webFallback: webFallback,
+            saveReadingProgressUseCase: saveReadingProgressUseCase,
+            isPersistedBookshelfEntry: isPersistedBookshelfEntry,
+            resolveStream: { targetChapter, next, context, refresh in
+                try await resolver.execute(
+                    chapter: targetChapter,
+                    nextChapterURL: next,
+                    bookContext: context,
+                    forceRefresh: refresh
+                )
+            }
+        )
     }
 
     func makeReaderViewModel(for chapter: ChapterItem) -> ReaderViewModel {

@@ -29,12 +29,7 @@ struct SourceDetailView: View {
             VStack(alignment: .leading, spacing: 14) {
                 sourceOverview
 
-                if viewModel.activeEntries.isEmpty && !viewModel.isLoading {
-                    DiscoverSourceNotice(
-                        text: viewModel.errorMessage ?? "当前书源没有可浏览分类。"
-                    )
-                    .padding(.horizontal, AppSpacing.standard)
-                } else {
+                if !viewModel.activeEntries.isEmpty {
                     DiscoverKeywordFlow(
                         entries: discoverEntries,
                         selectedEntryID: viewModel.selectedEntry?.id,
@@ -48,16 +43,13 @@ struct SourceDetailView: View {
                     .padding(.horizontal, AppSpacing.standard)
                 }
 
-                if let reportMessage = viewModel.latestReport?.message, !reportMessage.isEmpty {
-                    DiscoverSourceNotice(text: reportMessage)
-                        .padding(.horizontal, AppSpacing.standard)
-                }
-
                 DiscoverBookFeedSection(
                     items: viewModel.items,
                     isLoading: viewModel.isLoading,
                     errorMessage: viewModel.errorMessage,
-                    emptyMessage: "当前分类还没有可展示的书籍。",
+                    emptyMessage: viewModel.activeEntries.isEmpty
+                        ? "当前书源没有可浏览分类。"
+                        : "当前分类还没有可展示的书籍。",
                     isLoadingMore: viewModel.isLoadingMore,
                     canLoadMore: viewModel.canLoadMore,
                     detailFactory: makeDetailView,
@@ -68,8 +60,11 @@ struct SourceDetailView: View {
                         await viewModel.loadMoreIfNeeded(currentItem: item)
                     },
                     onRetry: {
-                        guard let entry = viewModel.selectedEntry else { return }
-                        Task { await viewModel.selectEntry(entry) }
+                        if let entry = viewModel.selectedEntry {
+                            Task { await viewModel.selectEntry(entry) }
+                        } else {
+                            Task { await viewModel.loadInitial() }
+                        }
                     },
                     secondaryActionTitle: nil,
                     onSecondaryAction: nil

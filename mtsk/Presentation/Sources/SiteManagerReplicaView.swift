@@ -31,6 +31,8 @@ struct SiteManagerReplicaView: View {
     @State private var isEditingList = false
     @State private var selectedSourceIDs: Set<String> = []
     @State private var toastMessage: String?
+    @State private var toastTask: Task<Void, Never>?
+    @State private var suppressedNoticeID: String?
     @State private var exportDocument: SourceExportDocument?
     /// 还没弹出保存的导出文件（选了两种书源时有两个，一个接一个弹）。
     @State private var exportQueue: [SourceExportFile] = []
@@ -336,7 +338,6 @@ struct SiteManagerReplicaView: View {
                             }
                         }
                     case .failure(let error):
-                        viewModel.presentError(error.localizedDescription)
                         showToast(error.localizedDescription)
                     }
                 },
@@ -414,12 +415,19 @@ struct SiteManagerReplicaView: View {
             )
         }
         .overlay(alignment: .bottom) {
-            if let notice = viewModel.notice, notice.message != toastMessage {
+            if toastMessage == nil,
+               let notice = viewModel.notice,
+               notice.id != suppressedNoticeID {
                 AppNoticeView(notice: notice)
                     .padding(.horizontal, AppSpacing.standard)
-                    .padding(.bottom, toastMessage == nil ? AppSpacing.small : 72)
+                    .padding(.bottom, AppSpacing.small)
                     .allowsHitTesting(false)
                     .transition(.appMoveFade(edge: .bottom))
+            }
+        }
+        .onChangeCompat(of: viewModel.notice?.id) { newID in
+            if newID == nil || newID != suppressedNoticeID {
+                suppressedNoticeID = nil
             }
         }
         .task { await viewModel.loadSources() }
@@ -1096,12 +1104,17 @@ struct SiteManagerReplicaView: View {
     }
 
     private func showToast(_ message: String) {
+        if let currentNotice = viewModel.notice, currentNotice.message == message {
+            suppressedNoticeID = currentNotice.id
+        }
+        toastTask?.cancel()
         withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
             toastMessage = message
         }
 
-        Task {
+        toastTask = Task {
             try? await Task.sleep(nanoseconds: 1_900_000_000)
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 withAnimation(AppMotion.overlay(reduceMotion: reduceMotion)) {
                     toastMessage = nil

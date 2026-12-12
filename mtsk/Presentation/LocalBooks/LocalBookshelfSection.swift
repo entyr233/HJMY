@@ -50,6 +50,12 @@ struct LocalBookshelfSection: View {
     /// 与在线书架一样翻开封面，铺满屏幕时无动画弹出阅读器；不能播放时照常弹出。
     private func present(_ book: LocalBook, epubSpineLayout: EPUBPublicationParser.SpineLayout = .unknown) {
         onPresentBook?(book.id)
+        LastActualReadingStore.shared.record(
+            bookID: book.id,
+            sourceID: "",
+            mediaKind: comicBookIDs.contains(book.id) ? "comic" : "text",
+            isLocal: true
+        )
         self.epubSpineLayout = epubSpineLayout
         let preference = UserDefaults.standard.object(forKey: book.originalEPUBPreferenceKey) as? Bool
         let opensOriginal = book.format == .epub && (preference ?? epubSpineLayout.isEntirelyFixed)

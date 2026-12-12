@@ -181,6 +181,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject var viewModel: BookshelfViewModel
     @ObservedObject var localLibrary: LocalBookLibrary
+    @ObservedObject private var readingModeOverrides = BookReadingModeOverrideStore.shared
     let viewportWidth: CGFloat
     let bottomSafeAreaInset: CGFloat
     let displayMode: BookshelfDisplayMode
@@ -1500,7 +1501,12 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     }
 
     private func resolvedSourceType(for item: BookshelfItemViewData) -> String? {
-        BookRuntimeKindStore.shared.sourceType(sourceID: item.sourceID, urls: [item.detailURL]) ?? item.sourceType
+        _ = readingModeOverrides.revision
+        return BookRuntimeKindStore.shared.sourceType(
+            sourceID: item.sourceID,
+            bookID: item.bookID,
+            urls: [item.detailURL]
+        ) ?? item.sourceType
     }
 
     private func isAudioBook(_ item: BookshelfItemViewData) -> Bool {

@@ -524,6 +524,12 @@ final class VideoPlayerViewModel: ObservableObject {
     func saveProgress() async {
         let belongsToShelf = isPersistedBookshelfEntry || defaults.bool(forKey: "bs_autoAddOnRead")
         guard (try? await persistProgress(isInBookshelf: belongsToShelf, shouldCacheCover: false)) == true else { return }
+        LastActualReadingStore.shared.record(
+            bookID: bookID,
+            sourceID: currentChapter.sourceID,
+            mediaKind: "video",
+            isLocal: false
+        )
         // 数据库对书架标记只升不降，这里也只升不降：并发的加入书架不会被旧保存冲掉。
         if belongsToShelf { didJoinBookshelf() }
     }

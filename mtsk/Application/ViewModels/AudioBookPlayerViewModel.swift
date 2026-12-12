@@ -724,6 +724,12 @@ final class AudioBookPlayerViewModel: ObservableObject {
         let belongsToShelf = wasInBookshelf || defaults.bool(forKey: "bs_autoAddOnRead")
         do {
             try await persistProgress(isInBookshelf: belongsToShelf, shouldCacheCover: false)
+            LastActualReadingStore.shared.record(
+                bookID: bookID,
+                sourceID: currentChapter.sourceID,
+                mediaKind: "audio",
+                isLocal: false
+            )
             // 数据库对书架标记只升不降，这里也只升不降：并发的加入书架不会被旧保存冲掉。
             if belongsToShelf {
                 isPersistedBookshelfEntry = true
