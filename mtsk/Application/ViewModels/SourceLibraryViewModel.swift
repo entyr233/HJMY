@@ -764,16 +764,22 @@ final class SourceLibraryViewModel: ObservableObject {
             defer { isImporting = false }
 
             do {
-                let (data, response) = try await URLSession.shared.data(from: url)
-                guard let httpResponse = response as? HTTPURLResponse,
-                      (200...299).contains(httpResponse.statusCode) else {
-                    let status = (response as? HTTPURLResponse).map { String($0.statusCode) } ?? "non-http"
-                    logger.log("url import failed: status=\(status) url=\(DiagnosticDescription.url(url.absoluteString))", category: "source")
+                let (data, httpResponse) = try await Self.fetchRemoteSourceData(
+                    from: url,
+                    fallbackUserAgent: HTTPUserAgent.mobileSafari
+                )
+                guard (200...299).contains(httpResponse.statusCode) else {
+                    let finalURLString = httpResponse.url?.absoluteString ?? url.absoluteString
+                    logger.log(
+                        "url import failed: status=\(httpResponse.statusCode) url=\(DiagnosticDescription.url(finalURLString))",
+                        category: "source"
+                    )
                     clearPendingImportPreview()
-                    presentFailure("URL 请求失败，请检查网络或链接。")
+                    presentFailure(Self.httpStatusFailureMessage(statusCode: httpResponse.statusCode))
                     return false
                 }
-                let fileExt = SourceImportLinkParser.resolvedFileExtension(url: url, response: httpResponse, data: data)
+                let finalURL = httpResponse.url ?? url
+                let fileExt = SourceImportLinkParser.resolvedFileExtension(url: finalURL, response: httpResponse, data: data)
                 try await prepareImportPreview(rawData: data, fileExtension: fileExt)
                 return importPreview != nil
             } catch {
@@ -782,6 +788,75 @@ final class SourceLibraryViewModel: ObservableObject {
                 presentFailure("URL 导入失败：\(error.localizedDescription)")
                 return false
             }
+        }
+    }
+
+    nonisolated static func makeRemoteImportRequest(
+        for url: URL,
+        userAgent: String = HTTPUserAgent.legado,
+        accept: String = "application/json, text/plain, */*",
+        referer: String? = nil
+    ) -> URLRequest {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        if let referer {
+            request.setValue(referer, forHTTPHeaderField: "Referer")
+        }
+        return request
+    }
+
+    nonisolated static func fetchRemoteSourceData(
+        from url: URL,
+        fallbackUserAgent: String = HTTPUserAgent.desktopSafari,
+        transport: @Sendable (URLRequest) async throws -> (Data, URLResponse) = {
+            try await URLSession.shared.data(for: $0)
+        }
+    ) async throws -> (Data, HTTPURLResponse) {
+        let primaryRequest = makeRemoteImportRequest(for: url)
+        let (primaryData, primaryResponse) = try await transport(primaryRequest)
+        guard let primaryHTTP = primaryResponse as? HTTPURLResponse else {
+            throw ReaderError.networkFailure("服务器未返回有效的 HTTP 响应。")
+        }
+        if (200...299).contains(primaryHTTP.statusCode) {
+            return (primaryData, primaryHTTP)
+        }
+
+        // 部分书源托管站 / CDN / 防盗链会拦截桌面 UA 或要求带站点 Referer，降级重试一次移动 Safari 请求头。
+        let retryableStatuses: Set<Int> = [403, 406, 412, 418, 429, 503]
+        guard retryableStatuses.contains(primaryHTTP.statusCode) else {
+            return (primaryData, primaryHTTP)
+        }
+
+        let originReferer: String? = {
+            guard let scheme = url.scheme, let host = url.host else { return nil }
+            if let port = url.port {
+                return "\(scheme)://\(host):\(port)/"
+            }
+            return "\(scheme)://\(host)/"
+        }()
+        let fallbackRequest = makeRemoteImportRequest(
+            for: url,
+            userAgent: fallbackUserAgent,
+            accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            referer: originReferer
+        )
+        let (fallbackData, fallbackResponse) = try await transport(fallbackRequest)
+        if let fallbackHTTP = fallbackResponse as? HTTPURLResponse {
+            return (fallbackData, fallbackHTTP)
+        }
+        return (primaryData, primaryHTTP)
+    }
+
+    nonisolated static func httpStatusFailureMessage(statusCode: Int) -> String {
+        switch statusCode {
+        case 403:
+            return "URL 请求被拒绝（HTTP 403），该链接可能需要浏览器验证或开启了防盗链。"
+        case 404:
+            return "书源链接不存在或已失效（HTTP 404），请确认二维码或网址是否有效。"
+        default:
+            return "URL 请求失败（HTTP \(statusCode)），请检查网络或链接。"
         }
     }
 
