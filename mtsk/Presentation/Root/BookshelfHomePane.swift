@@ -28,7 +28,7 @@ struct HomeImportMenuItems: View {
             Label("WiFi 传书与字体", systemImage: "wifi")
         }
         Button(action: actions.onManageSources) {
-            Label("管理书源", systemImage: "globe")
+            Label("书源管理", systemImage: "globe")
         }
     }
 }

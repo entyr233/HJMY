@@ -220,6 +220,7 @@ struct RootView: View {
     @State private var historyLocalOpeningBookID: String?
     @State private var historyTrialReaderItem: ReadingHistoryItem?
     @State private var historyDetailItem: ReadingHistoryItem?
+    @State private var historyStatsPresentationID: UUID?
     @State private var historyRefreshRevision = 0
     @StateObject private var appState = RootAppStateController()
     @ObservedObject private var checkJobs: SourceCheckCoordinator
@@ -534,11 +535,17 @@ struct RootView: View {
                     SourceDetailLoader(alias: alias, library: sourceLibraryViewModel)
                         .environmentObject(container)
                 case .meSettings(let initialDestination):
-                    MeTabView(
-                        viewModel: makeMeViewModel(),
-                        initialDestination: initialDestination,
-                        localLibrary: localBookLibrary
-                    )
+                    if initialDestination == .rssSubscriptions {
+                        RSSSubscriptionsPage(container: container)
+                            .navigationBarTitleDisplayMode(.inline)
+                            .hidesNavigationBarCompat(false)
+                    } else {
+                        MeTabView(
+                            viewModel: makeMeViewModel(),
+                            initialDestination: initialDestination,
+                            localLibrary: localBookLibrary
+                        )
+                    }
                 case .readingHistory:
                     makeReadingHistoryView()
                 case .cloudBackup:
@@ -829,8 +836,11 @@ struct RootView: View {
             pendingDiscoverSourceAlias = discoverViewModel.selectedSource?.alias
             navigationCoordinator.present(.discoverSourcePicker)
         }
-        .onChangeCompat(of: navigationCoordinator.route) { _ in
+        .onChangeCompat(of: navigationCoordinator.route) { route in
             rootNavigationPathSnapshot = navigationCoordinator.encodedPathSnapshot()
+            if route != .readingHistory {
+                historyStatsPresentationID = nil
+            }
         }
         .onOpenURL { url in
             handleOpenURL(url)
@@ -1555,6 +1565,8 @@ struct RootView: View {
             navigationCoordinator.present(.cloudBackup)
         case .siteManager:
             navigationCoordinator.present(.siteManager)
+        case .rssSubscriptions:
+            navigationCoordinator.present(.meSettings(initialDestination: .rssSubscriptions))
         case .coverMode:
             isBookshelfEditing = false
             let nextMode: BookshelfDisplayMode = (bookshelfDisplayMode == .cover ? .list : .cover)
@@ -1722,6 +1734,8 @@ struct RootView: View {
             navigationCoordinator.present(.meSettings(initialDestination: nil))
         case "reading-history", "reading_history", "history", "footprint":
             navigationCoordinator.present(.readingHistory)
+        case "rss", "rss-subscriptions", "rss_subscriptions":
+            navigationCoordinator.present(.meSettings(initialDestination: .rssSubscriptions))
         case "cloudbackup", "cloud-backup", "cloud_backup":
             navigationCoordinator.present(.cloudBackup)
         case "about":
@@ -2415,6 +2429,9 @@ struct RootView: View {
             onOpenDetail: { item in
                 openReadingHistoryDetail(item)
             },
+            onOpenStats: {
+                historyStatsPresentationID = UUID()
+            },
             refreshRevision: historyRefreshRevision
         )
         .compatibleNavigationDestination(item: $historyTrialReaderItem) { item in
@@ -2422,6 +2439,12 @@ struct RootView: View {
         }
         .compatibleNavigationDestination(item: $historyDetailItem) { item in
             makeHistoryDetailView(for: item)
+        }
+        .compatibleNavigationDestination(item: $historyStatsPresentationID) { _ in
+            ReadingStatsPage(
+                viewModel: ReadingStatsViewModel(repository: container.readingStatsRepository)
+            )
+            .hidesNavigationBarCompat(false)
         }
     }
 

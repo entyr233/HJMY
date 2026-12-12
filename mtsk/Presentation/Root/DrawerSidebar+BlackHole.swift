@@ -20,7 +20,7 @@ extension DrawerSidebar {
                 }
                 .padding(.horizontal, 12)
                 blackHoleMenuGroup(String(localized: "书架分组"), items: shelfMenuItems)
-                blackHoleMenuGroup(String(localized: "阅读工具"), items: [.readingHistory, .siteManager, .cloudBackup])
+                blackHoleMenuGroup(String(localized: "阅读工具"), items: toolMenuItems)
                 Rectangle().fill(InkPaper.drawerHairline).frame(height: 0.5).padding(.horizontal, 12)
                 blackHoleMenuGroup(nil, items: [.settings, .about])
             }

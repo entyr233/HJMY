@@ -22,7 +22,7 @@ extension DrawerSidebar {
                 .padding(.leading, 12)
                 .padding(.bottom, 4)
                 dengxiaMenuGroup(String(localized: "藏书"), items: shelfMenuItems)
-                dengxiaMenuGroup(String(localized: "工具"), items: [.readingHistory, .siteManager, .cloudBackup])
+                dengxiaMenuGroup(String(localized: "工具"), items: toolMenuItems)
                 dengxiaMenuGroup(String(localized: "更多"), items: [.settings, .about])
             }
             .padding(.horizontal, 12)

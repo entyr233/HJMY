@@ -12,6 +12,7 @@ struct ReadingHistoryView: View {
     @StateObject var viewModel: ReadingHistoryViewModel
     let onOpenBook: (ReadingHistoryItem) -> Void
     let onOpenDetail: (ReadingHistoryItem) -> Void
+    var onOpenStats: (() -> Void)? = nil
     var refreshRevision: Int = 0
     @State private var showsClearConfirmation = false
     @State private var hasAppearedOnce = false
@@ -30,10 +31,46 @@ struct ReadingHistoryView: View {
                 emptyState(
                     symbol: "clock.arrow.circlepath",
                     title: String(localized: "还没有阅读足迹"),
-                    subtitle: String(localized: "开始阅读任意在线或本地书籍后，这里会记录你看过的每一本书和看到的章节进度。")
+                    subtitle: String(localized: "开始阅读任意在线或本地书籍后，这里会记录你看过的每一本书和看到的章节进度。"),
+                    actionTitle: onOpenStats != nil ? String(localized: "查看阅读统计") : nil,
+                    actionSymbol: "chart.bar",
+                    actionIdentifier: "readingHistory.statsButton",
+                    action: onOpenStats
                 )
             } else {
                 List {
+                    if let onOpenStats {
+                        Section {
+                            Button {
+                                AppHaptics.light()
+                                onOpenStats()
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "chart.bar")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(Color.accentColor)
+                                        .frame(width: 24)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("阅读统计")
+                                            .appFont(size: 15, weight: .medium)
+                                            .foregroundStyle(.primary)
+                                        Text("查看今日与本周阅读时长、连续天数和常读书籍")
+                                            .appFont(size: 12)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.vertical, 2)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(AppRowHighlightButtonStyle())
+                            .accessibilityIdentifier("readingHistory.statsButton")
+                        }
+                    }
+
                     Section {
                         Picker("足迹筛选", selection: $viewModel.filter) {
                             ForEach(ReadingHistoryFilter.allCases) { option in
@@ -287,7 +324,15 @@ struct ReadingHistoryView: View {
             .background(Capsule(style: .continuous).fill(background))
     }
 
-    private func emptyState(symbol: String, title: String, subtitle: String) -> some View {
+    private func emptyState(
+        symbol: String,
+        title: String,
+        subtitle: String,
+        actionTitle: String? = nil,
+        actionSymbol: String? = nil,
+        actionIdentifier: String? = nil,
+        action: (() -> Void)? = nil
+    ) -> some View {
         VStack(spacing: 10) {
             Image(systemName: symbol)
                 .font(.system(size: 34, weight: .light))
@@ -300,6 +345,23 @@ struct ReadingHistoryView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 28)
+            if let actionTitle, let action {
+                Button {
+                    AppHaptics.light()
+                    action()
+                } label: {
+                    if let actionSymbol {
+                        Label(actionTitle, systemImage: actionSymbol)
+                            .appFont(size: 14.5, weight: .medium)
+                    } else {
+                        Text(actionTitle)
+                            .appFont(size: 14.5, weight: .medium)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .padding(.top, 6)
+                .accessibilityIdentifier(actionIdentifier ?? "readingHistory.emptyAction")
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.vertical, 32)

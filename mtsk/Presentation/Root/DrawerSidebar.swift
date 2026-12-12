@@ -14,6 +14,7 @@ enum DrawerMenuItem: Identifiable, Hashable {
     case readingHistory
     case cloudBackup
     case siteManager
+    case rssSubscriptions
     case coverMode
     case defaultShelf
     case customShelf(BookshelfCustomGroup)
@@ -28,6 +29,7 @@ enum DrawerMenuItem: Identifiable, Hashable {
         case .readingHistory: return "readingHistory"
         case .cloudBackup: return "cloudBackup"
         case .siteManager: return "siteManager"
+        case .rssSubscriptions: return "rssSubscriptions"
         case .coverMode: return "coverMode"
         case .defaultShelf: return "defaultShelf"
         case .customShelf(let group): return "customShelf.\(group.id)"
@@ -57,11 +59,15 @@ struct DrawerSidebar: View {
         [.defaultShelf] + customGroups.map { .customShelf($0) } + [.manageGroups]
     }
 
+    var toolMenuItems: [DrawerMenuItem] {
+        [.readingHistory, .siteManager, .rssSubscriptions, .cloudBackup]
+    }
+
     /// 三组菜单，组间留出底色间隔（香色抽屉）。
     /// 「多选书籍」「书封模式」已在书架顶部操作区提供，这里不再重复。
     private var menuGroups: [[DrawerMenuItem]] {
         [
-            [.readingHistory, .cloudBackup, .siteManager],
+            toolMenuItems,
             shelfMenuItems,
             [.about, .settings]
         ]
@@ -101,6 +107,7 @@ struct DrawerSidebar: View {
         case .selectBooks: return "checklist"
         case .manageGroups: return "folder.badge.plus"
         case .siteManager: return "globe"
+        case .rssSubscriptions: return "dot.radiowaves.left.and.right"
         case .readingHistory: return "clock.arrow.circlepath"
         case .cloudBackup: return "icloud"
         case .coverMode: return "square.grid.2x2"
@@ -323,7 +330,9 @@ struct DrawerSidebar: View {
         case .cloudBackup:
             return String(localized: "云备份")
         case .siteManager:
-            return String(localized: "站点管理")
+            return String(localized: "书源管理")
+        case .rssSubscriptions:
+            return String(localized: "RSS 订阅")
         case .coverMode:
             return String(localized: "书封模式")
         case .defaultShelf:
