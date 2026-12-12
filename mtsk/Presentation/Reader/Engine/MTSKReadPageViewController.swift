@@ -293,6 +293,13 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
     static let titleHeight = ReaderPageLayout.titleHeight
     static let footerHeight: CGFloat = 18
 
+    static let longPressSelectionDefaultsKey = "tr_useLongPress"
+
+    static var isLongPressTextSelectionEnabled: Bool {
+        UserDefaults.standard.object(forKey: longPressSelectionDefaultsKey) as? Bool ?? true
+    }
+
+    private var longPressGesture: UILongPressGestureRecognizer?
     private var cursorPanGesture: UIPanGestureRecognizer?
 
     private func setupGestures() {
@@ -303,6 +310,7 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         longPress.minimumPressDuration = 0.4
         longPress.delegate = self
         view.addGestureRecognizer(longPress)
+        self.longPressGesture = longPress
 
         // 拖拽手势：仅用于光标滑动选区（严格受限，严禁拦截正文翻页）
         let panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
@@ -312,11 +320,17 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
     }
 
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        !ReaderInlineMedia.isControlTouch(touch) && !(selectionOverlay?.isMenuTouch(touch) ?? false)
+        if gestureRecognizer === longPressGesture, !Self.isLongPressTextSelectionEnabled {
+            return false
+        }
+        return !ReaderInlineMedia.isControlTouch(touch) && !(selectionOverlay?.isMenuTouch(touch) ?? false)
     }
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer == cursorPanGesture {
+        if gestureRecognizer === longPressGesture {
+            return Self.isLongPressTextSelectionEnabled
+        }
+        if gestureRecognizer === cursorPanGesture {
             // 必须在光标显示且触摸点在光标把手感应范围内时才允许触发，其余滑动均放行给翻页容器
             guard let overlay = selectionOverlay, overlay.isShowingCursors else { return false }
             let point = gestureRecognizer.location(in: view)
@@ -545,6 +559,10 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
     // MARK: - 长按选词与放大镜 (Long Press & Loupe)
 
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard Self.isLongPressTextSelectionEnabled else {
+            hideMagnifier()
+            return
+        }
         let point = gesture.location(in: view)
         let canvas = hitCanvas(at: point)
 

@@ -137,6 +137,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
 
     private var selectionOverlay: ReaderSelectionOverlayController?
     private var activeSelection: ScrollSelectionState?
+    private var longPressGesture: UILongPressGestureRecognizer?
     private var cursorPanGesture: UIPanGestureRecognizer?
     private var isDraggingCursor = false
     private var draggingLeftCursor = false
@@ -411,6 +412,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         longPress.minimumPressDuration = 0.4
         longPress.delegate = self
         tableView.addGestureRecognizer(longPress)
+        longPressGesture = longPress
         tap.require(toFail: longPress)
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleCursorPan(_:)))
@@ -424,10 +426,16 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         if gestureRecognizer === cursorPanGesture {
             return selectionOverlay?.isShowingCursors ?? false
         }
+        if gestureRecognizer === longPressGesture, !MTSKReadPageViewController.isLongPressTextSelectionEnabled {
+            return false
+        }
         return !ReaderInlineMedia.isControlTouch(touch) && !(selectionOverlay?.isMenuTouch(touch) ?? false)
     }
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === longPressGesture {
+            return MTSKReadPageViewController.isLongPressTextSelectionEnabled
+        }
         if gestureRecognizer === cursorPanGesture {
             guard let overlay = selectionOverlay, overlay.isShowingCursors else { return false }
             let point = gestureRecognizer.location(in: view)
@@ -468,6 +476,10 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     }
 
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard MTSKReadPageViewController.isLongPressTextSelectionEnabled else {
+            selectionOverlay?.hideMagnifier()
+            return
+        }
         let pointInView = gesture.location(in: view)
         switch gesture.state {
         case .began:
