@@ -286,7 +286,8 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         )
         let textHeight = ceil(bounds.height)
         let topSpacing: CGFloat = 48
-        let bottomSpacing: CGFloat = max(0, max(16, (fontSize * 0.8).rounded()) + CGFloat(titleStyle.paragraphSpacing - 14))
+        let safeParagraphSpacing = ReaderTypographyLimits.safeTitleParagraphSpacing(titleStyle.paragraphSpacing)
+        let bottomSpacing: CGFloat = max(0, max(16, (fontSize * 0.8).rounded()) + (safeParagraphSpacing - CGFloat(ReaderTypographyLimits.defaultTitleParagraphSpacing)))
         let metrics = (font, topSpacing, textHeight, bottomSpacing, topSpacing + textHeight + bottomSpacing)
         if headerMetricsCache.count > 100 {
             headerMetricsCache.removeAll()

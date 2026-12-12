@@ -235,7 +235,6 @@ private struct ReaderSettingsPage: View {
     @AppStorage("fanjianZi") private var fanjianMode = 0
     @AppStorage("tr_iPadDoubleCol") private var iPadDoubleCol = false
     @AppStorage("changLiang") private var keepScreenOn = false
-    @AppStorage("tr_autoDarkModel") private var autoDarkMode = false
     @AppStorage("tr_autoHomeIndicator") private var autoHideHomeIndicator = true
     @AppStorage("reader.page.turn.animation") private var pageTurnAnimationEnabled = true
     @State private var showsTapZoneEditor = false
@@ -256,6 +255,7 @@ private struct ReaderSettingsPage: View {
             Section {
                 Button {
                     themeSelectionTask?.cancel()
+                    appearancePreferences.syncStandardPreferencesFromDefaults()
                     themeSelectionTask = Task {
                         do {
                             globalAppearanceDraft = try await appearancePreferences.editGlobalAppearance(
@@ -271,8 +271,8 @@ private struct ReaderSettingsPage: View {
                     HStack {
                         Text("全局昼夜阅读方案")
                         Spacer()
-                        Text(appearancePreferences.isGlobalAppearanceEnabled ? "已启用" : "未启用")
-                            .foregroundStyle(appearancePreferences.isGlobalAppearanceEnabled ? XiangseStyle.accent : .secondary)
+                        Text(appearancePreferences.hasEnabledGlobalAppearance ? "已启用" : "未启用")
+                            .foregroundStyle(appearancePreferences.hasEnabledGlobalAppearance ? XiangseStyle.accent : .secondary)
                     }
                 }
                 .accessibilityIdentifier("reader.settings.globalAppearance")
@@ -352,7 +352,7 @@ private struct ReaderSettingsPage: View {
             } header: {
                 Text("字体与排版（默认值）")
             } footer: {
-                Text("此处为全局默认外观与排版设置；若单本书启用了独立外观，将优先使用该书设置。")
+                Text("此处为默认阅读设置；优先级：单书独立方案 > 全局昼夜方案 > 默认阅读设置。关闭对应方案后自动恢复下一层设置。")
             }
 
             Section {
@@ -369,7 +369,15 @@ private struct ReaderSettingsPage: View {
 
             Section("设备行为") {
                 Toggle("阅读时屏幕常亮", isOn: $keepScreenOn)
-                Toggle("阅读时自动深色模式", isOn: $autoDarkMode)
+                Toggle("阅读时自动深色模式", isOn: Binding(
+                    get: { appearancePreferences.globalOrStandardAutoDarkMode },
+                    set: { appearancePreferences.setGlobalOrStandardAutoDarkMode($0, systemIsDark: colorScheme == .dark) }
+                ))
+                if appearancePreferences.hasEnabledGlobalAppearance {
+                    Text("当前已启用全局昼夜方案，此开关同步控制全局方案是否跟随系统切换。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Toggle("阅读时自动隐藏小横条", isOn: $autoHideHomeIndicator)
                 ReaderStatusBarSettings()
                 Text("控制系统状态栏的时间、信号和电量。章节标题、阅读进度、时间与电池请在下方「页眉页脚」中调整。")
@@ -425,6 +433,7 @@ private struct ReaderSettingsPage: View {
             ReaderTapZoneEditor()
         }
         .premiumPaywallSheet(feature: $paywallFeature)
+        .onAppear { appearancePreferences.syncStandardPreferencesFromDefaults() }
         .onDisappear { themeSelectionTask?.cancel() }
         .inkScrollBackground()
         .navigationTitle("文本阅读")

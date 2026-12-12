@@ -109,6 +109,8 @@ struct ReaderAppearanceManager: View {
     @State private var exporting = false
     @State private var paywallFeature: PremiumFeature?
     @State private var showsWiFiFontTransfer = false
+    @State private var pendingDeleteTheme: ReaderImportedTheme?
+    @State private var pendingDeleteReport: ReaderThemeReferenceReport?
 
     var body: some View {
         CompatibleNavigationRoot {
@@ -150,6 +152,28 @@ struct ReaderAppearanceManager: View {
             // The exporter lives on a different view than the importer so neither shadows the other.
             .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .readerTheme, defaultFilename: exportName) { result in
                 if case .failure(let error) = result { message = error.localizedDescription }
+            }
+            .alert(
+                "删除自定义背景",
+                isPresented: Binding(
+                    get: { pendingDeleteTheme != nil },
+                    set: {
+                        if !$0 {
+                            pendingDeleteTheme = nil
+                            pendingDeleteReport = nil
+                        }
+                    }
+                )
+            ) {
+                Button("取消", role: .cancel) {
+                    pendingDeleteTheme = nil
+                    pendingDeleteReport = nil
+                }
+                Button("确认删除", role: .destructive) {
+                    confirmDeleteTheme()
+                }
+            } message: {
+                Text(pendingDeleteReport?.confirmationMessage(themeTitle: pendingDeleteTheme?.title ?? "") ?? "")
             }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: importTarget.contentTypes) { result in
@@ -398,8 +422,7 @@ struct ReaderAppearanceManager: View {
                         .accessibilityValue(themeIndex == option.storageIndex ? "已选择" : "未选择")
                         .swipeActions {
                             Button("删除", role: .destructive) {
-                                do { try library.deleteTheme(theme, selectedIndex: themeIndex) }
-                                catch { message = error.localizedDescription }
+                                requestDeleteTheme(theme)
                             }
                         }
                         .contextMenu {
@@ -411,8 +434,7 @@ struct ReaderAppearanceManager: View {
                                 } catch { message = error.localizedDescription }
                             }
                             Button("删除", role: .destructive) {
-                                do { try library.deleteTheme(theme, selectedIndex: themeIndex) }
-                                catch { message = error.localizedDescription }
+                                requestDeleteTheme(theme)
                             }
                         }
                     }
@@ -426,6 +448,37 @@ struct ReaderAppearanceManager: View {
             appearanceActionLabel(title, systemImage: systemImage)
             Spacer()
             ReaderWallpaperBadge()
+        }
+    }
+
+    private func requestDeleteTheme(_ theme: ReaderImportedTheme) {
+        let report = library.themeReferences(for: theme, selectedIndex: themeIndex)
+        if report.isReferenced {
+            pendingDeleteTheme = theme
+            pendingDeleteReport = report
+        } else {
+            do {
+                try library.deleteTheme(theme, selectedIndex: themeIndex)
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    private func confirmDeleteTheme() {
+        guard let themeToDelete = pendingDeleteTheme else { return }
+        pendingDeleteTheme = nil
+        pendingDeleteReport = nil
+        let fallbackIndex = themeToDelete.option.isDark
+            ? ReaderAppearanceLibrary.defaultNightFallbackThemeIndex
+            : ReaderAppearanceLibrary.defaultDayFallbackThemeIndex
+        do {
+            try library.deleteThemeClearingReferences(themeToDelete)
+            if themeIndex == themeToDelete.storageIndex {
+                themeIndex = fallbackIndex
+            }
+        } catch {
+            message = error.localizedDescription
         }
     }
 

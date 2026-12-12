@@ -1,14 +1,14 @@
 import Foundation
 
-struct ReaderBookAppearanceScope: Equatable {
+struct ReaderBookAppearanceScope: Equatable, Sendable {
     let bookID: String
     let systemIsDark: Bool
 
     static func onlineBookID(_ bookID: String) -> String { "online-book::" + bookID }
 }
 
-struct ReaderBookAppearanceProfile: Codable, Equatable {
-    enum Mode: String, Codable, CaseIterable {
+struct ReaderBookAppearanceProfile: Codable, Equatable, Sendable {
+    enum Mode: String, Codable, CaseIterable, Sendable {
         case system, day, night
 
         var title: String {
@@ -28,7 +28,7 @@ struct ReaderBookAppearanceProfile: Codable, Equatable {
         }
     }
 
-    struct Variant: Codable, Equatable {
+    struct Variant: Codable, Equatable, Sendable {
         var themeIndex: Int
         var layout: ReaderLayoutPreferences
     }
@@ -47,8 +47,8 @@ struct ReaderBookAppearanceProfile: Codable, Equatable {
     }
 }
 
-struct ReaderBookAppearanceDraft: Identifiable {
-    enum ScopeTab: String, CaseIterable, Identifiable {
+struct ReaderBookAppearanceDraft: Identifiable, Sendable {
+    enum ScopeTab: String, CaseIterable, Identifiable, Sendable {
         case global
         case book
 

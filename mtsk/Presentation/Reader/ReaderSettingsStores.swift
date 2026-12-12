@@ -31,7 +31,7 @@ struct ReaderTypographySettings: Hashable, Sendable {
         paragraphSpacing: 14,
         titleWordSpacing: 0,
         titleLineSpacing: 10,
-        titleParagraphSpacing: 14,
+        titleParagraphSpacing: ReaderTypographyLimits.defaultTitleParagraphSpacing,
         titleFontWeight: 3,
         titleFontSizeOffset: 1
     )
@@ -169,6 +169,10 @@ enum ReaderTypographyLimits {
     static let bottomMargin: ClosedRange<Double> = 0...120
     static let widgetTitleTop: ClosedRange<Double> = -100...200
     static let widgetBottom: ClosedRange<Double> = -100...120
+    static let defaultTitleParagraphSpacing: Double = 14
+    static let titleParagraphSpacingStep: Double = 1
+    static let titleParagraphSpacingSlider: ClosedRange<Double> = 0...100
+    static let titleParagraphSpacingInput: ClosedRange<Double> = 0...300
 
     static func clampedWidgetOffset(_ value: Double, to range: ClosedRange<Double>) -> Double {
         clamped(value.isFinite ? value : 0, to: range)
@@ -178,9 +182,20 @@ enum ReaderTypographyLimits {
         guard value.isFinite else { return range.lowerBound }
         return min(max(value, range.lowerBound), range.upperBound)
     }
+
+    /// 渲染与分页时的标题段距安全钳制：先限制在输入允许范围 0...300 内；
+    /// 若提供了可用页面高度，再限制不超过可用高度的 45%，避免超大段距撑爆首页导致空白页或分页异常。
+    static func safeTitleParagraphSpacing(_ value: Double, availableHeight: CGFloat? = nil) -> CGFloat {
+        let clampedValue = clamped(value, to: titleParagraphSpacingInput)
+        guard let availableHeight, availableHeight.isFinite, availableHeight > 0 else {
+            return CGFloat(clampedValue)
+        }
+        let maxGap = max(0, (availableHeight * 0.45).rounded(.down))
+        return min(CGFloat(clampedValue), maxGap)
+    }
 }
 
-struct ReaderLayoutPreferences: Codable, Equatable {
+struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
     var fontName: String
     var fontSize: Double
     var layoutPresetID: String
@@ -209,6 +224,11 @@ struct ReaderLayoutPreferences: Codable, Equatable {
 @MainActor
 final class ReaderPreferencesStore: ObservableObject {
     nonisolated static let readerTutorialNeverShowKey = "reader.tutorial.never.show"
+    nonisolated static let themeIndexStorageKey = "reader.theme.index"
+    nonisolated static let previousThemeIndexStorageKey = "reader.theme.previousIndex"
+    nonisolated static let preferredNightThemeStorageKey = "reader.theme.preferredNightIndex"
+    nonisolated static let globalAppearanceStorageKey = "reader.globalAppearance"
+    nonisolated static let bookAppearanceStoragePrefix = "reader.bookAppearance."
     private static let dialogueHighlightDidChange = Notification.Name("reader.dialogueHighlight.didChange")
 
     private enum Key {
@@ -345,11 +365,14 @@ final class ReaderPreferencesStore: ObservableObject {
     private static let bookAppearanceUpdates =
         PassthroughSubject<(defaults: UserDefaults, bookID: String, profile: ReaderBookAppearanceProfile), Never>()
     private static let globalAppearanceUpdates =
-        PassthroughSubject<(defaults: UserDefaults, profile: ReaderBookAppearanceProfile), Never>()
+        PassthroughSubject<(defaults: UserDefaults, profile: ReaderBookAppearanceProfile?), Never>()
+    private static let themeRemovedUpdates =
+        PassthroughSubject<(defaults: UserDefaults, removedIndex: Int, fallbackIndex: Int), Never>()
     private let bookAppearanceGate: PremiumGate?
     private var bookAppearanceAccessObservation: AnyCancellable?
     private var bookAppearanceUpdatesObservation: AnyCancellable?
     private var globalAppearanceUpdatesObservation: AnyCancellable?
+    private var themeRemovedUpdatesObservation: AnyCancellable?
     @Published private var allowsBookAppearance: Bool
     @Published private var globalAppearance: ReaderBookAppearanceProfile?
     @Published private var bookAppearance: BookAppearance?
@@ -357,11 +380,21 @@ final class ReaderPreferencesStore: ObservableObject {
     @Published private(set) var isAdjustingTypography = false
     private var fontObserver: NSObjectProtocol?
 
+    /// 全局昼夜方案是否已开启（无论当前是否绑定了具体书籍，供设置页与全局开关使用）。
+    var hasEnabledGlobalAppearance: Bool {
+        allowsBookAppearance
+            && bookAppearanceGate?.allows(.readerBookAppearance) != false
+            && globalAppearance?.enabled == true
+    }
+
+    /// 仅当当前阅读器绑定了书籍作用域时，才按三层优先级生效：单书独立方案 > 全局昼夜方案 > 默认阅读设置。
+    /// 未绑定书籍作用域（如 PDF 原版、EPUB 原版）时返回 nil，完全与全局小说方案隔离。
     private var activeAppearanceTarget: ActiveAppearanceTarget? {
-        guard allowsBookAppearance, bookAppearanceGate?.allows(.readerBookAppearance) != false else { return nil }
-        if let bookID = bookAppearance?.scope.bookID,
-           let saved = bookAppearance?.saved, saved.enabled {
-            return .book(bookID: bookID, profile: saved)
+        guard allowsBookAppearance,
+              bookAppearanceGate?.allows(.readerBookAppearance) != false,
+              let bookAppearance else { return nil }
+        if let saved = bookAppearance.saved, saved.enabled {
+            return .book(bookID: bookAppearance.scope.bookID, profile: saved)
         }
         if let global = globalAppearance, global.enabled {
             return .global(profile: global)
@@ -399,6 +432,28 @@ final class ReaderPreferencesStore: ObservableObject {
         if isPerBookAppearanceEnabled { return String(localized: "仅本书") }
         if isGlobalAppearanceEnabled { return String(localized: "全局方案") }
         return String(localized: "默认")
+    }
+
+    var activeEditingScopeLabel: String {
+        guard let isDark = bookAppearanceIsDark else {
+            return String(localized: "默认设置")
+        }
+        let variant = isDark ? String(localized: "夜间") : String(localized: "白天")
+        if isPerBookAppearanceEnabled {
+            return String(localized: "仅本书\(variant)方案")
+        }
+        return String(localized: "全局\(variant)方案")
+    }
+
+    var activeEditingScopeNotice: String {
+        guard let isDark = bookAppearanceIsDark else {
+            return String(localized: "当前调整将保存到默认阅读设置。")
+        }
+        let variant = isDark ? String(localized: "夜间") : String(localized: "白天")
+        if isPerBookAppearanceEnabled {
+            return String(localized: "当前正在编辑「仅本书\(variant)方案」，修改仅对本书生效。")
+        }
+        return String(localized: "当前正在编辑「全局\(variant)方案」，修改将应用到所有未单独设置的书籍。")
     }
 
     @Published private var standardThemeIndex: Int { didSet { defaults.set(standardThemeIndex, forKey: Key.themeIndex) } }
@@ -492,7 +547,10 @@ final class ReaderPreferencesStore: ObservableObject {
     }
     var titleParagraphSpacing: Double {
         get { layout.titleParagraphSpacing }
-        set { updateLayout(\.titleParagraphSpacing, value: newValue, key: Key.titleParagraphSpacing) }
+        set {
+            let clamped = ReaderTypographyLimits.clamped(newValue, to: ReaderTypographyLimits.titleParagraphSpacingInput)
+            updateLayout(\.titleParagraphSpacing, value: clamped, key: Key.titleParagraphSpacing)
+        }
     }
     var titleFontWeight: Double {
         get { layout.titleFontWeight }
@@ -532,12 +590,33 @@ final class ReaderPreferencesStore: ObservableObject {
     var autoDarkMode: Bool {
         get { activeBookAppearance.map { $0.mode == .system } ?? standardAutoDarkMode }
         set {
+            let currentIsDark = bookAppearanceIsDark
             clearSessionAppearanceOverride()
-            if let isDark = bookAppearanceIsDark {
+            if let isDark = currentIsDark {
                 updateBookAppearance { $0.mode = newValue ? .system : (isDark ? .night : .day) }
             } else {
                 standardAutoDarkMode = newValue
             }
+        }
+    }
+
+    /// 供「设置 → 文本阅读」页面使用（无具体书籍绑定）：启用全局方案时同步全局方案的 `.system`，否则读写默认自动深色，互不覆盖。
+    var globalOrStandardAutoDarkMode: Bool {
+        if hasEnabledGlobalAppearance, let global = globalAppearance {
+            return global.mode == .system
+        }
+        return standardAutoDarkMode
+    }
+
+    func setGlobalOrStandardAutoDarkMode(_ enabled: Bool, systemIsDark: Bool) {
+        clearSessionAppearanceOverride()
+        if hasEnabledGlobalAppearance, var global = globalAppearance {
+            let nextMode: ReaderBookAppearanceProfile.Mode = enabled ? .system : (systemIsDark ? .night : .day)
+            guard global.mode != nextMode else { return }
+            global.mode = nextMode
+            try? storeGlobalAppearance(global)
+        } else {
+            standardAutoDarkMode = enabled
         }
     }
 
@@ -586,41 +665,7 @@ final class ReaderPreferencesStore: ObservableObject {
         standardThemeIndex = defaults.integer(forKey: Key.themeIndex)
         preferredNightThemeIndex = defaults.object(forKey: Key.preferredNightTheme) as? Int
         previousThemeIndex = defaults.integer(forKey: Key.previousThemeIndex)
-        let preset = ReaderLayoutPreset.preset(
-            id: defaults.string(forKey: Key.layoutPresetID) ?? "default1",
-            deviceClass: Self.defaultDeviceClass
-        )
-        let typography = preset.typography
-        Self.migrateMarginsToExtraSpace(defaults: defaults, preset: preset, deviceClass: Self.defaultDeviceClass)
-        let storedHorizontal = defaults.object(forKey: Key.horizontalPadding) as? Double
-        let storedTop = defaults.object(forKey: Key.topMargin) as? Double
-        let storedBottom = defaults.object(forKey: Key.bottomMargin) as? Double
-        let isLegacyPadPreset = storedHorizontal == 44 && storedTop == 87 && storedBottom == 60
-        standardLayout = ReaderLayoutPreferences(
-            fontName: defaults.string(forKey: Key.fontName) ?? "",
-            fontSize: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.fontSize) as? Double ?? 20, to: ReaderTypographyLimits.fontSize),
-            layoutPresetID: preset.id,
-            alignmentRaw: defaults.object(forKey: Key.alignmentRaw) as? Int ?? preset.alignmentRaw,
-            lineSpacing: defaults.object(forKey: Key.lineSpacing) as? Double ?? preset.lineSpacing,
-            horizontalPadding: ReaderTypographyLimits.clamped((isLegacyPadPreset ? nil : storedHorizontal) ?? preset.horizontalMargin, to: ReaderTypographyLimits.horizontalPadding),
-            verticalPadding: (isLegacyPadPreset ? nil : (defaults.object(forKey: Key.verticalPadding) as? Double)) ?? preset.topMargin,
-            topMargin: ReaderTypographyLimits.clamped((isLegacyPadPreset ? nil : storedTop) ?? preset.topMargin, to: ReaderTypographyLimits.topMargin),
-            bottomMargin: ReaderTypographyLimits.clamped((isLegacyPadPreset ? nil : storedBottom) ?? preset.bottomMargin, to: ReaderTypographyLimits.bottomMargin),
-            widgetLeft: (isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetLeft) as? Double)) ?? preset.widgetLeft,
-            widgetRight: (isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetRight) as? Double)) ?? preset.widgetRight,
-            widgetBottom: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetBottom) as? Double)) ?? preset.widgetBottom, to: ReaderTypographyLimits.widgetBottom),
-            widgetTitleLeft: (isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetTitleLeft) as? Double)) ?? preset.widgetTitleLeft,
-            widgetTitleTop: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetTitleTop) as? Double)) ?? preset.widgetTitleTop, to: ReaderTypographyLimits.widgetTitleTop),
-            headIndentCharacters: defaults.object(forKey: Key.headIndentCharacters) as? Double ?? typography.headIndentCharacters,
-            fontWeight: defaults.object(forKey: Key.fontWeight) as? Double ?? typography.fontWeight,
-            wordSpacing: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.wordSpacing) as? Double ?? typography.wordSpacing, to: ReaderTypographyLimits.wordSpacing),
-            paragraphSpacing: defaults.object(forKey: Key.paragraphSpacing) as? Double ?? typography.paragraphSpacing,
-            titleWordSpacing: defaults.object(forKey: Key.titleWordSpacing) as? Double ?? typography.titleWordSpacing,
-            titleLineSpacing: defaults.object(forKey: Key.titleLineSpacing) as? Double ?? typography.titleLineSpacing,
-            titleParagraphSpacing: defaults.object(forKey: Key.titleParagraphSpacing) as? Double ?? typography.titleParagraphSpacing,
-            titleFontWeight: defaults.object(forKey: Key.titleFontWeight) as? Double ?? typography.titleFontWeight,
-            titleFontSizeOffset: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.titleFontSizeOffset) as? Double ?? typography.titleFontSizeOffset, to: ReaderTypographyLimits.titleFontSizeOffset)
-        )
+        standardLayout = Self.loadStandardLayout(from: defaults, deviceClass: Self.defaultDeviceClass)
         titleAlignmentRaw = min(max(defaults.integer(forKey: Key.titleAlignmentRaw), 0), 2)
         typesetStyle = ReaderTypesetStyle(rawValue: defaults.integer(forKey: Key.typesetStyle)) ?? .classic
         fanjianMode = defaults.integer(forKey: Key.fanjianMode)
@@ -685,6 +730,91 @@ final class ReaderPreferencesStore: ObservableObject {
                   self.globalAppearance != update.profile else { return }
             self.globalAppearance = update.profile
         }
+        themeRemovedUpdatesObservation = Self.themeRemovedUpdates.sink { [weak self] update in
+            guard let self, self.defaults === update.defaults else { return }
+            if self.standardThemeIndex == update.removedIndex {
+                self.standardThemeIndex = update.fallbackIndex
+            }
+            if self.previousThemeIndex == update.removedIndex {
+                self.previousThemeIndex = 0
+            }
+            if self.preferredNightThemeIndex == update.removedIndex {
+                self.preferredNightThemeIndex = nil
+            }
+        }
+    }
+
+    private static func loadStandardLayout(
+        from defaults: UserDefaults,
+        deviceClass: ReaderLayoutPreset.DeviceClass = defaultDeviceClass
+    ) -> ReaderLayoutPreferences {
+        let preset = ReaderLayoutPreset.preset(
+            id: defaults.string(forKey: Key.layoutPresetID) ?? "default1",
+            deviceClass: deviceClass
+        )
+        let typography = preset.typography
+        Self.migrateMarginsToExtraSpace(defaults: defaults, preset: preset, deviceClass: deviceClass)
+        let storedHorizontal = defaults.object(forKey: Key.horizontalPadding) as? Double
+        let storedTop = defaults.object(forKey: Key.topMargin) as? Double
+        let storedBottom = defaults.object(forKey: Key.bottomMargin) as? Double
+        let isLegacyPadPreset = storedHorizontal == 44 && storedTop == 87 && storedBottom == 60
+        return ReaderLayoutPreferences(
+            fontName: defaults.string(forKey: Key.fontName) ?? "",
+            fontSize: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.fontSize) as? Double ?? 20, to: ReaderTypographyLimits.fontSize),
+            layoutPresetID: preset.id,
+            alignmentRaw: defaults.object(forKey: Key.alignmentRaw) as? Int ?? preset.alignmentRaw,
+            lineSpacing: defaults.object(forKey: Key.lineSpacing) as? Double ?? preset.lineSpacing,
+            horizontalPadding: ReaderTypographyLimits.clamped((isLegacyPadPreset ? nil : storedHorizontal) ?? preset.horizontalMargin, to: ReaderTypographyLimits.horizontalPadding),
+            verticalPadding: (isLegacyPadPreset ? nil : (defaults.object(forKey: Key.verticalPadding) as? Double)) ?? preset.topMargin,
+            topMargin: ReaderTypographyLimits.clamped((isLegacyPadPreset ? nil : storedTop) ?? preset.topMargin, to: ReaderTypographyLimits.topMargin),
+            bottomMargin: ReaderTypographyLimits.clamped((isLegacyPadPreset ? nil : storedBottom) ?? preset.bottomMargin, to: ReaderTypographyLimits.bottomMargin),
+            widgetLeft: (isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetLeft) as? Double)) ?? preset.widgetLeft,
+            widgetRight: (isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetRight) as? Double)) ?? preset.widgetRight,
+            widgetBottom: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetBottom) as? Double)) ?? preset.widgetBottom, to: ReaderTypographyLimits.widgetBottom),
+            widgetTitleLeft: (isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetTitleLeft) as? Double)) ?? preset.widgetTitleLeft,
+            widgetTitleTop: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetTitleTop) as? Double)) ?? preset.widgetTitleTop, to: ReaderTypographyLimits.widgetTitleTop),
+            headIndentCharacters: defaults.object(forKey: Key.headIndentCharacters) as? Double ?? typography.headIndentCharacters,
+            fontWeight: defaults.object(forKey: Key.fontWeight) as? Double ?? typography.fontWeight,
+            wordSpacing: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.wordSpacing) as? Double ?? typography.wordSpacing, to: ReaderTypographyLimits.wordSpacing),
+            paragraphSpacing: defaults.object(forKey: Key.paragraphSpacing) as? Double ?? typography.paragraphSpacing,
+            titleWordSpacing: defaults.object(forKey: Key.titleWordSpacing) as? Double ?? typography.titleWordSpacing,
+            titleLineSpacing: defaults.object(forKey: Key.titleLineSpacing) as? Double ?? typography.titleLineSpacing,
+            titleParagraphSpacing: ReaderTypographyLimits.clamped(
+                defaults.object(forKey: Key.titleParagraphSpacing) as? Double ?? typography.titleParagraphSpacing,
+                to: ReaderTypographyLimits.titleParagraphSpacingInput
+            ),
+            titleFontWeight: defaults.object(forKey: Key.titleFontWeight) as? Double ?? typography.titleFontWeight,
+            titleFontSizeOffset: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.titleFontSizeOffset) as? Double ?? typography.titleFontSizeOffset, to: ReaderTypographyLimits.titleFontSizeOffset)
+        )
+    }
+
+    /// 从 UserDefaults 重新同步最新落盘的默认排版、默认背景、自动深色和全局方案，
+    /// 避免在设置页通过 @AppStorage 修改后新建方案仍读到旧内存缓存。
+    func syncStandardPreferencesFromDefaults() {
+        let latestLayout = Self.loadStandardLayout(from: defaults, deviceClass: Self.defaultDeviceClass)
+        if standardLayout != latestLayout {
+            standardLayout = latestLayout
+        }
+        let latestThemeIndex = defaults.integer(forKey: Key.themeIndex)
+        if standardThemeIndex != latestThemeIndex {
+            standardThemeIndex = latestThemeIndex
+        }
+        let latestPreviousThemeIndex = defaults.integer(forKey: Key.previousThemeIndex)
+        if previousThemeIndex != latestPreviousThemeIndex {
+            previousThemeIndex = latestPreviousThemeIndex
+        }
+        let latestPreferredNight = defaults.object(forKey: Key.preferredNightTheme) as? Int
+        if preferredNightThemeIndex != latestPreferredNight {
+            preferredNightThemeIndex = latestPreferredNight
+        }
+        let latestAutoDarkMode = defaults.bool(forKey: Key.autoDarkMode)
+        if standardAutoDarkMode != latestAutoDarkMode {
+            standardAutoDarkMode = latestAutoDarkMode
+        }
+        let latestGlobal = loadGlobalAppearance()
+        if globalAppearance != latestGlobal {
+            globalAppearance = latestGlobal
+        }
     }
 
     deinit {
@@ -732,6 +862,8 @@ final class ReaderPreferencesStore: ObservableObject {
         bookID: String?,
         systemIsDark: Bool
     ) -> ReaderBookAppearanceDraft {
+        syncStandardPreferencesFromDefaults()
+        let latestLayout = Self.loadStandardLayout(from: defaults, deviceClass: Self.defaultDeviceClass)
         let currentThemeIndex = defaults.object(forKey: Key.themeIndex) as? Int ?? standardThemeIndex
         let selected = appearance.theme(for: currentThemeIndex)
         let previous = appearance.theme(for: previousThemeIndex)
@@ -741,16 +873,18 @@ final class ReaderPreferencesStore: ObservableObject {
             ? .system
             : (selected.isDark ? .night : .day)
 
-        let storedGlobal = loadGlobalAppearance()
-        let globalProfile = storedGlobal ?? ReaderBookAppearanceProfile(
+        let freshDefaultProfile = ReaderBookAppearanceProfile(
             enabled: false,
             mode: defaultMode,
-            day: .init(themeIndex: day.storageIndex, layout: standardLayout),
-            night: .init(themeIndex: night.storageIndex, layout: standardLayout)
+            day: .init(themeIndex: day.storageIndex, layout: latestLayout),
+            night: .init(themeIndex: night.storageIndex, layout: latestLayout)
         )
 
+        let storedGlobal = loadGlobalAppearance()
+        let globalProfile = storedGlobal ?? freshDefaultProfile
+
         let storedBook = bookID.flatMap { loadBookAppearance(for: $0) }
-        let bookSeed = storedGlobal ?? globalProfile
+        let bookSeed = (storedGlobal?.enabled == true ? storedGlobal : nil) ?? freshDefaultProfile
         let bookProfile = storedBook ?? ReaderBookAppearanceProfile(
             enabled: false,
             mode: bookSeed.mode,
@@ -783,18 +917,22 @@ final class ReaderPreferencesStore: ObservableObject {
             throw ReaderAppearanceError.invalid("全局阅读方案已更新，请关闭后重新打开。")
         }
 
+        var didMutate = false
         if draft.globalProfile != draft.globalProfileAtOpen,
            (draft.globalProfileAtOpen != nil || draft.globalProfile.enabled) {
             try storeGlobalAppearance(draft.globalProfile)
-            if draft.globalProfile.enabled {
-                standardAutoDarkMode = (draft.globalProfile.mode == .system)
-            }
+            didMutate = true
         }
 
         if let bookID = draft.bookID,
            draft.bookProfile != draft.bookProfileAtOpen,
            (draft.bookProfileAtOpen != nil || draft.bookProfile.enabled) {
             try storeBookAppearance(draft.bookProfile, for: bookID)
+            didMutate = true
+        }
+
+        if didMutate {
+            clearSessionAppearanceOverride()
         }
     }
 
@@ -814,7 +952,7 @@ final class ReaderPreferencesStore: ObservableObject {
         return true
     }
 
-    private static func decodeAppearanceProfile(defaults: UserDefaults, key: String) -> ReaderBookAppearanceProfile? {
+    static func decodeAppearanceProfile(defaults: UserDefaults, key: String) -> ReaderBookAppearanceProfile? {
         if let data = defaults.data(forKey: key),
            let decoded = try? JSONDecoder().decode(ReaderBookAppearanceProfile.self, from: data) {
             return decoded
@@ -825,6 +963,27 @@ final class ReaderPreferencesStore: ObservableObject {
             return decoded
         }
         return nil
+    }
+
+    static func notifyGlobalAppearanceUpdated(_ profile: ReaderBookAppearanceProfile?, in defaults: UserDefaults) {
+        globalAppearanceUpdates.send((defaults, profile))
+    }
+
+    static func notifyGlobalAppearanceReloaded(in defaults: UserDefaults) {
+        let profile = decodeAppearanceProfile(defaults: defaults, key: Key.globalAppearance)
+        globalAppearanceUpdates.send((defaults, profile))
+    }
+
+    static func notifyBookAppearanceUpdated(
+        _ profile: ReaderBookAppearanceProfile,
+        bookID: String,
+        in defaults: UserDefaults
+    ) {
+        bookAppearanceUpdates.send((defaults, bookID, profile))
+    }
+
+    static func notifyThemeRemoved(removedIndex: Int, fallbackIndex: Int, in defaults: UserDefaults) {
+        themeRemovedUpdates.send((defaults, removedIndex, fallbackIndex))
     }
 
     private func loadGlobalAppearance() -> ReaderBookAppearanceProfile? {

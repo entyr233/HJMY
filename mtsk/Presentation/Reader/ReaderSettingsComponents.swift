@@ -68,6 +68,7 @@ struct ReaderQuickSettingsPanel: View {
     let onBrightnessChange: (Double) -> Void
     var isBookAppearanceEnabled: Bool = false
     var bookAppearanceStatus: String = "默认"
+    var editingScopeNotice: String? = nil
     var onOpenBookAppearance: (() -> Void)? = nil
 
     @ViewBuilder
@@ -82,6 +83,19 @@ struct ReaderQuickSettingsPanel: View {
     /// 字号与间距使用加减微调；亮度保留连续滑动。
     private var inkBody: some View {
         VStack(spacing: 18) {
+            if let editingScopeNotice, !editingScopeNotice.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: isBookAppearanceEnabled ? "sparkles" : "slider.horizontal.3")
+                        .appChromeFont(size: 11, weight: .medium)
+                    Text(editingScopeNotice)
+                        .appChromeFont(size: 11.5, weight: .medium)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(isBookAppearanceEnabled ? InkReader.accent : InkReader.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("reader.quickSettings.scopeNotice")
+            }
+
             ReaderTypographyStepperRow(title: "字号", value: fontSize,
                 range: ReaderTypographyLimits.fontSize, step: 1,
                 onCommit: { fontSize = $0 }, onEditingChanged: { _ in })
@@ -184,6 +198,21 @@ struct ReaderQuickSettingsPanel: View {
 
     private var classicBody: some View {
         VStack(spacing: 0) {
+            if let editingScopeNotice, !editingScopeNotice.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: isBookAppearanceEnabled ? "sparkles" : "slider.horizontal.3")
+                        .appChromeFont(size: 11, weight: .medium)
+                    Text(editingScopeNotice)
+                        .appChromeFont(size: 11.5, weight: .medium)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(isBookAppearanceEnabled ? ReaderSettingsStyle.accent : ReadingChromeStyle.onChrome(0.62))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, AppSpacing.large)
+                .padding(.top, 10)
+                .accessibilityIdentifier("reader.quickSettings.scopeNotice")
+            }
+
             // 字号与字重（加粗/变细）统一控制区
             VStack(spacing: 10) {
                 ReaderTypographyStepperRow(title: "字号", value: fontSize,
@@ -858,9 +887,18 @@ struct ReaderTypographyStepperRow: View {
     let onCommit: (Double) -> Void
     let onEditingChanged: (Bool) -> Void
     var accessibilityLabelText: String? = nil
+    var customInputRange: ClosedRange<Double>? = nil
+
+    @State private var isCustomInputExpanded = false
+    @State private var customInputText = ""
+    @FocusState private var isCustomInputFocused: Bool
+
+    private var effectiveRange: ClosedRange<Double> {
+        customInputRange ?? range
+    }
 
     private var canDecrease: Bool {
-        value > range.lowerBound + 0.001
+        value > effectiveRange.lowerBound + 0.001
     }
 
     private var canIncrease: Bool {
@@ -911,66 +949,180 @@ struct ReaderTypographyStepperRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            Text(title)
-                .appChromeFont(size: 15, weight: .regular)
-                .foregroundStyle(titleTint)
-
-            Spacer()
-
-            Text(valueText)
-                .accessibilityIdentifier("reader.typography.value.\(title)")
-                .appChromeFont(size: 15, weight: .regular)
-                .monospacedDigit()
-                .foregroundStyle(valueTint)
-                .frame(minWidth: 40, alignment: .trailing)
-                .padding(.trailing, 16)
-
+        VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Button {
-                    adjust(by: -step)
-                } label: {
-                    Image(systemName: "minus")
-                        .appChromeFont(size: 13, weight: .semibold)
-                        .foregroundStyle(canDecrease ? stepperIconTint : stepperIconTint.opacity(0.25))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .disabled(!canDecrease)
-                .buttonStyle(.plain)
-                .accessibilityLabel("减少\(accessibilityLabelText ?? title)")
+                Text(title)
+                    .appChromeFont(size: 15, weight: .regular)
+                    .foregroundStyle(titleTint)
 
-                Rectangle()
-                    .fill(stepperDividerTint)
-                    .frame(width: 0.5, height: 18)
+                Spacer()
 
-                Button {
-                    adjust(by: step)
-                } label: {
-                    Image(systemName: "plus")
-                        .appChromeFont(size: 13, weight: .semibold)
-                        .foregroundStyle(canIncrease ? stepperIconTint : stepperIconTint.opacity(0.25))
-                        .frame(width: 44, height: 44)
+                if customInputRange != nil {
+                    Button {
+                        AppHaptics.light()
+                        if isCustomInputExpanded {
+                            isCustomInputFocused = false
+                            isCustomInputExpanded = false
+                        } else {
+                            customInputText = valueText
+                            isCustomInputExpanded = true
+                            isCustomInputFocused = true
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(valueText)
+                                .accessibilityIdentifier("reader.typography.value.\(title)")
+                                .appChromeFont(size: 15, weight: .medium)
+                                .monospacedDigit()
+                            Image(systemName: "pencil")
+                                .appChromeFont(size: 10, weight: .semibold)
+                        }
+                        .foregroundStyle(ReaderSettingsStyle.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(ReadingChromeStyle.onChrome(isCustomInputExpanded ? 0.14 : 0.08))
+                        )
                         .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 12)
+                    .accessibilityLabel("自定义输入\(accessibilityLabelText ?? title)")
+                    .accessibilityValue(valueText)
+                    .accessibilityIdentifier("reader.typography.customInputToggle.\(title)")
+                } else {
+                    Text(valueText)
+                        .accessibilityIdentifier("reader.typography.value.\(title)")
+                        .appChromeFont(size: 15, weight: .regular)
+                        .monospacedDigit()
+                        .foregroundStyle(valueTint)
+                        .frame(minWidth: 40, alignment: .trailing)
+                        .padding(.trailing, 16)
                 }
-                .disabled(!canIncrease)
-                .buttonStyle(.plain)
-                .accessibilityLabel("增加\(accessibilityLabelText ?? title)")
+
+                HStack(spacing: 0) {
+                    Button {
+                        adjust(by: -step)
+                    } label: {
+                        Image(systemName: "minus")
+                            .appChromeFont(size: 13, weight: .semibold)
+                            .foregroundStyle(canDecrease ? stepperIconTint : stepperIconTint.opacity(0.25))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(!canDecrease)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("减少\(accessibilityLabelText ?? title)")
+
+                    Rectangle()
+                        .fill(stepperDividerTint)
+                        .frame(width: 0.5, height: 18)
+
+                    Button {
+                        adjust(by: step)
+                    } label: {
+                        Image(systemName: "plus")
+                            .appChromeFont(size: 13, weight: .semibold)
+                            .foregroundStyle(canIncrease ? stepperIconTint : stepperIconTint.opacity(0.25))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(!canIncrease)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("增加\(accessibilityLabelText ?? title)")
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(stepperBackground)
+                )
             }
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(stepperBackground)
-            )
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+
+            if isCustomInputExpanded, let inputRange = customInputRange {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        TextField(
+                            "输入 \(Int(inputRange.lowerBound))~\(Int(inputRange.upperBound))",
+                            text: $customInputText
+                        )
+                        .focused($isCustomInputFocused)
+                        .keyboardType(.numbersAndPunctuation)
+                        .submitLabel(.done)
+                        .appChromeFont(size: 14, weight: .medium)
+                        .monospacedDigit()
+                        .foregroundStyle(titleTint)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(ReadingChromeStyle.onChrome(0.08))
+                        )
+                        .onSubmit {
+                            commitCustomInput(in: inputRange)
+                        }
+                        .accessibilityIdentifier("reader.typography.customInputField.\(title)")
+
+                        Button("取消") {
+                            isCustomInputFocused = false
+                            isCustomInputExpanded = false
+                        }
+                        .appChromeFont(size: 13, weight: .medium)
+                        .foregroundStyle(ReadingChromeStyle.onChrome(0.62))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 34)
+                        .buttonStyle(.plain)
+
+                        Button("确定") {
+                            commitCustomInput(in: inputRange)
+                        }
+                        .appChromeFont(size: 13, weight: .semibold)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 34)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(ReaderSettingsStyle.accent)
+                        )
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("reader.typography.customInputConfirm.\(title)")
+                    }
+
+                    Text("支持自定义输入 \(Int(inputRange.lowerBound))~\(Int(inputRange.upperBound))，步进调节上限 \(Int(range.upperBound))。")
+                        .appChromeFont(size: 11)
+                        .foregroundStyle(ReadingChromeStyle.onChrome(0.5))
+                }
+                .padding(.bottom, 10)
+            }
         }
-        .frame(minHeight: 52)
-        .contentShape(Rectangle())
         .accessibilityElement(children: .contain)
         .accessibilityValue(valueText)
     }
 
+    private func commitCustomInput(in inputRange: ClosedRange<Double>) {
+        defer {
+            isCustomInputFocused = false
+            isCustomInputExpanded = false
+        }
+        guard let parsed = ReaderNumericValueField.parse(customInputText) else {
+            return
+        }
+        let snapped = ReaderNumericValueField.snapped(parsed, range: inputRange, step: step)
+        guard snapped != value else { return }
+        AppHaptics.light()
+        onEditingChanged(true)
+        onCommit(snapped)
+        onEditingChanged(false)
+    }
+
     private func adjust(by delta: Double) {
         AppHaptics.light()
-        let next = InkSliderValuePolicy.stepped(value + delta, in: range, step: step)
+        let upper = max(range.upperBound, value.isFinite ? value : range.upperBound)
+        let adjustRange: ClosedRange<Double> = delta > 0
+            ? range
+            : effectiveRange.lowerBound...upper
+        let next = InkSliderValuePolicy.stepped(value + delta, in: adjustRange, step: step)
         guard next != value else { return }
         onEditingChanged(true)
         onCommit(next)
@@ -1424,10 +1576,6 @@ struct ReaderTypographyAdjustmentRows: View {
         selectedSection?.wrappedValue ?? internalSection
     }
 
-    private var isPerBookAppearance: Bool {
-        preferences.isPerBookAppearanceEnabled
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             if selectedSection == nil {
@@ -1435,13 +1583,12 @@ struct ReaderTypographyAdjustmentRows: View {
                     .padding(.top, 10)
                     .padding(.bottom, 4)
             }
-            if isPerBookAppearance {
-                Text("当前书籍已启用独立外观，排版修改仅对本书生效。")
-                    .appChromeFont(size: 11)
-                    .foregroundStyle(ReaderSettingsStyle.accent)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 8)
-            }
+            Text(preferences.activeEditingScopeNotice)
+                .appChromeFont(size: 11)
+                .foregroundStyle(preferences.isBookAppearanceEnabled ? ReaderSettingsStyle.accent : ReadingChromeStyle.onChrome(0.55))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 8)
+                .accessibilityIdentifier("reader.typography.scopeNotice")
             switch activeSection {
             case .body:
                 bodyTypographySection
@@ -1472,7 +1619,7 @@ struct ReaderTypographyAdjustmentRows: View {
                 dialogueHighlightUpgrade
             }
         }
-        sectionTitle(isPerBookAppearance ? "正文（仅本书）" : "正文")
+        sectionTitle("正文（\(preferences.activeEditingScopeLabel)）")
         Picker("正文对齐", selection: $preferences.alignmentRaw) {
             Text("左对齐").tag(0)
             Text("居中").tag(1)
@@ -1499,7 +1646,7 @@ struct ReaderTypographyAdjustmentRows: View {
 
     @ViewBuilder
     private var titleTypographySection: some View {
-        sectionTitle(isPerBookAppearance ? "标题（仅本书）" : "标题")
+        sectionTitle("标题（\(preferences.activeEditingScopeLabel)）")
         Picker("标题对齐", selection: $preferences.titleAlignmentRaw) {
             Text("靠左").tag(0)
             Text("居中").tag(1)
@@ -1511,7 +1658,13 @@ struct ReaderTypographyAdjustmentRows: View {
         row("标题大小（相对正文）", \.titleFontSizeOffset, ReaderTypographyLimits.titleFontSizeOffset)
         row("标题字重", \.titleFontWeight, 0...6)
         row("标题行距", \.titleLineSpacing, 0...24)
-        row("标题段距", \.titleParagraphSpacing, 0...28)
+        row(
+            "标题段距",
+            \.titleParagraphSpacing,
+            ReaderTypographyLimits.titleParagraphSpacingSlider,
+            step: ReaderTypographyLimits.titleParagraphSpacingStep,
+            customInputRange: ReaderTypographyLimits.titleParagraphSpacingInput
+        )
         row("标题字距", \.titleWordSpacing, ReaderTypographyLimits.wordSpacing, step: 0.5)
     }
 
@@ -1632,11 +1785,23 @@ struct ReaderTypographyAdjustmentRows: View {
             .padding(.bottom, 6)
     }
 
-    private func row(_ title: String, _ keyPath: ReferenceWritableKeyPath<ReaderPreferencesStore, Double>,
-                     _ range: ClosedRange<Double>, step: Double = 1) -> some View {
-        ReaderTypographyStepperRow(title: title, value: preferences[keyPath: keyPath], range: range, step: step,
-            onCommit: { preferences[keyPath: keyPath] = $0 }, onEditingChanged: preferences.setTypographyEditing)
-            .overlay(alignment: .bottom) { ReaderSettingsDivider() }
+    private func row(
+        _ title: String,
+        _ keyPath: ReferenceWritableKeyPath<ReaderPreferencesStore, Double>,
+        _ range: ClosedRange<Double>,
+        step: Double = 1,
+        customInputRange: ClosedRange<Double>? = nil
+    ) -> some View {
+        ReaderTypographyStepperRow(
+            title: title,
+            value: preferences[keyPath: keyPath],
+            range: range,
+            step: step,
+            onCommit: { preferences[keyPath: keyPath] = $0 },
+            onEditingChanged: preferences.setTypographyEditing,
+            customInputRange: customInputRange
+        )
+        .overlay(alignment: .bottom) { ReaderSettingsDivider() }
     }
 }
 

@@ -62,6 +62,67 @@ enum ReaderAppearanceError: LocalizedError {
     }
 }
 
+struct ReaderThemeReferenceReport: Equatable, Sendable {
+    let storageIndex: Int
+    let usesDefaultTheme: Bool
+    let usesGlobalDay: Bool
+    let usesGlobalNight: Bool
+    let bookDayIDs: [String]
+    let bookNightIDs: [String]
+
+    var isReferenced: Bool {
+        usesDefaultTheme || usesGlobalDay || usesGlobalNight || !bookDayIDs.isEmpty || !bookNightIDs.isEmpty
+    }
+
+    var affectedBookIDs: [String] {
+        Array(Set(bookDayIDs).union(bookNightIDs)).sorted()
+    }
+
+    func referenceDescriptions(bookTitleResolver: ((String) -> String?)? = nil) -> [String] {
+        var items: [String] = []
+        if usesDefaultTheme {
+            items.append(String(localized: "默认背景"))
+        }
+        if usesGlobalDay {
+            items.append(String(localized: "全局白天方案"))
+        }
+        if usesGlobalNight {
+            items.append(String(localized: "全局夜间方案"))
+        }
+        let books = affectedBookIDs
+        if !books.isEmpty {
+            let resolvedNames: [String] = books.compactMap { bookID in
+                guard let title = bookTitleResolver?(bookID)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !title.isEmpty else { return nil }
+                return "《\(title)》"
+            }
+            let variantNote: String
+            if !bookDayIDs.isEmpty && !bookNightIDs.isEmpty {
+                variantNote = "白天/夜间"
+            } else if !bookDayIDs.isEmpty {
+                variantNote = "白天"
+            } else {
+                variantNote = "夜间"
+            }
+            if !resolvedNames.isEmpty {
+                let preview = resolvedNames.prefix(3).joined(separator: "、")
+                let needsCountSuffix = resolvedNames.count > 3 || resolvedNames.count < books.count
+                let suffix = needsCountSuffix ? "等 \(books.count) 本书" : ""
+                items.append("单书\(variantNote)方案（\(preview)\(suffix)）")
+            } else {
+                items.append("单书\(variantNote)方案（共 \(books.count) 本书）")
+            }
+        }
+        return items
+    }
+
+    func confirmationMessage(themeTitle: String, bookTitleResolver: ((String) -> String?)? = nil) -> String {
+        let items = referenceDescriptions(bookTitleResolver: bookTitleResolver)
+        let list = items.map { "• \($0)" }.joined(separator: "\n")
+        return "「\(themeTitle)」正被以下阅读设置引用：\n\(list)\n\n删除后将恢复为默认背景，是否继续删除？"
+    }
+}
+
 enum ReaderAppearanceColor {
     static func normalized(_ value: String) throws -> String {
         var hex = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -531,13 +592,143 @@ final class ReaderAppearanceLibrary: ObservableObject {
         return theme
     }
 
-    func deleteTheme(_ theme: ReaderImportedTheme, selectedIndex: Int) throws {
-        guard theme.storageIndex != selectedIndex, defaults.integer(forKey: "reader.theme.index") != theme.storageIndex else {
-            throw ReaderAppearanceError.invalid("不能删除正在使用的主题，请先切换主题。")
+    static let defaultDayFallbackThemeIndex = 12
+    static let defaultNightFallbackThemeIndex = 11
+
+    func themeReferences(for theme: ReaderImportedTheme, selectedIndex: Int? = nil) -> ReaderThemeReferenceReport {
+        let target = theme.storageIndex
+        let storedDefaultIndex = defaults.object(forKey: ReaderPreferencesStore.themeIndexStorageKey) as? Int
+        let usesStoredDefault = storedDefaultIndex == target
+
+        var usesGlobalDay = false
+        var usesGlobalNight = false
+        if let global = ReaderPreferencesStore.decodeAppearanceProfile(
+            defaults: defaults,
+            key: ReaderPreferencesStore.globalAppearanceStorageKey
+        ) {
+            usesGlobalDay = global.day.themeIndex == target
+            usesGlobalNight = global.night.themeIndex == target
         }
+
+        let prefix = ReaderPreferencesStore.bookAppearanceStoragePrefix
+        var bookDayIDs: [String] = []
+        var bookNightIDs: [String] = []
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+            guard let profile = ReaderPreferencesStore.decodeAppearanceProfile(defaults: defaults, key: key) else {
+                continue
+            }
+            let bookID = String(key.dropFirst(prefix.count))
+            if profile.day.themeIndex == target {
+                bookDayIDs.append(bookID)
+            }
+            if profile.night.themeIndex == target {
+                bookNightIDs.append(bookID)
+            }
+        }
+        bookDayIDs.sort()
+        bookNightIDs.sort()
+
+        let hasPersistedReference = usesStoredDefault || usesGlobalDay || usesGlobalNight
+            || !bookDayIDs.isEmpty || !bookNightIDs.isEmpty
+        let usesDefaultTheme = usesStoredDefault || (!hasPersistedReference && selectedIndex == target)
+
+        return ReaderThemeReferenceReport(
+            storageIndex: target,
+            usesDefaultTheme: usesDefaultTheme,
+            usesGlobalDay: usesGlobalDay,
+            usesGlobalNight: usesGlobalNight,
+            bookDayIDs: bookDayIDs,
+            bookNightIDs: bookNightIDs
+        )
+    }
+
+    func deleteTheme(_ theme: ReaderImportedTheme, selectedIndex: Int) throws {
+        let report = themeReferences(for: theme, selectedIndex: selectedIndex)
+        guard !report.isReferenced else {
+            throw ReaderAppearanceError.invalid("该自定义背景正被阅读方案或默认背景使用，请确认清理引用后再删除。")
+        }
+        try removeThemeFromManifestAndDisk(theme)
+    }
+
+    @discardableResult
+    func deleteThemeClearingReferences(_ theme: ReaderImportedTheme) throws -> ReaderThemeReferenceReport {
+        guard loadError == nil else { throw ReaderAppearanceError.invalid(loadError!) }
+        let report = themeReferences(for: theme)
+        let target = theme.storageIndex
+        let defaultFallback = theme.option.isDark
+            ? Self.defaultNightFallbackThemeIndex
+            : Self.defaultDayFallbackThemeIndex
+
+        if (defaults.object(forKey: ReaderPreferencesStore.themeIndexStorageKey) as? Int) == target {
+            defaults.set(defaultFallback, forKey: ReaderPreferencesStore.themeIndexStorageKey)
+        }
+        if (defaults.object(forKey: ReaderPreferencesStore.previousThemeIndexStorageKey) as? Int) == target {
+            defaults.removeObject(forKey: ReaderPreferencesStore.previousThemeIndexStorageKey)
+        }
+        if (defaults.object(forKey: ReaderPreferencesStore.preferredNightThemeStorageKey) as? Int) == target {
+            defaults.removeObject(forKey: ReaderPreferencesStore.preferredNightThemeStorageKey)
+        }
+
+        if var global = ReaderPreferencesStore.decodeAppearanceProfile(
+            defaults: defaults,
+            key: ReaderPreferencesStore.globalAppearanceStorageKey
+        ) {
+            var changed = false
+            if global.day.themeIndex == target {
+                global.day.themeIndex = Self.defaultDayFallbackThemeIndex
+                changed = true
+            }
+            if global.night.themeIndex == target {
+                global.night.themeIndex = Self.defaultNightFallbackThemeIndex
+                changed = true
+            }
+            if changed {
+                let data = try JSONEncoder().encode(global)
+                guard let json = String(data: data, encoding: .utf8) else {
+                    throw ReaderAppearanceError.invalid("无法更新全局阅读方案。")
+                }
+                defaults.set(json, forKey: ReaderPreferencesStore.globalAppearanceStorageKey)
+                ReaderPreferencesStore.notifyGlobalAppearanceUpdated(global, in: defaults)
+            }
+        }
+
+        let prefix = ReaderPreferencesStore.bookAppearanceStoragePrefix
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+            guard var profile = ReaderPreferencesStore.decodeAppearanceProfile(defaults: defaults, key: key) else {
+                continue
+            }
+            var changed = false
+            if profile.day.themeIndex == target {
+                profile.day.themeIndex = Self.defaultDayFallbackThemeIndex
+                changed = true
+            }
+            if profile.night.themeIndex == target {
+                profile.night.themeIndex = Self.defaultNightFallbackThemeIndex
+                changed = true
+            }
+            if changed {
+                let data = try JSONEncoder().encode(profile)
+                defaults.set(data, forKey: key)
+                let bookID = String(key.dropFirst(prefix.count))
+                ReaderPreferencesStore.notifyBookAppearanceUpdated(profile, bookID: bookID, in: defaults)
+            }
+        }
+
+        ReaderPreferencesStore.notifyThemeRemoved(
+            removedIndex: target,
+            fallbackIndex: defaultFallback,
+            in: defaults
+        )
+
+        try removeThemeFromManifestAndDisk(theme)
+        return report
+    }
+
+    private func removeThemeFromManifestAndDisk(_ theme: ReaderImportedTheme) throws {
         try save(fonts: fonts, themes: themes.filter { $0.id != theme.id }, nextIndex: nextThemeIndex)
         if let fileName = theme.imageFileName {
             imageCache.removeObject(forKey: fileName as NSString)
+            dimmedImageCache.removeAllObjects()
             let url = try resourceURL(fileName)
             if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
         }

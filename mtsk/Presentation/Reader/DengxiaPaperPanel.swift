@@ -10,6 +10,7 @@ struct DengxiaPaperPanel: View {
     let plain: [ReaderThemeOption]
     let imported: [ReaderThemeOption]
     let onSelect: (ReaderThemeOption) -> Void
+    var scopeNotice: String? = nil
     var onError: ((String) -> Void)? = nil
 
     enum Tab: String, CaseIterable, Identifiable {
@@ -30,6 +31,8 @@ struct DengxiaPaperPanel: View {
     @State private var paywallFeature: PremiumFeature?
     @State private var importTask: Task<Void, Never>?
     @State private var busy = false
+    @State private var pendingDeleteTheme: ReaderImportedTheme?
+    @State private var pendingDeleteReport: ReaderThemeReferenceReport?
 
     private var currentTab: Tab {
         if let tab { return tab }
@@ -60,6 +63,14 @@ struct DengxiaPaperPanel: View {
             }
             .padding(3)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(ReadingChromeStyle.onChrome(0.05)))
+
+            if let scopeNotice, !scopeNotice.isEmpty {
+                Text(scopeNotice)
+                    .appChromeFont(size: 11.5)
+                    .foregroundStyle(ReadingChromeStyle.onChrome(0.62))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("reader.dengxia.paperPanel.scopeNotice")
+            }
 
             ScrollView(showsIndicators: false) {
                 LazyVGrid(columns: columns, spacing: 12) {
@@ -120,6 +131,35 @@ struct DengxiaPaperPanel: View {
             }
         }
         .premiumPaywallSheet(feature: $paywallFeature)
+        .alert(
+            "删除自定义背景",
+            isPresented: Binding(
+                get: { pendingDeleteTheme != nil },
+                set: {
+                    if !$0 {
+                        pendingDeleteTheme = nil
+                        pendingDeleteReport = nil
+                    }
+                }
+            )
+        ) {
+            Button("取消", role: .cancel) {
+                pendingDeleteTheme = nil
+                pendingDeleteReport = nil
+            }
+            Button("确认删除", role: .destructive) {
+                guard let themeToDelete = pendingDeleteTheme else { return }
+                pendingDeleteTheme = nil
+                pendingDeleteReport = nil
+                do {
+                    try library.deleteThemeClearingReferences(themeToDelete)
+                } catch {
+                    onError?(error.localizedDescription)
+                }
+            }
+        } message: {
+            Text(pendingDeleteReport?.confirmationMessage(themeTitle: pendingDeleteTheme?.title ?? "") ?? "")
+        }
         .onDisappear { importTask?.cancel() }
     }
 
@@ -187,11 +227,7 @@ struct DengxiaPaperPanel: View {
                     }
                 }
                 Button("删除", role: .destructive) {
-                    do {
-                        try library.deleteTheme(customTheme, selectedIndex: selected.storageIndex)
-                    } catch {
-                        onError?(error.localizedDescription)
-                    }
+                    requestDeleteTheme(customTheme)
                 }
             }
         }
@@ -214,6 +250,20 @@ struct DengxiaPaperPanel: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("添加背景图片")
+    }
+
+    private func requestDeleteTheme(_ theme: ReaderImportedTheme) {
+        let report = library.themeReferences(for: theme, selectedIndex: selected.storageIndex)
+        if report.isReferenced {
+            pendingDeleteTheme = theme
+            pendingDeleteReport = report
+        } else {
+            do {
+                try library.deleteTheme(theme, selectedIndex: selected.storageIndex)
+            } catch {
+                onError?(error.localizedDescription)
+            }
+        }
     }
 
     private func performImportAction(_ action: @escaping @MainActor () async throws -> Void) {

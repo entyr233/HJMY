@@ -132,7 +132,8 @@ public struct MTSKChapterTitleBlock: Equatable {
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             context: nil
         )
-        let gap = max((bodyFontSize * gapRatio).rounded() + CGFloat(style.paragraphSpacing - standard.paragraphSpacing), 0)
+        let safeParagraphSpacing = ReaderTypographyLimits.safeTitleParagraphSpacing(style.paragraphSpacing)
+        let gap = max((bodyFontSize * gapRatio).rounded() + (safeParagraphSpacing - CGFloat(standard.paragraphSpacing)), 0)
         return MTSKChapterTitleBlock(text: trimmed, font: resolved.font, syntheticStrokeWidth: resolved.syntheticStrokeWidth,
                                      height: ceil(bounds.height) + gap, kern: kern, lineSpacing: lineSpacing, alignment: style.alignment)
     }
