@@ -236,6 +236,8 @@ struct RootView: View {
     @State private var quickGroupMoveTarget: QuickGroupMoveTarget?
     @State private var didBootstrap = false
     @State private var didCompleteBootstrap = false
+    @State private var didAttemptAutoResumeOnLaunch = false
+    @State private var autoResumeLaunchTask: Task<Void, Never>?
     @State private var pendingSpotlightIdentifier: String?
     @State private var pendingWidgetLink: ReadingWidgetLink?
     @State private var widgetOpeningTask: Task<Void, Never>?
@@ -1625,6 +1627,9 @@ struct RootView: View {
     }
 
     private func handleOpenURL(_ url: URL) {
+        autoResumeLaunchTask?.cancel()
+        autoResumeLaunchTask = nil
+        didAttemptAutoResumeOnLaunch = true
         if let link = ReadingWidgetLink(url: url) {
             widgetOpeningTask?.cancel()
             pendingWidgetLink = link
@@ -1794,18 +1799,115 @@ struct RootView: View {
 
     private func openPendingSpotlightItem() {
         openPendingWidgetItem()
-        guard didCompleteBootstrap, localBookLibrary.hasLoadedOnce, let identifier = pendingSpotlightIdentifier else { return }
-        pendingSpotlightIdentifier = nil
-        if let bookID = SpotlightBookIdentifier.onlineBookID(from: identifier) {
-            guard let item = bookshelfViewModel.books.first(where: { $0.bookID == bookID }) else {
-                appState.showToast(String(localized: "这本书可能已被移出书架"))
+        if didCompleteBootstrap, localBookLibrary.hasLoadedOnce, let identifier = pendingSpotlightIdentifier {
+            pendingSpotlightIdentifier = nil
+            autoResumeLaunchTask?.cancel()
+            autoResumeLaunchTask = nil
+            didAttemptAutoResumeOnLaunch = true
+            if let bookID = SpotlightBookIdentifier.onlineBookID(from: identifier) {
+                guard let item = bookshelfViewModel.books.first(where: { $0.bookID == bookID }) else {
+                    appState.showToast(String(localized: "这本书可能已被移出书架"))
+                    return
+                }
+                presentReaderRoute(bookID: item.bookID, sourceID: item.sourceID)
                 return
             }
-            presentReaderRoute(bookID: item.bookID, sourceID: item.sourceID)
+            if let bookID = SpotlightBookIdentifier.localBookID(from: identifier) {
+                openLocalBook(bookID: bookID)
+                return
+            }
+        }
+        resumeLastReadingOnLaunchIfNeeded()
+    }
+
+    private func resumeLastReadingOnLaunchIfNeeded() {
+        guard didCompleteBootstrap, localBookLibrary.hasLoadedOnce, !didAttemptAutoResumeOnLaunch else { return }
+        didAttemptAutoResumeOnLaunch = true
+
+        let hasPendingExternalNavigation = pendingWidgetLink != nil
+            || widgetOpeningTask != nil
+            || pendingSpotlightIdentifier != nil
+            || !externalSourceFiles.isEmpty
+            || externalSourceImportTask != nil
+        let hasActiveRoute = !navigationCoordinator.path.isEmpty
+            || navigationCoordinator.route != nil
+            || historyLocalReader != nil
+            || historyLocalOpeningBookID != nil
+            || readAloudSession.isFullPlayerPresented
+            || audioBookSession.isFullPlayerPresented
+
+        guard AutoResumeLastReadingPolicy.shouldResume(
+            isEnabled: UserDefaults.standard.bool(forKey: AutoResumeLastReadingPolicy.userDefaultsKey),
+            isUITesting: isUITesting,
+            hasPendingExternalNavigation: hasPendingExternalNavigation,
+            hasActiveRoute: hasActiveRoute
+        ) else {
             return
         }
-        if let bookID = SpotlightBookIdentifier.localBookID(from: identifier) {
-            openLocalBook(bookID: bookID)
+
+        autoResumeLaunchTask = Task { @MainActor in
+            defer { autoResumeLaunchTask = nil }
+            let online: ReadingProgressEntry?
+            do {
+                online = try await container.progressRepository.latestResumable()
+            } catch {
+                container.logger.log("auto resume online lookup failed: \(error.localizedDescription)", category: "bookshelf")
+                online = nil
+            }
+            let local: LocalBook?
+            do {
+                local = try await localBookLibrary.lastReadBook()
+            } catch {
+                container.logger.log("auto resume local lookup failed: \(error.localizedDescription)", category: "bookshelf")
+                local = nil
+            }
+            guard !Task.isCancelled else { return }
+            guard let target = AutoResumeLastReadingPolicy.selectTarget(
+                online: online,
+                localBookID: local?.id,
+                localLastReadAt: local?.lastReadAt
+            ) else {
+                return
+            }
+
+            let stillIdle = navigationCoordinator.path.isEmpty
+                && navigationCoordinator.route == nil
+                && historyLocalReader == nil
+                && historyLocalOpeningBookID == nil
+                && pendingWidgetLink == nil
+                && widgetOpeningTask == nil
+                && pendingSpotlightIdentifier == nil
+                && externalSourceFiles.isEmpty
+                && !readAloudSession.isFullPlayerPresented
+                && !audioBookSession.isFullPlayerPresented
+            guard stillIdle else { return }
+
+            switch target {
+            case .local(let bookID):
+                openLocalBook(bookID: bookID, replacingCurrent: false)
+            case .online(let entry):
+                let item = await container.fetchBookshelfUseCase.itemForResuming(entry)
+                guard !Task.isCancelled,
+                      navigationCoordinator.path.isEmpty,
+                      navigationCoordinator.route == nil,
+                      historyLocalReader == nil,
+                      historyLocalOpeningBookID == nil else {
+                    return
+                }
+                if readerDestinationKind(for: item) == .audio {
+                    audioBookSession.presentFullPlayer(
+                        with: bookshelfViewModel.makeAudioPlayerViewModel(
+                            for: item,
+                            isInBookshelf: entry.isInBookshelf
+                        )
+                    )
+                } else {
+                    widgetTrialItem = entry.isInBookshelf ? nil : item
+                    navigationCoordinator.present(
+                        .reader(bookID: entry.bookID, sourceID: item.sourceID, locator: entry.locator)
+                    )
+                }
+            }
         }
     }
 
