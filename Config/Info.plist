@@ -46,6 +46,8 @@
 				<string>mtsk</string>
 				<string>legado</string>
 				<string>yuedu</string>
+				<string>xiangse</string>
+				<string>xsreader</string>
 			</array>
 		</dict>
 	</array>
@@ -198,6 +200,8 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于在同一 Wi-Fi 下接收你上传的书籍和字体，以及访问你配置的局域网书源与 WebDAV 服务。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>用于扫描书源二维码以快速导入书源。</string>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.mtsk.webdav.backup.refresh</string>

@@ -22,6 +22,9 @@ struct SiteManagerReplicaView: View {
     @State private var isImportMenuPresented = false
     @State private var isLocalFilePickerPresented = false
     @State private var isURLImportPresented = false
+    @State private var isQRScannerPresented = false
+    @State private var hasClipboardURLHint = false
+    @State private var dismissedClipboardBanner = false
     @State private var importURLText = ""
     @State private var isImportPreviewPresented = false
     @State private var isEditingList = false
@@ -62,6 +65,39 @@ struct SiteManagerReplicaView: View {
 
                 // 宽屏上过滤栏与列表一起限制宽度并居中；手机上无变化。
                 VStack(spacing: 0) {
+                    if hasClipboardURLHint && !dismissedClipboardBanner {
+                        HStack(spacing: 10) {
+                            Image(systemName: "link.badge.plus")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(InkPaper.accent)
+                            Text("检测到剪贴板有链接，点击一键导入书源")
+                                .appFont(size: 12.5, weight: .medium)
+                                .foregroundStyle(InkPaper.ink)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Button("导入") {
+                                importFromClipboard()
+                            }
+                            .appFont(size: 12.5, weight: .semibold)
+                            .foregroundStyle(InkPaper.accent)
+                            Button {
+                                dismissedClipboardBanner = true
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(InkPaper.inkTertiary)
+                                    .frame(width: 24, height: 24)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(InkPaper.accentSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                    }
+
                     SiteManagerFilterPanel(
                         filterState: $filterState,
                         filterFormat: $filterFormat,
@@ -234,15 +270,38 @@ struct SiteManagerReplicaView: View {
             Text(disableRedundantMirrorsMessage)
         }
         .confirmationDialog("导入书源", isPresented: $isImportMenuPresented, titleVisibility: .visible) {
-            Button("从本地文件选择") {
-                isLocalFilePickerPresented = true
+            Button("扫码导入书源") {
+                isQRScannerPresented = true
+            }
+            Button("从剪贴板一键导入") {
+                importFromClipboard()
             }
             Button("从 URL 导入") {
                 isURLImportPresented = true
             }
+            Button("从本地文件选择") {
+                isLocalFilePickerPresented = true
+            }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("本地文件会复制到 App 内读取，可直接从“文件”里的本机/下载目录选择，不需要先上传 iCloud。")
+            Text("支持香色 (.xbs) 与阅读 (.json) 书源直链、一键导入链接、二维码扫描或本地文件导入。")
+        }
+        .sheet(isPresented: $isQRScannerPresented) {
+            SourceQRCodeScannerSheet { scannedText in
+                Task {
+                    showToast("正在解析二维码书源…")
+                    await viewModel.importFromScannedText(scannedText)
+                    if viewModel.importPreview != nil {
+                        presentImportPreviewAfterModalDismissal()
+                        showToast("已解析，请确认导入")
+                    } else {
+                        showToast(viewModel.notice?.message ?? "二维码书源解析失败")
+                    }
+                }
+            }
+        }
+        .onAppear {
+            probeClipboardForURL()
         }
         .sheet(isPresented: $isLocalFilePickerPresented) {
             LocalDocumentImportPicker(
@@ -888,6 +947,48 @@ struct SiteManagerReplicaView: View {
                 }
             }
         }
+    }
+
+    /// 仅探测剪贴板中是否包含 URL，不读取剪贴板正文，在 iOS 16+ 上不会触发系统粘贴权限弹窗。
+    private func probeClipboardForURL() {
+        #if canImport(UIKit)
+        UIPasteboard.general.detectPatterns(for: [.probableWebURL]) { result in
+            DispatchQueue.main.async {
+                if case .success(let patterns) = result, patterns.contains(.probableWebURL) {
+                    hasClipboardURLHint = true
+                } else {
+                    hasClipboardURLHint = false
+                }
+            }
+        }
+        #endif
+    }
+
+    private func importFromClipboard() {
+        #if canImport(UIKit)
+        guard let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            showToast("剪贴板为空")
+            return
+        }
+        guard SourceImportLinkParser.parse(raw) != nil else {
+            showToast("剪贴板未检测到有效的书源链接或 JSON")
+            return
+        }
+        dismissedClipboardBanner = true
+        Task {
+            showToast("正在解析剪贴板书源…")
+            await viewModel.importFromURL(raw)
+            if viewModel.importPreview != nil {
+                presentImportPreviewAfterModalDismissal()
+                showToast("已解析，请确认导入")
+            } else {
+                showToast(viewModel.notice?.message ?? "剪贴板书源导入失败")
+            }
+        }
+        #else
+        showToast("当前平台不支持剪贴板导入")
+        #endif
     }
 }
 

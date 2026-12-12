@@ -730,32 +730,52 @@ final class SourceLibraryViewModel: ObservableObject {
             presentFailure("请输入书源 URL。")
             return
         }
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              ["http", "https"].contains(scheme) else {
-            presentFailure("URL 格式不正确，需要 http 或 https 开头。")
+        guard let payload = SourceImportLinkParser.parse(trimmed) else {
+            presentFailure("链接格式不正确，支持 http(s) 书源链接（.xbs/.json）或 yuedu://、legado://、xiangse://、mtsk:// 导入链接。")
             return
         }
 
-        isImporting = true
-        defer { isImporting = false }
-
-        do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let httpResponse = response as? HTTPURLResponse,
-                  (200...299).contains(httpResponse.statusCode) else {
-                let status = (response as? HTTPURLResponse).map { String($0.statusCode) } ?? "non-http"
-                logger.log("url import failed: status=\(status) url=\(DiagnosticDescription.url(url.absoluteString))", category: "source")
-                clearPendingImportPreview()
-                presentFailure("URL 请求失败，请检查网络或链接。")
+        switch payload {
+        case .inlineJSON(let json):
+            isImporting = true
+            defer { isImporting = false }
+            do {
+                try await prepareImportPreview(rawData: Data(json.utf8), fileExtension: "json")
+            } catch {
+                logger.log("inline json import failed: \(error.localizedDescription)", category: "source")
+                presentFailure("书源解析失败：\(error.localizedDescription)")
+            }
+        case .remoteURL(let resolvedURLString):
+            guard let url = URL(string: resolvedURLString) else {
+                presentFailure("URL 格式不正确，需要 http 或 https 开头。")
                 return
             }
-            try await prepareImportPreview(rawData: data, fileExtension: url.pathExtension.isEmpty ? "json" : url.pathExtension)
-        } catch {
-            logger.log("url import failed: url=\(DiagnosticDescription.url(url.absoluteString)) error=\(DiagnosticDescription.error(error))", category: "source")
-            clearPendingImportPreview()
-            presentFailure("URL 导入失败：\(error.localizedDescription)")
+
+            isImporting = true
+            defer { isImporting = false }
+
+            do {
+                let (data, response) = try await URLSession.shared.data(from: url)
+                guard let httpResponse = response as? HTTPURLResponse,
+                      (200...299).contains(httpResponse.statusCode) else {
+                    let status = (response as? HTTPURLResponse).map { String($0.statusCode) } ?? "non-http"
+                    logger.log("url import failed: status=\(status) url=\(DiagnosticDescription.url(url.absoluteString))", category: "source")
+                    clearPendingImportPreview()
+                    presentFailure("URL 请求失败，请检查网络或链接。")
+                    return
+                }
+                let fileExt = SourceImportLinkParser.resolvedFileExtension(url: url, response: httpResponse, data: data)
+                try await prepareImportPreview(rawData: data, fileExtension: fileExt)
+            } catch {
+                logger.log("url import failed: url=\(DiagnosticDescription.url(url.absoluteString)) error=\(DiagnosticDescription.error(error))", category: "source")
+                clearPendingImportPreview()
+                presentFailure("URL 导入失败：\(error.localizedDescription)")
+            }
         }
+    }
+
+    func importFromScannedText(_ scannedText: String) async {
+        await importFromURL(scannedText)
     }
 
     func confirmImportPreview(selectedAliases: Set<String>) async {

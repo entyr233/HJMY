@@ -692,11 +692,16 @@ extension SourceBrowserViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = navigationAction.request.url else { return .allow }
 
-        switch url.scheme {
+        switch url.scheme?.lowercased() {
         case "http", "https":
+            if navigationAction.navigationType == .linkActivated,
+               SourceImportLinkParser.isDirectSourceFileURL(url) {
+                presentDirectSourceImportAlert(url)
+                return .cancel
+            }
             return .allow
-        case "legado", "yuedu":
-            // 对标 Android shouldOverrideUrlLoading 中的 legado:// yuedu:// 协议
+        case "legado", "yuedu", "xiangse", "xsreader", "mtsk":
+            // 对标 Android shouldOverrideUrlLoading 中的 legado:// yuedu:// 以及香色一键导入协议
             handleLegadoScheme(url)
             return .cancel
         default:
@@ -706,6 +711,32 @@ extension SourceBrowserViewController: WKNavigationDelegate {
                 return .cancel
             }
             return .allow
+        }
+    }
+
+    private func presentDirectSourceImportAlert(_ url: URL) {
+        let alert = UIAlertController(
+            title: "一键导入书源",
+            message: "检测到书源链接（\(url.lastPathComponent)），是否立即导入到书源管理？",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "导入", style: .default) { [weak self] _ in
+            self?.forwardSourceImportDeepLink(url)
+        })
+        present(alert, animated: true)
+    }
+
+    private func forwardSourceImportDeepLink(_ url: URL) {
+        let dispatch: @MainActor () -> Void = {
+            NotificationCenter.default.post(name: .mtskOpenAppDeepLink, object: url)
+        }
+        if presentingViewController != nil {
+            dismiss(animated: true) {
+                Task { @MainActor in dispatch() }
+            }
+        } else {
+            Task { @MainActor in dispatch() }
         }
     }
 
@@ -730,16 +761,30 @@ extension SourceBrowserViewController: WKNavigationDelegate {
             }
             return
         }
-        // 对标 Android startActivity<OnLineImportActivity>
-        emitLog("[sourceBrowser] 收到 legado/yuedu 协议: \(url.absoluteString)")
+        if SourceImportLinkParser.isSupportedDeepLink(url) {
+            emitLog("[sourceBrowser] 触发书源一键导入协议: \(url.absoluteString)")
+            let alert = UIAlertController(
+                title: "一键导入书源",
+                message: "检测到书源导入链接，是否立即下载并预览导入？",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "立即导入", style: .default) { [weak self] _ in
+                self?.forwardSourceImportDeepLink(url)
+            })
+            present(alert, animated: true)
+            return
+        }
+        // 兜底：其他未识别的 legado/yuedu 协议仍复制并交给系统
+        emitLog("[sourceBrowser] 收到外部协议: \(url.absoluteString)")
         UIPasteboard.general.string = url.absoluteString
         let alert = UIAlertController(
-            title: "检测到书源导入链接",
-            message: "已复制链接。可以尝试交给系统打开；如果系统未注册该协议，请回到书源管理页粘贴导入。",
+            title: "检测到外部导入链接",
+            message: "已复制链接。可以尝试交给系统打开，或回到书源管理页粘贴导入。",
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "打开导入链接", style: .default) { _ in
+        alert.addAction(UIAlertAction(title: "打开链接", style: .default) { _ in
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
         })
         present(alert, animated: true)
@@ -775,10 +820,10 @@ extension SourceBrowserViewController: WKNavigationDelegate {
     private func openBridgeURL(_ rawURL: String) {
         guard let url = URL(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = url.scheme?.lowercased(),
-              ["http", "https", "legado", "yuedu"].contains(scheme) else {
+              ["http", "https", "legado", "yuedu", "xiangse", "xsreader", "mtsk"].contains(scheme) else {
             return
         }
-        if scheme == "legado" || scheme == "yuedu" {
+        if scheme != "http" && scheme != "https" {
             handleLegadoScheme(url)
         } else {
             webView.load(URLRequest(url: url))

@@ -41,6 +41,7 @@ struct DiscoverSourcePickerView: View {
                         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                         .listRowBackground(Color.clear)
                     }
+                    .id(Self.topAnchor)
                 }
                 if sections.allSatisfy({ $0.sources.isEmpty }) {
                     SwiftUI.Section {
@@ -93,8 +94,9 @@ struct DiscoverSourcePickerView: View {
             }
             .listStyle(.insetGrouped)
             .inkScrollBackground()
-            .safeAreaInset(edge: .trailing, spacing: 0) {
+            .overlay(alignment: .trailing) {
                 sectionIndex(groups, proxy: proxy)
+                    .padding(.trailing, 2)
             }
             .onAppear {
                 guard !hasInitialScrolled else { return }
@@ -116,8 +118,35 @@ struct DiscoverSourcePickerView: View {
     private func sectionIndex(_ groups: [Section], proxy: ScrollViewProxy) -> some View {
         let indexed = groups.filter { $0.id != "pinned" }
         if indexed.count > 1 {
-            VStack(spacing: 0) {
+            VStack(spacing: 1) {
+                Button {
+                    scrollTask?.cancel()
+                    hasInitialScrolled = true
+                    withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) {
+                        if current != nil {
+                            proxy.scrollTo(Self.topAnchor, anchor: .top)
+                        } else if let first = groups.first {
+                            proxy.scrollTo(Self.sectionAnchor(first.id), anchor: .top)
+                        }
+                    }
+                } label: {
+                    Text("Top")
+                        .appFont(size: 10, weight: .semibold)
+                        .foregroundStyle(accent)
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("回到顶部")
+                .accessibilityIdentifier("discover.sourcePicker.section.top")
+
                 ForEach(indexed) { section in
+                    Text("|")
+                        .appFont(size: 9, weight: .regular)
+                        .foregroundStyle(InkPaper.secondaryStyle.opacity(0.45))
+                        .frame(height: 10)
+                        .accessibilityHidden(true)
+
                     Button {
                         scrollTask?.cancel()
                         hasInitialScrolled = true
@@ -129,9 +158,9 @@ struct DiscoverSourcePickerView: View {
                         }
                     } label: {
                         Text(section.title.prefix(1))
-                            .appFont(size: 13, weight: .medium)
+                            .appFont(size: 11.5, weight: .medium)
                             .foregroundStyle(accent)
-                            .frame(width: 36, height: 44)
+                            .frame(width: 24, height: 22)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -139,10 +168,12 @@ struct DiscoverSourcePickerView: View {
                     .accessibilityIdentifier("discover.sourcePicker.section.\(section.id)")
                 }
             }
+            .padding(.vertical, 6)
             .frame(maxHeight: .infinity)
         }
     }
 
+    private static let topAnchor = "discover-source-top"
     private static func sectionAnchor(_ id: String) -> String { "discover-source-section-" + id }
 
     static func grouped(_ sections: [Section], pinned: Set<String>) -> [Section] {

@@ -16,7 +16,7 @@ extension Notification.Name {
 enum RSSArticleNavigationPolicy {
     static func isLegadoScheme(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "legado" || scheme == "yuedu"
+        return SourceImportLinkParser.supportedDeepLinkSchemes.contains(scheme)
     }
 
     static func shouldOpenAppDeepLink(
@@ -24,7 +24,8 @@ enum RSSArticleNavigationPolicy {
         navigationType: WKNavigationType,
         isMainFrame: Bool
     ) -> Bool {
-        isLegadoScheme(url) && isMainFrame && navigationType == .linkActivated
+        let isImportable = isLegadoScheme(url) || SourceImportLinkParser.isDirectSourceFileURL(url)
+        return isImportable && isMainFrame && navigationType == .linkActivated
     }
 }
 
@@ -146,8 +147,8 @@ private struct RSSArticleWebView: UIViewRepresentable {
                !matchesAny(absolute, rawRules: whitelist) {
                 return .cancel
             }
-            if RSSArticleNavigationPolicy.isLegadoScheme(url) {
-                // 仅放行用户主动点击主文档里的 legado:// / yuedu:// 链接；
+            if RSSArticleNavigationPolicy.isLegadoScheme(url) || SourceImportLinkParser.isDirectSourceFileURL(url) {
+                // 仅放行用户主动点击主文档里的书源导入协议或 .xbs/.json 书源直链；
                 // 发布页里用于预加载的隐藏 <iframe src="legado://..."> 会被拦截，避免打开文章即误弹导入。
                 if RSSArticleNavigationPolicy.shouldOpenAppDeepLink(
                     url: url,

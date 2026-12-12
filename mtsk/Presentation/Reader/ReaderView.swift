@@ -1339,6 +1339,11 @@ private struct ReaderScreen: View {
                             guard allowsReaderSwipeUpExit else { return }
                             exitReader(reason: "swipeUpFromBottom")
                         },
+                        allowsCustomSwipeGestures: allowsCustomReaderSwipeGestures,
+                        onCustomSwipeGesture: { direction, action in
+                            guard allowsCustomReaderSwipeGestures else { return }
+                            handleCustomSwipeGesture(direction, action: action)
+                        },
                         onReadFromSelection: startReadAloudFromSelection,
                         annotations: annotationController.annotations,
                         onSelectionAction: handleReaderSelectionAction,
@@ -1650,6 +1655,61 @@ private struct ReaderScreen: View {
             popGestureMode: ReaderPopGestureMode(rawValue: popGestureType) ?? .always,
             turnPageType: readerPreferences.turnPageType
         )
+    }
+
+    /// 正文四向拉动自定义手势：仅在工具栏收起、无面板和无阻塞异常时启用。
+    private var allowsCustomReaderSwipeGestures: Bool {
+        barsHidden
+            && activePanel == nil
+            && renderedPanel == nil
+            && blockingIssue == nil
+            && !viewModel.isLoading
+            && !viewModel.isSwitchingSource
+            && !isPreparingReaderExport
+            && !didRequestReaderExit
+    }
+
+    private func handleCustomSwipeGesture(_ direction: ReaderSwipeDirection, action: ReaderSwipeGestureAction) {
+        guard action != .none else { return }
+        AppHaptics.light()
+        switch action {
+        case .none:
+            break
+        case .exitReader:
+            exitReader(reason: "customSwipe_\(direction.rawValue)")
+        case .toggleBookmark:
+            toggleBookmark()
+        case .addBookmark:
+            addBookmarkIfNeeded()
+        case .removeBookmark:
+            removeBookmarkIfPresent()
+        case .openCatalog:
+            openPanel(.catalog)
+        case .openSourceSwitch:
+            openPanel(.sourceSwitch)
+        case .toggleNightMode:
+            toggleReaderNightTheme()
+        case .toggleReadAloud:
+            chooseListeningMode { startReadAloudDefault(); openPanel(.speech) }
+        case .toggleMenu:
+            toggleChrome()
+        }
+    }
+
+    private func addBookmarkIfNeeded() {
+        if isBookmarked {
+            Task { await showToast("当前章节已在书签中") }
+            return
+        }
+        toggleBookmark()
+    }
+
+    private func removeBookmarkIfPresent() {
+        if !isBookmarked {
+            Task { await showToast("当前章节暂无书签") }
+            return
+        }
+        toggleBookmark()
     }
 
     private var allowsReaderBackGesture: Bool {
@@ -6541,6 +6601,7 @@ private struct ReaderScreen: View {
 
 struct ReaderPagingPanel: View {
     @State private var showsTapZoneEditor = false
+    @State private var showsSwipeGestureEditor = false
     let progress: Double
     let totalPages: Int
     let currentPage: Int
@@ -6653,6 +6714,19 @@ struct ReaderPagingPanel: View {
                 )
                 .accessibilityIdentifier("reader.tapZones.settings")
                 .sheet(isPresented: $showsTapZoneEditor) { ReaderTapZoneEditor() }
+                ReaderSettingsVerticalDivider()
+                pagingModeButton(
+                    title: "手势",
+                    subtitle: "自定义",
+                    isSelected: false,
+                    action: { showsSwipeGestureEditor = true }
+                )
+                .accessibilityIdentifier("reader.swipeGestures.settings")
+                .sheet(isPresented: $showsSwipeGestureEditor) {
+                    CompatibleNavigationRoot {
+                        ReaderSwipeGestureEditor(showsDoneButton: true)
+                    }
+                }
             }
             .padding(.horizontal, AppSpacing.compact)
             .padding(.vertical, AppSpacing.compact)

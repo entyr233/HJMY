@@ -71,6 +71,8 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
     var defersAdjacentPagination: Bool = false
     var allowsSwipeUpExit: Bool = false
     var onSwipeUpExit: () -> Void = {}
+    var allowsCustomSwipeGestures: Bool = false
+    var onCustomSwipeGesture: (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void = { _, _ in }
     var onReadFromSelection: ((ReaderRoleSelection, String) -> Void)? = nil
     var annotations: [BookAnnotationEntry] = []
     var onSelectionAction: ((ReaderSelectionActionContext, String) -> Void)? = nil
@@ -137,6 +139,8 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         defersAdjacentPagination: Bool = false,
         allowsSwipeUpExit: Bool = false,
         onSwipeUpExit: @escaping () -> Void = {},
+        allowsCustomSwipeGestures: Bool = false,
+        onCustomSwipeGesture: @escaping (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void = { _, _ in },
         onReadFromSelection: ((ReaderRoleSelection, String) -> Void)? = nil,
         annotations: [BookAnnotationEntry] = [],
         onSelectionAction: ((ReaderSelectionActionContext, String) -> Void)? = nil,
@@ -202,6 +206,8 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         self.onSelectText = onSelectText
         self.allowsSwipeUpExit = allowsSwipeUpExit
         self.onSwipeUpExit = onSwipeUpExit
+        self.allowsCustomSwipeGestures = allowsCustomSwipeGestures
+        self.onCustomSwipeGesture = onCustomSwipeGesture
         self.onReadFromSelection = onReadFromSelection
         self.annotations = annotations
         self.onSelectionAction = onSelectionAction
@@ -445,6 +451,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         host.themeBackgroundColor = UIColor(backgroundColor)
         host.isChromeVisible = isChromeVisible
         host.allowsSwipeUpExit = allowsSwipeUpExit
+        host.allowsCustomSwipeGestures = allowsCustomSwipeGestures
         host.pageInfoVisibility = pageInfoVisibility
         host.widgetInsets = widgetInsets
         host.pageInfoSnapshot = pageInfoSnapshot
@@ -605,6 +612,16 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         func readerHostDidRequestSwipeUpExit(_ host: MTSKReaderEngineHostViewController) {
             DispatchQueue.main.async {
                 self.parent.onSwipeUpExit()
+            }
+        }
+
+        func readerHost(
+            _ host: MTSKReaderEngineHostViewController,
+            didTriggerSwipeGesture direction: ReaderSwipeDirection,
+            action: ReaderSwipeGestureAction
+        ) {
+            DispatchQueue.main.async {
+                self.parent.onCustomSwipeGesture(direction, action)
             }
         }
 

@@ -468,6 +468,10 @@ private struct ReaderSettingsPage: View {
 
             Section("交互") {
                 Toggle("长按选择文字", isOn: $longPressSelectText)
+                NavigationLink("手势操作（上拉 / 下拉 / 左拉 / 右拉）") {
+                    ReaderSwipeGestureEditor()
+                }
+                .accessibilityIdentifier("reader.settings.swipeGestures")
                 Toggle("显示阅读提示按钮", isOn: Binding(
                     get: { !hidesReaderTutorial },
                     set: { hidesReaderTutorial = !$0 }

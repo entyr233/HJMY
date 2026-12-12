@@ -256,7 +256,7 @@ extension InkChrome {
     })
 }
 
-/// 新版阅读器底栏里的一个纯图标按钮（微信读书式，无文字）；选中时朱砂色。
+/// 新版阅读器底栏按钮（图标 + 下方文字标签，向香色闺阁靠齐）；选中时高亮。
 struct InkReaderBarIcon: View {
     let systemImage: String?
     var text: String? = nil
@@ -269,15 +269,22 @@ struct InkReaderBarIcon: View {
             AppHaptics.light()
             action()
         } label: {
-            Group {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: ReaderChromeAppearanceKind.active.barIconSize,
-                                      weight: ReaderChromeAppearanceKind.active.barIconWeight))
-                } else if let text {
-                    Text(text)
-                        .appChromeFont(size: 25, weight: .regular)
+            VStack(spacing: 3) {
+                Group {
+                    if let systemImage {
+                        Image(systemName: systemImage)
+                            .font(.system(size: min(ReaderChromeAppearanceKind.active.barIconSize, 19),
+                                          weight: isSelected ? .semibold : ReaderChromeAppearanceKind.active.barIconWeight))
+                    } else if let text {
+                        Text(text)
+                            .appChromeFont(size: 19, weight: isSelected ? .semibold : .medium)
+                    }
                 }
+                .frame(height: 22)
+
+                Text(accessibilityLabel)
+                    .appChromeFont(size: 11, weight: isSelected ? .semibold : .regular)
+                    .lineLimit(1)
             }
             .foregroundStyle(isSelected ? InkReader.accent : ReadingChromeStyle.onChrome(0.78))
             .frame(maxWidth: .infinity, minHeight: 50)
