@@ -572,7 +572,7 @@ import UIKit
                     Toggle(ComicReaderSettings.titles[ComicReaderSettings.Key.showScrollIndicator] ?? "", isOn: $settings.showScrollIndicator)
                 }
             }
-            .navigationTitle("设置")
+            .navigationTitle("漫画阅读")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

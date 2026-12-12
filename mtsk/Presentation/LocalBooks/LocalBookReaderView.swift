@@ -23,6 +23,8 @@ struct LocalBookReaderView: View {
     @State private var originalPresented = false
     @State private var tutorialPresented = false
     @State private var showsSwipeGestureEditor = false
+    @State private var showsTapZoneEditor = false
+    @AppStorage("tr_useLongPress") private var longPressSelectText = true
     @ObservedObject private var speechSession = ReadAloudSessionStore.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.bookCloseAction) private var bookCloseAction
@@ -52,7 +54,7 @@ struct LocalBookReaderView: View {
     @State private var visiblePageCount = 1
     @State private var currentPageUTF16Length = 1
     @State private var previousIdleTimer = false
-    private enum Panel { case contents, settings, layout, fonts, theme, paging, more }
+    private enum Panel { case contents, settings, layout, fonts, theme, paging, interaction, more }
     @State private var pdf: PDFDocument?
     @State private var pdfOutline: [PDFOutlineRow] = []
     @State private var loadingError: String?
@@ -278,7 +280,7 @@ struct LocalBookReaderView: View {
                         ScrollView { panelContent(panel) }
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: min(geometry.size.height * 0.72, panel == .settings ? 368 : (panel == .more ? 314 : 480)))
+                    .frame(height: panelHeight(for: panel, viewportHeight: geometry.size.height))
                     .padding(.bottom, safeBottom)
                     .modifier(InkPanelCardShell())
                     .accessibilityIdentifier("local.reader.panel")
@@ -506,6 +508,9 @@ struct LocalBookReaderView: View {
                     }
                 )
             }
+        }
+        .sheet(isPresented: $showsTapZoneEditor) {
+            ReaderTapZoneEditor()
         }
         .task(id: locationKey) {
             guard !catalogWasRebuilt else { return }
@@ -1052,14 +1057,14 @@ struct LocalBookReaderView: View {
         }
     }
     @ViewBuilder private func panelHeader(_ target: Panel) -> some View {
-        if target != .settings {
+        if target != .settings && target != .more {
             ReaderDrawerHeader(title: panelTitle(target)) { open(.settings) }
         } else {
         HStack {
-            Button { target == .settings || target == .contents ? closePanel() : open(.settings) } label: {
-                Image(systemName: target == .contents || target == .settings ? "xmark" : "chevron.left")
+            Button { closePanel() } label: {
+                Image(systemName: "xmark")
                     .frame(width: 44, height: 44)
-            }.accessibilityLabel(target == .contents || target == .settings ? "关闭" : "返回设置")
+            }.accessibilityLabel("关闭")
             Spacer()
             Text(panelTitle(target)).appChromeFont(size: 16, weight: .medium)
             Spacer()
@@ -1068,6 +1073,17 @@ struct LocalBookReaderView: View {
         .overlay(alignment: .bottom) { ReaderSettingsDivider() }
         }
     }
+    private func panelHeight(for target: Panel, viewportHeight: CGFloat) -> CGFloat {
+        let preferred: CGFloat
+        switch target {
+        case .settings: preferred = 368
+        case .interaction: preferred = 340
+        case .more: preferred = usesPDFImageLayout ? 314 : 248
+        case .contents, .layout, .fonts, .theme, .paging: preferred = 480
+        }
+        return min(viewportHeight * 0.72, preferred)
+    }
+
     private func panelTitle(_ target: Panel) -> String {
         switch target {
         case .contents: return "目录"
@@ -1076,6 +1092,7 @@ struct LocalBookReaderView: View {
         case .fonts: return "字体"
         case .theme: return "主题"
         case .paging: return "翻页方式"
+        case .interaction: return "交互"
         case .more: return "更多功能"
         }
     }
@@ -1107,7 +1124,7 @@ struct LocalBookReaderView: View {
                                 if choice.opensThemePanel { open(.theme) }
                                 else { selectTheme(choice.theme) }
                             }, onOpenPageSettings: { open(.paging) }, onOpenLayoutSettings: { open(.layout) },
-                            onOpenFontSettings: { open(.fonts) }, onOpenMoreSettings: { open(.more) },
+                            onOpenFontSettings: { open(.fonts) }, onOpenMoreSettings: { open(.interaction) },
                             onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) })
                     } else {
                         Text(pdfDisplayMode == .trimmed ? "已自动裁剪页面四周留白，点按页面可缩放查看。" : "PDF 保留原书版面，点按页面可缩放查看。")
@@ -1116,12 +1133,12 @@ struct LocalBookReaderView: View {
                             .padding()
                         themeStrip
                         settingsAction("翻页方式") { open(.paging) }
-                        settingsAction("更多设置") { open(.more) }
+                        settingsAction("交互") { open(.interaction) }
                     }
                 }
             } else if usesOriginalEPUB {
                 settingsAction("主题") { open(.theme) }
-                settingsAction("更多设置") { open(.more) }
+                settingsAction("交互") { open(.interaction) }
             } else {
                 ReaderQuickSettingsPanel(fontSize: $preferences.fontSize, fontWeight: $preferences.fontWeight, brightness: $brightness,
                     selectedTheme: theme, themeChoices: quickThemes,
@@ -1129,7 +1146,7 @@ struct LocalBookReaderView: View {
                         if choice.opensThemePanel { open(.theme) }
                         else { selectTheme(choice.theme) }
                     }, onOpenPageSettings: { open(.paging) }, onOpenLayoutSettings: { open(.layout) },
-                    onOpenFontSettings: { open(.fonts) }, onOpenMoreSettings: { open(.more) },
+                    onOpenFontSettings: { open(.fonts) }, onOpenMoreSettings: { open(.interaction) },
                     onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) })
             }
         case .layout:
@@ -1165,18 +1182,104 @@ struct LocalBookReaderView: View {
                 onPageTurnAnimationChange: { preferences.pageTurnAnimationEnabled = $0 },
                 onProgressChange: seek, onPreviousChapter: { changeChapter(-1) }, onNextChapter: { changeChapter(1) },
                 onShowTutorial: { tutorialPresented = true })
+        case .interaction: interactionPanel
         case .more: moreTools
         }
     }
-    private var moreTools: some View {
+    private var interactionPanel: some View {
         VStack(spacing: 0) {
+            if !usesOriginalEPUB {
+                interactionActionRow(
+                    "四向滑动手势",
+                    subtitle: "自定义上下左右滑动动作",
+                    accessibilityID: "local.reader.interaction.swipeGestures"
+                ) {
+                    closePanel()
+                    showsSwipeGestureEditor = true
+                }
+                interactionActionRow(
+                    "点击区域设置",
+                    subtitle: "自定义 3×3 轻点翻页与菜单区域",
+                    accessibilityID: "local.reader.interaction.tapZones"
+                ) {
+                    closePanel()
+                    showsTapZoneEditor = true
+                }
+                HStack {
+                    Text("长按选择文字")
+                        .appChromeFont(size: 15)
+                        .foregroundStyle(ReadingChromeStyle.iconTint)
+                    Spacer()
+                    Toggle("长按选择文字", isOn: $longPressSelectText)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(ReaderSettingsStyle.accent)
+                        .accessibilityIdentifier("local.reader.interaction.longPress")
+                }
+                .padding(.horizontal, AppSpacing.large)
+                .frame(minHeight: 52)
+                .overlay(alignment: .bottom) { ReaderSettingsDivider() }
+            }
+            interactionActionRow(
+                "阅读手势说明",
+                subtitle: "翻页区域与工具栏退出手势",
+                accessibilityID: "local.reader.interaction.tutorial"
+            ) {
+                closePanel()
+                tutorialPresented = true
+            }
+            Text("工具栏展开时，顶部下拉或左侧右滑均可退出阅读。")
+                .appChromeFont(size: 12)
+                .foregroundStyle(ReadingChromeStyle.onChrome(0.55))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, AppSpacing.large)
+                .padding(.vertical, 12)
+        }
+        .background(ReaderSettingsStyle.panelBackground)
+        .environment(\.colorScheme, AppSkinBehavior.active.readerFollowsThemeColorScheme ? (theme.isDark ? .dark : .light) : .dark)
+    }
+    private func interactionActionRow(
+        _ title: String,
+        subtitle: String? = nil,
+        accessibilityID: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .appChromeFont(size: 15)
+                        .foregroundStyle(ReadingChromeStyle.iconTint)
+                    if let subtitle {
+                        Text(subtitle)
+                            .appChromeFont(size: 12)
+                            .foregroundStyle(ReadingChromeStyle.onChrome(0.55))
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .appChromeFont(size: 12, weight: .semibold)
+                    .foregroundStyle(ReadingChromeStyle.onChrome(0.45))
+            }
+            .padding(.horizontal, AppSpacing.large)
+            .padding(.vertical, 10)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(accessibilityID)
+        .overlay(alignment: .bottom) { ReaderSettingsDivider() }
+    }
+    private var moreTools: some View {
+        let actionColumns = Array(repeating: GridItem(.flexible(), spacing: 0), count: (book.format != .pdf && !usesOriginalEPUB) ? 3 : 2)
+        return VStack(spacing: 0) {
             if book.format == .txt {
                 Button("重新识别目录", action: openChapterEditor)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .accessibilityIdentifier("local.catalog.edit")
                 ReaderSettingsDivider()
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 0) {
+            LazyVGrid(columns: actionColumns, spacing: 0) {
                 if book.format != .pdf && !usesOriginalEPUB {
                     ReaderToolbarActionButton(title: String(localized: "自动阅读"), systemImage: "play.circle", action: startAutoRead)
                         .accessibilityIdentifier("reader.autoRead.start")
@@ -1188,47 +1291,33 @@ struct LocalBookReaderView: View {
                     setBars(false)
                 }
                 .accessibilityIdentifier("local.reader.more.refresh")
-                ReaderToolbarActionButton(title: "目录", systemImage: "list.bullet") { open(.contents) }
-                    .accessibilityIdentifier("local.reader.more.catalog")
-                ReaderToolbarActionButton(title: "主题", systemImage: "circle.lefthalf.filled") { open(.theme) }
-                if !usesOriginalEPUB {
-                    ReaderToolbarActionButton(title: "手势", systemImage: "hand.tap") {
-                        closePanel()
-                        showsSwipeGestureEditor = true
-                    }
-                    .accessibilityIdentifier("local.reader.more.gestures")
-                }
                 ReaderToolbarActionButton(title: usesOriginalEPUB ? "简洁阅读" : "原书", systemImage: "doc.text", action: openOriginal)
                     .accessibilityIdentifier("local.reader.original")
             }.padding(.top, AppSpacing.small)
             ReaderSettingsDivider()
             HStack(spacing: 0) {
-                if book.format != .pdf && !usesOriginalEPUB {
-                    ReaderToolbarTextButton(title: "字体排版", isSelected: false) { open(.layout) }
-                    ReaderSettingsVerticalDivider()
-                }
-                ReaderToolbarTextButton(title: "主题", isSelected: false) { open(.theme) }
-                ReaderSettingsVerticalDivider()
                 ReaderToolbarTextButton(title: "常亮", isSelected: preferences.keepScreenOn) { preferences.keepScreenOn.toggle() }
                 ReaderSettingsVerticalDivider()
                 ReaderToolbarTextButton(title: "隐藏小横条", isSelected: preferences.autoHideHomeIndicator) { preferences.autoHideHomeIndicator.toggle() }
             }.padding(.horizontal, 18).padding(.vertical, 10)
-            ReaderSettingsDivider()
-            HStack(spacing: 0) {
-                ReaderToolbarTextButton(title: "章名", isSelected: preferences.showChapterTitle) { preferences.showChapterTitle.toggle() }
-                ReaderSettingsVerticalDivider()
-                ReaderToolbarTextButton(title: "进度", isSelected: preferences.showChapterProgress) { preferences.showChapterProgress.toggle() }
-                ReaderSettingsVerticalDivider()
-                ReaderToolbarTextButton(title: "百分比", isSelected: preferences.showBookProgress) { preferences.showBookProgress.toggle() }
-            }.padding(.horizontal, 18).padding(.vertical, 10)
-            ReaderSettingsDivider()
-            HStack(spacing: 0) {
-                ReaderToolbarTextButton(title: "时间", isSelected: preferences.showTime) { preferences.showTime.toggle() }
-                ReaderSettingsVerticalDivider()
-                ReaderToolbarTextButton(title: "电池", isSelected: preferences.showBatteryView) { preferences.showBatteryView.toggle() }
-                ReaderSettingsVerticalDivider()
-                ReaderToolbarTextButton(title: "电量", isSelected: preferences.showBatteryLabel) { preferences.showBatteryLabel.toggle() }
-            }.padding(.horizontal, 18).padding(.vertical, 10)
+            if usesPDFImageLayout {
+                ReaderSettingsDivider()
+                HStack(spacing: 0) {
+                    ReaderToolbarTextButton(title: "章名", isSelected: preferences.showChapterTitle) { preferences.showChapterTitle.toggle() }
+                    ReaderSettingsVerticalDivider()
+                    ReaderToolbarTextButton(title: "进度", isSelected: preferences.showChapterProgress) { preferences.showChapterProgress.toggle() }
+                    ReaderSettingsVerticalDivider()
+                    ReaderToolbarTextButton(title: "百分比", isSelected: preferences.showBookProgress) { preferences.showBookProgress.toggle() }
+                }.padding(.horizontal, 18).padding(.vertical, 10)
+                ReaderSettingsDivider()
+                HStack(spacing: 0) {
+                    ReaderToolbarTextButton(title: "时间", isSelected: preferences.showTime) { preferences.showTime.toggle() }
+                    ReaderSettingsVerticalDivider()
+                    ReaderToolbarTextButton(title: "电池", isSelected: preferences.showBatteryView) { preferences.showBatteryView.toggle() }
+                    ReaderSettingsVerticalDivider()
+                    ReaderToolbarTextButton(title: "电量", isSelected: preferences.showBatteryLabel) { preferences.showBatteryLabel.toggle() }
+                }.padding(.horizontal, 18).padding(.vertical, 10)
+            }
         }.background(ReaderSettingsStyle.panelBackground)
     }
     private var quickThemes: [ReaderQuickThemeChoice] {
