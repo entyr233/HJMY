@@ -81,6 +81,7 @@ struct ReaderRendererHost: View {
     var allowsSwipeUpExit = false
     var onSwipeUpExit: () -> Void = {}
     var allowsCustomSwipeGestures = false
+    var supportedCustomSwipeActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
     var onCustomSwipeGesture: (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void = { _, _ in }
     var onReadFromSelection: ((ReaderRoleSelection, String) -> Void)? = nil
     var annotations: [BookAnnotationEntry] = []
@@ -156,6 +157,7 @@ struct ReaderRendererHost: View {
             allowsSwipeUpExit: allowsSwipeUpExit,
             onSwipeUpExit: onSwipeUpExit,
             allowsCustomSwipeGestures: allowsCustomSwipeGestures,
+            supportedCustomSwipeActions: supportedCustomSwipeActions,
             onCustomSwipeGesture: onCustomSwipeGesture,
             onReadFromSelection: onReadFromSelection,
             annotations: annotations,

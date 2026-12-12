@@ -678,8 +678,10 @@ final class SourceLibraryViewModel: ObservableObject {
         }
     }
 
-    func previewFileImport(at url: URL) async {
+    @discardableResult
+    func previewFileImport(at url: URL) async -> Bool {
         clearFeedback()
+        clearPendingImportPreview()
         isImporting = true
         defer { isImporting = false }
 
@@ -693,10 +695,12 @@ final class SourceLibraryViewModel: ObservableObject {
         do {
             let data = try await Self.loadImportData(from: url)
             try await prepareImportPreview(rawData: data, fileExtension: url.pathExtension)
+            return importPreview != nil
         } catch {
             logger.log("file import preview failed: \(error.localizedDescription)", category: "source")
             clearPendingImportPreview()
             presentFailure(presentableImportError(error))
+            return false
         }
     }
 
@@ -723,16 +727,18 @@ final class SourceLibraryViewModel: ObservableObject {
         }
     }
 
-    func importFromURL(_ urlString: String) async {
+    @discardableResult
+    func importFromURL(_ urlString: String) async -> Bool {
         clearFeedback()
+        clearPendingImportPreview()
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             presentFailure("请输入书源 URL。")
-            return
+            return false
         }
         guard let payload = SourceImportLinkParser.parse(trimmed) else {
             presentFailure("链接格式不正确，支持 http(s) 书源链接（.xbs/.json）或 yuedu://、legado://、xiangse://、mtsk:// 导入链接。")
-            return
+            return false
         }
 
         switch payload {
@@ -741,14 +747,17 @@ final class SourceLibraryViewModel: ObservableObject {
             defer { isImporting = false }
             do {
                 try await prepareImportPreview(rawData: Data(json.utf8), fileExtension: "json")
+                return importPreview != nil
             } catch {
                 logger.log("inline json import failed: \(error.localizedDescription)", category: "source")
+                clearPendingImportPreview()
                 presentFailure("书源解析失败：\(error.localizedDescription)")
+                return false
             }
         case .remoteURL(let resolvedURLString):
             guard let url = URL(string: resolvedURLString) else {
                 presentFailure("URL 格式不正确，需要 http 或 https 开头。")
-                return
+                return false
             }
 
             isImporting = true
@@ -762,19 +771,22 @@ final class SourceLibraryViewModel: ObservableObject {
                     logger.log("url import failed: status=\(status) url=\(DiagnosticDescription.url(url.absoluteString))", category: "source")
                     clearPendingImportPreview()
                     presentFailure("URL 请求失败，请检查网络或链接。")
-                    return
+                    return false
                 }
                 let fileExt = SourceImportLinkParser.resolvedFileExtension(url: url, response: httpResponse, data: data)
                 try await prepareImportPreview(rawData: data, fileExtension: fileExt)
+                return importPreview != nil
             } catch {
                 logger.log("url import failed: url=\(DiagnosticDescription.url(url.absoluteString)) error=\(DiagnosticDescription.error(error))", category: "source")
                 clearPendingImportPreview()
                 presentFailure("URL 导入失败：\(error.localizedDescription)")
+                return false
             }
         }
     }
 
-    func importFromScannedText(_ scannedText: String) async {
+    @discardableResult
+    func importFromScannedText(_ scannedText: String) async -> Bool {
         await importFromURL(scannedText)
     }
 

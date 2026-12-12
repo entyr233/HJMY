@@ -63,8 +63,7 @@ struct MeTabView: View {
                 Toggle("开始阅读自动加入书架", isOn: $autoAddOnRead)
                 Toggle("阅读时屏幕常亮", isOn: $keepScreenOn)
                 Toggle("文本阅读界面长按选择文字", isOn: $longPressSelectText)
-                settingsRow(title: String(localized: "阅读统计"), destination: .readingStats)
-                Toggle(String(localized: "在首页显示阅读统计入口"), isOn: $showHomeReadingStats)
+                Toggle(String(localized: "首页阅读统计"), isOn: $showHomeReadingStats)
                     .accessibilityIdentifier("settings.home.readingStatsTab")
             }
 

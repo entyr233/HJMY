@@ -72,6 +72,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
     var allowsSwipeUpExit: Bool = false
     var onSwipeUpExit: () -> Void = {}
     var allowsCustomSwipeGestures: Bool = false
+    var supportedCustomSwipeActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
     var onCustomSwipeGesture: (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void = { _, _ in }
     var onReadFromSelection: ((ReaderRoleSelection, String) -> Void)? = nil
     var annotations: [BookAnnotationEntry] = []
@@ -140,6 +141,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         allowsSwipeUpExit: Bool = false,
         onSwipeUpExit: @escaping () -> Void = {},
         allowsCustomSwipeGestures: Bool = false,
+        supportedCustomSwipeActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases),
         onCustomSwipeGesture: @escaping (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void = { _, _ in },
         onReadFromSelection: ((ReaderRoleSelection, String) -> Void)? = nil,
         annotations: [BookAnnotationEntry] = [],
@@ -207,6 +209,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         self.allowsSwipeUpExit = allowsSwipeUpExit
         self.onSwipeUpExit = onSwipeUpExit
         self.allowsCustomSwipeGestures = allowsCustomSwipeGestures
+        self.supportedCustomSwipeActions = supportedCustomSwipeActions
         self.onCustomSwipeGesture = onCustomSwipeGesture
         self.onReadFromSelection = onReadFromSelection
         self.annotations = annotations
@@ -452,6 +455,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         host.isChromeVisible = isChromeVisible
         host.allowsSwipeUpExit = allowsSwipeUpExit
         host.allowsCustomSwipeGestures = allowsCustomSwipeGestures
+        host.supportedCustomSwipeActions = supportedCustomSwipeActions
         host.pageInfoVisibility = pageInfoVisibility
         host.widgetInsets = widgetInsets
         host.pageInfoSnapshot = pageInfoSnapshot

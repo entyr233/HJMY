@@ -148,6 +148,13 @@ private func unmatchedSeverityRank(_ item: UnmatchedSwitchSource) -> Int {
     return 0
 }
 
+/// `[empty]` 表示站点响应正常但未搜到结果，不应计入失败书源数，也不能触发全失败历史快照回退。
+private func isSourceFailureReport(_ report: SourceRunReport) -> Bool {
+    guard !report.success else { return false }
+    let rawMessage = report.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return !rawMessage.hasPrefix("[empty]")
+}
+
 private func makeUnmatchedSwitchSources(
     from reports: [SourceRunReport],
     matchedCandidates: [AlternativeSource],
@@ -288,7 +295,7 @@ private final class CandidateProgressObserver: SearchProgressObserver, @unchecke
         onProgress(CandidateSearchProgress(
             candidates: candidates,
             completedSources: reports.count,
-            failedSources: reports.filter { !$0.success }.count,
+            failedSources: reports.filter(isSourceFailureReport).count,
             unmatchedSources: unmatched
         ))
     }
@@ -492,8 +499,8 @@ struct SwitchBookSourceUseCase: SwitchBookSourceUseCaseProtocol {
             responseTimes: candidateResponseTimes(from: response.sourceReports)
         )
         let completedSources = response.sourceReports.count
-        let failedSources = response.sourceReports.filter { !$0.success }.count
-        if candidates.isEmpty, failedSources == completedSources, let snapshot {
+        let failedSources = response.sourceReports.filter(isSourceFailureReport).count
+        if candidates.isEmpty, completedSources > 0, failedSources == completedSources, let snapshot {
             let deduplicatedUnmatched = makeUnmatchedSwitchSources(
                 from: response.sourceReports,
                 matchedCandidates: snapshot.candidates,

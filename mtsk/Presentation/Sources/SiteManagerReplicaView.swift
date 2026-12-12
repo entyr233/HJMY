@@ -290,8 +290,8 @@ struct SiteManagerReplicaView: View {
             SourceQRCodeScannerSheet { scannedText in
                 Task {
                     showToast("正在解析二维码书源…")
-                    await viewModel.importFromScannedText(scannedText)
-                    if viewModel.importPreview != nil {
+                    let parsed = await viewModel.importFromScannedText(scannedText)
+                    if parsed {
                         presentImportPreviewAfterModalDismissal()
                         showToast("已解析，请确认导入")
                     } else {
@@ -313,8 +313,8 @@ struct SiteManagerReplicaView: View {
                     case .success(let urls):
                         guard let url = urls.first else { return }
                         Task {
-                            await viewModel.previewFileImport(at: url)
-                            if viewModel.importPreview != nil {
+                            let parsed = await viewModel.previewFileImport(at: url)
+                            if parsed {
                                 presentImportPreviewAfterModalDismissal()
                                 showToast("已解析，请确认导入")
                             } else {
@@ -340,8 +340,8 @@ struct SiteManagerReplicaView: View {
                 },
                 onImport: {
                     Task {
-                        await viewModel.importFromURL(importURLText)
-                        if viewModel.importPreview != nil {
+                        let parsed = await viewModel.importFromURL(importURLText)
+                        if parsed {
                             isURLImportPresented = false
                             presentImportPreviewAfterModalDismissal()
                             showToast("已解析，请确认导入")
@@ -978,8 +978,8 @@ struct SiteManagerReplicaView: View {
         dismissedClipboardBanner = true
         Task {
             showToast("正在解析剪贴板书源…")
-            await viewModel.importFromURL(raw)
-            if viewModel.importPreview != nil {
+            let parsed = await viewModel.importFromURL(raw)
+            if parsed {
                 presentImportPreviewAfterModalDismissal()
                 showToast("已解析，请确认导入")
             } else {

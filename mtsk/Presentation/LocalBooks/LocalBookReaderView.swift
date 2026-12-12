@@ -22,6 +22,7 @@ struct LocalBookReaderView: View {
     @State private var followsSpeech = true
     @State private var originalPresented = false
     @State private var tutorialPresented = false
+    @State private var showsSwipeGestureEditor = false
     @ObservedObject private var speechSession = ReadAloudSessionStore.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.bookCloseAction) private var bookCloseAction
@@ -493,6 +494,19 @@ struct LocalBookReaderView: View {
         .alert("翻页区域", isPresented: $tutorialPresented) {
             Button("知道了", role: .cancel) {}
         } message: { Text("轻触中间显示工具栏；轻触左侧翻上一页、右侧翻下一页。工具栏打开后，从左侧向右滑动可退出阅读。") }
+        .sheet(isPresented: $showsSwipeGestureEditor) {
+            CompatibleNavigationRoot {
+                ReaderSwipeGestureEditor(
+                    showsDoneButton: true,
+                    allowsSourceSwitch: false,
+                    allowsBookmark: false,
+                    onShowTutorial: {
+                        showsSwipeGestureEditor = false
+                        tutorialPresented = true
+                    }
+                )
+            }
+        }
         .task(id: locationKey) {
             guard !catalogWasRebuilt else { return }
             guard book.format != .pdf || pdf != nil else { return }
@@ -847,6 +861,12 @@ struct LocalBookReaderView: View {
                 bottom: viewportSafeAreaInsets.bottom, right: viewportSafeAreaInsets.trailing),
             isViewportReady: hasMeasuredViewport,
             defersAdjacentPagination: preferences.isAdjustingTypography,
+            allowsCustomSwipeGestures: allowsCustomLocalSwipeGestures,
+            supportedCustomSwipeActions: Self.supportedCustomSwipeActions,
+            onCustomSwipeGesture: { direction, action in
+                guard allowsCustomLocalSwipeGestures else { return }
+                handleCustomSwipeGesture(direction, action: action)
+            },
             onReadFromSelection: { selection, _ in
                 followsSpeech = true
                 speech.start(book: book, currentChapter: selection.chapterIndex, pdfPageCount: pdf?.pageCount ?? 0,
@@ -1171,6 +1191,13 @@ struct LocalBookReaderView: View {
                 ReaderToolbarActionButton(title: "目录", systemImage: "list.bullet") { open(.contents) }
                     .accessibilityIdentifier("local.reader.more.catalog")
                 ReaderToolbarActionButton(title: "主题", systemImage: "circle.lefthalf.filled") { open(.theme) }
+                if !usesOriginalEPUB {
+                    ReaderToolbarActionButton(title: "手势", systemImage: "hand.tap") {
+                        closePanel()
+                        showsSwipeGestureEditor = true
+                    }
+                    .accessibilityIdentifier("local.reader.more.gestures")
+                }
                 ReaderToolbarActionButton(title: usesOriginalEPUB ? "简洁阅读" : "原书", systemImage: "doc.text", action: openOriginal)
                     .accessibilityIdentifier("local.reader.original")
             }.padding(.top, AppSpacing.small)
@@ -1515,6 +1542,37 @@ struct LocalBookReaderView: View {
             finishBackgroundTask()
         }
     }
+    private static let supportedCustomSwipeActions: Set<ReaderSwipeGestureAction> = [
+        .exitReader, .openCatalog, .toggleNightMode, .toggleReadAloud, .toggleMenu
+    ]
+
+    private var allowsCustomLocalSwipeGestures: Bool {
+        !barsVisible && panel == nil && !usesOriginalEPUB && !isClosingEPUB
+    }
+
+    private func handleCustomSwipeGesture(_ direction: ReaderSwipeDirection, action: ReaderSwipeGestureAction) {
+        guard Self.supportedCustomSwipeActions.contains(action) else { return }
+        AppHaptics.light()
+        switch action {
+        case .exitReader:
+            finish()
+        case .openCatalog:
+            open(.contents)
+        case .toggleNightMode:
+            toggleNight()
+        case .toggleReadAloud:
+            if speechSession.readAloudBookID == LocalBookReadAloudSource.bookID(for: book) && speechSession.isPlaying {
+                speechSession.pause()
+            } else if !speech.isStarting && chapterCount > 0 {
+                chooseListeningMode()
+            }
+        case .toggleMenu:
+            setBars(!barsVisible)
+        case .none, .toggleBookmark, .openSourceSwitch:
+            break
+        }
+    }
+
     private func finish() {
         autoReadSession.end()
         if book.format == .epub {

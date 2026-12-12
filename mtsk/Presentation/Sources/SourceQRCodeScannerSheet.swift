@@ -40,6 +40,7 @@ struct SourceQRCodeScannerSheet: View {
                     #if canImport(AVFoundation) && canImport(UIKit)
                     QRCodeCameraPreview(
                         isTorchOn: $isTorchOn,
+                        isPaused: isPhotoPickerPresented || didDeliverResult,
                         onDetect: { code in
                             deliverScannedCode(code)
                         },
@@ -84,12 +85,19 @@ struct SourceQRCodeScannerSheet: View {
             }
             #if canImport(PhotosUI) && canImport(UIKit)
             .sheet(isPresented: $isPhotoPickerPresented) {
-                QRCodePhotoPicker { image in
+                QRCodePhotoPicker { result in
                     isPhotoPickerPresented = false
-                    if let image, let decoded = Self.decodeQRCode(from: image) {
-                        deliverScannedCode(decoded)
-                    } else {
-                        statusMessage = "未在所选图片中识别到二维码"
+                    switch result {
+                    case .cancelled:
+                        break
+                    case .failed:
+                        statusMessage = "无法读取所选图片，请重试"
+                    case .image(let image):
+                        if let decoded = Self.decodeQRCode(from: image) {
+                            deliverScannedCode(decoded)
+                        } else {
+                            statusMessage = "未在所选图片中识别到二维码"
+                        }
                     }
                 }
             }
@@ -243,6 +251,7 @@ struct SourceQRCodeScannerSheet: View {
 #if canImport(AVFoundation) && canImport(UIKit)
 private struct QRCodeCameraPreview: UIViewControllerRepresentable {
     @Binding var isTorchOn: Bool
+    let isPaused: Bool
     let onDetect: (String) -> Void
     let onUnavailable: () -> Void
 
@@ -250,11 +259,13 @@ private struct QRCodeCameraPreview: UIViewControllerRepresentable {
         let vc = QRCodeCameraViewController()
         vc.onDetect = onDetect
         vc.onUnavailable = onUnavailable
+        vc.setPaused(isPaused)
         return vc
     }
 
     func updateUIViewController(_ uiViewController: QRCodeCameraViewController, context: Context) {
-        uiViewController.setTorch(isTorchOn)
+        uiViewController.setPaused(isPaused)
+        uiViewController.setTorch(isPaused ? false : isTorchOn)
     }
 }
 
@@ -263,8 +274,11 @@ private final class QRCodeCameraViewController: UIViewController, AVCaptureMetad
     var onUnavailable: (() -> Void)?
 
     private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "mtsk.qr.camera.session")
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var isConfigured = false
+    private var isVisible = false
+    private var isPaused = false
     private var hasDetected = false
 
     override func viewDidLoad() {
@@ -280,20 +294,24 @@ private final class QRCodeCameraViewController: UIViewController, AVCaptureMetad
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        guard isConfigured, !session.isRunning else { return }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.session.startRunning()
-        }
+        isVisible = true
+        updateSessionRunningState()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        isVisible = false
         setTorch(false)
-        if session.isRunning {
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                self?.session.stopRunning()
-            }
+        updateSessionRunningState()
+    }
+
+    func setPaused(_ paused: Bool) {
+        guard isPaused != paused else { return }
+        isPaused = paused
+        if paused {
+            setTorch(false)
         }
+        updateSessionRunningState()
     }
 
     func setTorch(_ on: Bool) {
@@ -304,6 +322,21 @@ private final class QRCodeCameraViewController: UIViewController, AVCaptureMetad
             device.torchMode = on ? .on : .off
             device.unlockForConfiguration()
         } catch {}
+    }
+
+    private func updateSessionRunningState() {
+        guard isConfigured else { return }
+        let shouldRun = isVisible && !isPaused && !hasDetected
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if shouldRun {
+                if !self.session.isRunning {
+                    self.session.startRunning()
+                }
+            } else if self.session.isRunning {
+                self.session.stopRunning()
+            }
+        }
     }
 
     private func configureSession() {
@@ -330,9 +363,7 @@ private final class QRCodeCameraViewController: UIViewController, AVCaptureMetad
         view.layer.addSublayer(layer)
         previewLayer = layer
         isConfigured = true
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.session.startRunning()
-        }
+        updateSessionRunningState()
     }
 
     func metadataOutput(
@@ -340,17 +371,13 @@ private final class QRCodeCameraViewController: UIViewController, AVCaptureMetad
         didOutput metadataObjects: [AVMetadataObject],
         from connection: AVCaptureConnection
     ) {
-        guard !hasDetected else { return }
+        guard !hasDetected, !isPaused else { return }
         for object in metadataObjects {
             if let readable = object as? AVMetadataMachineReadableCodeObject,
                let value = readable.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
                !value.isEmpty {
                 hasDetected = true
-                if session.isRunning {
-                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                        self?.session.stopRunning()
-                    }
-                }
+                updateSessionRunningState()
                 onDetect?(value)
                 return
             }
@@ -360,8 +387,14 @@ private final class QRCodeCameraViewController: UIViewController, AVCaptureMetad
 #endif
 
 #if canImport(PhotosUI) && canImport(UIKit)
+private enum QRCodePhotoPickResult {
+    case cancelled
+    case failed
+    case image(UIImage)
+}
+
 private struct QRCodePhotoPicker: UIViewControllerRepresentable {
-    let onComplete: (UIImage?) -> Void
+    let onComplete: (QRCodePhotoPickResult) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onComplete: onComplete) }
 
@@ -377,18 +410,26 @@ private struct QRCodePhotoPicker: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, PHPickerViewControllerDelegate {
-        let onComplete: (UIImage?) -> Void
-        init(onComplete: @escaping (UIImage?) -> Void) { self.onComplete = onComplete }
+        let onComplete: (QRCodePhotoPickResult) -> Void
+        init(onComplete: @escaping (QRCodePhotoPickResult) -> Void) { self.onComplete = onComplete }
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            guard let provider = results.first?.itemProvider,
-                  provider.canLoadObject(ofClass: UIImage.self) else {
-                onComplete(nil)
+            guard let first = results.first else {
+                onComplete(.cancelled)
+                return
+            }
+            let provider = first.itemProvider
+            guard provider.canLoadObject(ofClass: UIImage.self) else {
+                onComplete(.failed)
                 return
             }
             provider.loadObject(ofClass: UIImage.self) { object, _ in
                 DispatchQueue.main.async {
-                    self.onComplete(object as? UIImage)
+                    if let image = object as? UIImage {
+                        self.onComplete(.image(image))
+                    } else {
+                        self.onComplete(.failed)
+                    }
                 }
             }
         }

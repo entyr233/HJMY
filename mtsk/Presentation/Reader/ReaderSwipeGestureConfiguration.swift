@@ -30,8 +30,6 @@ public enum ReaderSwipeGestureAction: String, CaseIterable, Identifiable, Sendab
     case none
     case exitReader
     case toggleBookmark
-    case addBookmark
-    case removeBookmark
     case openCatalog
     case openSourceSwitch
     case toggleNightMode
@@ -45,8 +43,6 @@ public enum ReaderSwipeGestureAction: String, CaseIterable, Identifiable, Sendab
         case .none: return "无须处理"
         case .exitReader: return "退出阅读"
         case .toggleBookmark: return "加入/去除书签"
-        case .addBookmark: return "加入书签"
-        case .removeBookmark: return "去除书签"
         case .openCatalog: return "打开目录"
         case .openSourceSwitch: return "换源"
         case .toggleNightMode: return "切换日/夜间模式"
@@ -74,19 +70,33 @@ public struct ReaderSwipeGestureConfiguration: Equatable, Sendable {
         self.right = right
     }
 
+    /// 兼容旧版持久化值（addBookmark / removeBookmark 统一合并为 toggleBookmark）。
+    public static func resolvedAction(from rawValue: String?) -> ReaderSwipeGestureAction {
+        guard let rawValue else { return .none }
+        if rawValue == "addBookmark" || rawValue == "removeBookmark" {
+            return .toggleBookmark
+        }
+        return ReaderSwipeGestureAction(rawValue: rawValue) ?? .none
+    }
+
     public static func current(defaults: UserDefaults = .standard) -> Self {
-        func read(_ dir: ReaderSwipeDirection) -> ReaderSwipeGestureAction {
-            guard let raw = defaults.string(forKey: dir.storageKey),
-                  let action = ReaderSwipeGestureAction(rawValue: raw) else {
-                return .none
-            }
-            return action
+        Self(
+            up: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.up.storageKey)),
+            down: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.down.storageKey)),
+            left: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.left.storageKey)),
+            right: resolvedAction(from: defaults.string(forKey: ReaderSwipeDirection.right.storageKey))
+        )
+    }
+
+    public func filtering(supportedActions: Set<ReaderSwipeGestureAction>) -> Self {
+        func keep(_ action: ReaderSwipeGestureAction) -> ReaderSwipeGestureAction {
+            action != .none && supportedActions.contains(action) ? action : .none
         }
         return Self(
-            up: read(.up),
-            down: read(.down),
-            left: read(.left),
-            right: read(.right)
+            up: keep(up),
+            down: keep(down),
+            left: keep(left),
+            right: keep(right)
         )
     }
 
@@ -191,12 +201,23 @@ public enum ReaderSwipeGesturePolicy {
 struct ReaderSwipeGestureEditor: View {
     @Environment(\.dismiss) private var dismiss
     var showsDoneButton: Bool = false
+    var allowsSourceSwitch: Bool = true
+    var allowsBookmark: Bool = true
+    var onShowTutorial: (() -> Void)? = nil
 
     @AppStorage(ReaderSwipeDirection.up.storageKey) private var upActionRaw = ReaderSwipeGestureAction.none.rawValue
     @AppStorage(ReaderSwipeDirection.down.storageKey) private var downActionRaw = ReaderSwipeGestureAction.none.rawValue
     @AppStorage(ReaderSwipeDirection.left.storageKey) private var leftActionRaw = ReaderSwipeGestureAction.none.rawValue
     @AppStorage(ReaderSwipeDirection.right.storageKey) private var rightActionRaw = ReaderSwipeGestureAction.none.rawValue
     @AppStorage("tr_turnPageType") private var turnPageType = 0
+
+    private var availableActions: [ReaderSwipeGestureAction] {
+        ReaderSwipeGestureAction.allCases.filter { action in
+            if !allowsSourceSwitch && action == .openSourceSwitch { return false }
+            if !allowsBookmark && action == .toggleBookmark { return false }
+            return true
+        }
+    }
 
     var body: some View {
         Form {
@@ -208,11 +229,21 @@ struct ReaderSwipeGestureEditor: View {
             } header: {
                 Text("正文滑动手势")
             } footer: {
-                Text("默认均为「无须处理」，不干扰原有翻页。设为具体功能后，在隐藏菜单且非选字状态下朝对应方向滑动正文即可触发。")
+                Text("默认右拉保持系统右滑退出阅读，其余方向为「无须处理」且不干扰原有翻页。将任意方向设为具体功能后，在隐藏菜单且非选字状态下朝对应方向滑动正文即可触发。")
+            }
+
+            if let onShowTutorial {
+                Section {
+                    Button("查看基础阅读手势说明") {
+                        dismiss()
+                        onShowTutorial()
+                    }
+                    .accessibilityIdentifier("reader.swipeGesture.tutorial")
+                }
             }
 
             Section {
-                Button("全部重置为无须处理", role: .destructive) {
+                Button("恢复默认设置", role: .destructive) {
                     upActionRaw = ReaderSwipeGestureAction.none.rawValue
                     downActionRaw = ReaderSwipeGestureAction.none.rawValue
                     leftActionRaw = ReaderSwipeGestureAction.none.rawValue
@@ -232,22 +263,65 @@ struct ReaderSwipeGestureEditor: View {
                 }
             }
         }
+        .onAppear {
+            normalizeLegacyStoredValues()
+        }
+    }
+
+    private func normalizeLegacyStoredValues() {
+        let pairs: [Binding<String>] = [$upActionRaw, $downActionRaw, $leftActionRaw, $rightActionRaw]
+        for binding in pairs {
+            let resolved = ReaderSwipeGestureConfiguration.resolvedAction(from: binding.wrappedValue).rawValue
+            if binding.wrappedValue != resolved {
+                binding.wrappedValue = resolved
+            }
+        }
     }
 
     @ViewBuilder
     private func gesturePickerRow(direction: ReaderSwipeDirection, rawBinding: Binding<String>) -> some View {
-        let selected = ReaderSwipeGestureAction(rawValue: rawBinding.wrappedValue) ?? .none
-        let conflicts = selected != .none && ReaderSwipeGesturePolicy.conflictsWithTurnPageType(direction, turnPageType: turnPageType)
+        let selected = ReaderSwipeGestureConfiguration.resolvedAction(from: rawBinding.wrappedValue)
+        let isUnsupportedInCurrentContext = selected != .none && !availableActions.contains(selected)
+        let conflicts = selected != .none && !isUnsupportedInCurrentContext
+            && ReaderSwipeGesturePolicy.conflictsWithTurnPageType(direction, turnPageType: turnPageType)
+        let pickerBinding = Binding<String>(
+            get: { isUnsupportedInCurrentContext ? ReaderSwipeGestureAction.none.rawValue : selected.rawValue },
+            set: { rawBinding.wrappedValue = $0 }
+        )
 
         VStack(alignment: .leading, spacing: 4) {
-            Picker(direction.title, selection: rawBinding) {
-                ForEach(ReaderSwipeGestureAction.allCases) { action in
-                    Text(action.title).tag(action.rawValue)
+            Picker(direction.title, selection: pickerBinding) {
+                ForEach(availableActions) { action in
+                    if direction == .right && action == .none {
+                        Text("默认（右滑退出）").tag(action.rawValue)
+                    } else {
+                        Text(action.title).tag(action.rawValue)
+                    }
                 }
             }
             .accessibilityIdentifier("reader.swipeGesture.\(direction.rawValue)")
 
-            if conflicts {
+            if isUnsupportedInCurrentContext {
+                Text("当前已设为「\(selected.title)」，本地书籍中会自动忽略；可在此改为其他功能。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if direction == .right {
+                if selected == .none {
+                    Text("默认由系统右滑返回退出阅读；改为其他功能后将接管正文右拉。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if selected != .exitReader {
+                    Text(conflicts
+                         ? "已覆盖默认右滑退出；当前为左右翻页，正文右拉将优先触发「\(selected.title)」（仍可点按翻页）。"
+                         : "已覆盖默认右滑退出，正文右拉将执行「\(selected.title)」。")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                } else if conflicts {
+                    Text("当前翻页模式下将优先响应「退出阅读」，翻页可使用点击区域。")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            } else if conflicts {
                 Text("当前翻页模式下将优先响应此手势，翻页可使用点击区域。")
                     .font(.caption)
                     .foregroundStyle(.orange)

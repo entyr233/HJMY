@@ -474,10 +474,18 @@ final class SourceBrowserViewController: UIViewController {
         }
     }
 
-    private func finish(result: String?, action: SourceBrowserAction) {
+    private func finish(result: String?, action: SourceBrowserAction, afterDismiss: (() -> Void)? = nil) {
         guard !hasCompleted else { return }
         hasCompleted = true
-        dismiss(animated: true) { [completion] in completion(result, action) }
+        if presentingViewController != nil {
+            dismiss(animated: true) { [completion] in
+                completion(result, action)
+                afterDismiss?()
+            }
+        } else {
+            completion(result, action)
+            afterDismiss?()
+        }
     }
 
     // MARK: - Cloudflare Challenge 自动检测（对标 Android onPageFinished）
@@ -728,35 +736,23 @@ extension SourceBrowserViewController: WKNavigationDelegate {
     }
 
     private func forwardSourceImportDeepLink(_ url: URL) {
-        let dispatch: @MainActor () -> Void = {
-            NotificationCenter.default.post(name: .mtskOpenAppDeepLink, object: url)
-        }
-        if presentingViewController != nil {
-            dismiss(animated: true) {
-                Task { @MainActor in dispatch() }
+        guard !isFinishing, !hasCompleted else { return }
+        isFinishing = true
+        finish(result: nil, action: .cancel) {
+            Task { @MainActor in
+                NotificationCenter.default.post(name: .mtskOpenAppDeepLink, object: url)
             }
-        } else {
-            Task { @MainActor in dispatch() }
         }
     }
 
     private func handleLegadoScheme(_ url: URL) {
         if VoicePackImportParser.isSupportedVoicePackDeepLink(url) {
             emitLog("[sourceBrowser] 触发语音包导入协议: \(url.absoluteString)")
-            let triggerImport: @MainActor () -> Void = {
+            guard !isFinishing, !hasCompleted else { return }
+            isFinishing = true
+            finish(result: nil, action: .cancel) {
                 Task { @MainActor in
                     await VoicePackImportCoordinator.shared.importFromDeepLink(url)
-                }
-            }
-            if presentingViewController != nil {
-                dismiss(animated: true) {
-                    Task { @MainActor in
-                        triggerImport()
-                    }
-                }
-            } else {
-                Task { @MainActor in
-                    triggerImport()
                 }
             }
             return

@@ -363,22 +363,21 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         )
     }
 
-    /// 批量删除。`id` 是主键、`source_url` 没有索引，逐条 `WHERE id = ? OR source_url = ?`
-    /// 会让每一条都做一次全表扫描并各自提交一次事务；这里把别名分块放进 IN 列表，整体一个事务。
+    /// 批量按唯一主键 `id` 删除，避免同一 `source_url` 的其他别名书源被连带删除。
     func deleteSources(_ aliases: [String]) async throws {
         let unique = Array(Set(aliases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }))
         guard !unique.isEmpty else { return }
         defer { invalidateExecutionIndex() }
-        // 每个别名绑定两次（id 与 source_url），SQLite 默认变量上限 999。
-        let chunkSize = 400
+        // SQLite 默认变量上限 999，这里每批绑定一次 id，安全取 900。
+        let chunkSize = 900
         var statements: [SQLiteStatement] = []
         var start = 0
         while start < unique.count {
             let chunk = Array(unique[start..<min(start + chunkSize, unique.count)])
             let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
-            let bindings = (chunk + chunk).map(SQLiteValue.text)
+            let bindings = chunk.map(SQLiteValue.text)
             statements.append(SQLiteStatement(
-                "DELETE FROM sources WHERE id IN (\(placeholders)) OR source_url IN (\(placeholders));",
+                "DELETE FROM sources WHERE id IN (\(placeholders));",
                 bindings: bindings
             ))
             start += chunkSize

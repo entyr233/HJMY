@@ -673,8 +673,8 @@ struct RootView: View {
             navigationCoordinator.present(.siteManager)
             Task { @MainActor in
                 appState.showToast(String(localized: "正在解析二维码书源…"))
-                await sourceLibraryViewModel.importFromScannedText(scannedText)
-                if sourceLibraryViewModel.importPreview != nil {
+                let parsed = await sourceLibraryViewModel.importFromScannedText(scannedText)
+                if parsed {
                     sourceLibraryViewModel.isExternalImportPreviewPending = true
                 } else {
                     appState.showToast(sourceLibraryViewModel.notice?.message ?? String(localized: "二维码书源解析失败"))
@@ -1643,8 +1643,8 @@ struct RootView: View {
             navigationCoordinator.present(.siteManager)
             Task { @MainActor in
                 appState.showToast(String(localized: "正在下载书源…"))
-                await sourceLibraryViewModel.importFromURL(remoteSourceURL)
-                if sourceLibraryViewModel.importPreview != nil {
+                let parsed = await sourceLibraryViewModel.importFromURL(remoteSourceURL)
+                if parsed {
                     sourceLibraryViewModel.isExternalImportPreviewPending = true
                 } else {
                     appState.showToast(sourceLibraryViewModel.notice?.message ?? String(localized: "书源下载失败"))
@@ -1703,8 +1703,8 @@ struct RootView: View {
             navigationCoordinator.present(.siteManager)
             Task { @MainActor in
                 appState.showToast(String(localized: "正在下载书源…"))
-                await sourceLibraryViewModel.importFromURL(src)
-                if sourceLibraryViewModel.importPreview != nil {
+                let parsed = await sourceLibraryViewModel.importFromURL(src)
+                if parsed {
                     sourceLibraryViewModel.isExternalImportPreviewPending = true
                 } else {
                     appState.showToast(sourceLibraryViewModel.notice?.message ?? String(localized: "书源下载失败"))

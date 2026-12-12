@@ -222,6 +222,8 @@ private struct ReaderScreen: View {
     @State private var wallpaperPaywallFeature: PremiumFeature?
     @State private var wallpaperActionTask: Task<Void, Never>?
     @State private var showsContentFilter = false
+    @State private var showsSwipeGestureEditor = false
+    @AppStorage(ReaderSwipeDirection.right.storageKey) private var rightSwipeActionRaw = ReaderSwipeGestureAction.none.rawValue
     @State private var showsBookFanjianDialog = false
     /// 听书进度与当前阅读位置不在同一章时，让用户选从哪里听（参照 Kindle/Audible 的 Whispersync 做法）。
     @State private var readAloudPositionChoice: ReadAloudPositionChoice?
@@ -836,6 +838,17 @@ private struct ReaderScreen: View {
         .sheet(isPresented: $showsContentFilter, onDismiss: reloadContentAfterFilterEdit) {
             ReaderContentFilterView(bookScope: viewModel.readerFilterBookScope)
         }
+        .sheet(isPresented: $showsSwipeGestureEditor) {
+            CompatibleNavigationRoot {
+                ReaderSwipeGestureEditor(
+                    showsDoneButton: true,
+                    onShowTutorial: {
+                        showsSwipeGestureEditor = false
+                        openTutorialPanel()
+                    }
+                )
+            }
+        }
         .sheet(item: $annotationController.activeNoteDraft) { draft in
             ReaderNoteEditorSheet(
                 draft: draft,
@@ -869,7 +882,7 @@ private struct ReaderScreen: View {
         // 关闭系统 pop，避免同一滑动又 pop 又 dismiss 而跨过原入口。
         // 不另盖一层视图截手势，左边缘的点按照常翻页。
         .hidesNavigationBarCompat(
-            allowsBackGesture: allowsReaderBackGesture && barsHidden,
+            allowsBackGesture: allowsReaderBackGesture && barsHidden && !customRightSwipeOverridesBackGesture,
             interactiveClose: bookInteractiveCloseAction
         )
         .alert("加入书架失败", isPresented: Binding(
@@ -1669,6 +1682,11 @@ private struct ReaderScreen: View {
             && !didRequestReaderExit
     }
 
+    private var customRightSwipeOverridesBackGesture: Bool {
+        let action = ReaderSwipeGestureConfiguration.resolvedAction(from: rightSwipeActionRaw)
+        return action != .none && action != .exitReader
+    }
+
     private func handleCustomSwipeGesture(_ direction: ReaderSwipeDirection, action: ReaderSwipeGestureAction) {
         guard action != .none else { return }
         AppHaptics.light()
@@ -1679,10 +1697,6 @@ private struct ReaderScreen: View {
             exitReader(reason: "customSwipe_\(direction.rawValue)")
         case .toggleBookmark:
             toggleBookmark()
-        case .addBookmark:
-            addBookmarkIfNeeded()
-        case .removeBookmark:
-            removeBookmarkIfPresent()
         case .openCatalog:
             openPanel(.catalog)
         case .openSourceSwitch:
@@ -1694,22 +1708,6 @@ private struct ReaderScreen: View {
         case .toggleMenu:
             toggleChrome()
         }
-    }
-
-    private func addBookmarkIfNeeded() {
-        if isBookmarked {
-            Task { await showToast("当前章节已在书签中") }
-            return
-        }
-        toggleBookmark()
-    }
-
-    private func removeBookmarkIfPresent() {
-        if !isBookmarked {
-            Task { await showToast("当前章节暂无书签") }
-            return
-        }
-        toggleBookmark()
     }
 
     private var allowsReaderBackGesture: Bool {
@@ -3101,7 +3099,8 @@ private struct ReaderScreen: View {
                     showsContentFilter = true
                 }
                 toolbarActionButton(title: "手势", systemImage: "hand.tap") {
-                    openTutorialPanel()
+                    closeActivePanel()
+                    showsSwipeGestureEditor = true
                 }
                 toolbarActionButton(title: "繁简", systemImage: "character.book.closed") {
                     showsBookFanjianDialog = true
@@ -6601,7 +6600,6 @@ private struct ReaderScreen: View {
 
 struct ReaderPagingPanel: View {
     @State private var showsTapZoneEditor = false
-    @State private var showsSwipeGestureEditor = false
     let progress: Double
     let totalPages: Int
     let currentPage: Int
@@ -6714,19 +6712,6 @@ struct ReaderPagingPanel: View {
                 )
                 .accessibilityIdentifier("reader.tapZones.settings")
                 .sheet(isPresented: $showsTapZoneEditor) { ReaderTapZoneEditor() }
-                ReaderSettingsVerticalDivider()
-                pagingModeButton(
-                    title: "手势",
-                    subtitle: "自定义",
-                    isSelected: false,
-                    action: { showsSwipeGestureEditor = true }
-                )
-                .accessibilityIdentifier("reader.swipeGestures.settings")
-                .sheet(isPresented: $showsSwipeGestureEditor) {
-                    CompatibleNavigationRoot {
-                        ReaderSwipeGestureEditor(showsDoneButton: true)
-                    }
-                }
             }
             .padding(.horizontal, AppSpacing.compact)
             .padding(.vertical, AppSpacing.compact)

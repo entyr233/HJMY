@@ -172,7 +172,9 @@ enum SourceImportLinkParser {
         return nil
     }
 
-    /// 根据 URL 和响应头推断书源文件扩展名（支持 .xbs / .json / .js）。
+    /// 根据 URL 和响应头推断书源文件扩展名（支持 .xbs / .json / .js / .txt）。
+    /// 当 URL 与响应头均未显式给出扩展名时，返回中性扩展名 `"dat"`，交由 `ImportSourcesUseCase`
+    /// 按 UTF-8 JSON → GB18030 JSON → JS 脚本 → XBS 二进制的顺序自动识别，避免误把无扩展名 JS/GBK 书源短路成 XBS。
     static func resolvedFileExtension(url: URL, response: HTTPURLResponse?, data: Data) -> String {
         let pathExt = url.pathExtension.lowercased()
         if supportedFileExtensions.contains(pathExt) {
@@ -180,18 +182,11 @@ enum SourceImportLinkParser {
         }
         if let disposition = response?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() {
             if disposition.contains(".xbs") { return "xbs" }
-            if disposition.contains(".js\"") || disposition.hasSuffix(".js") { return "js" }
+            if disposition.contains(".js\"") || disposition.hasSuffix(".js") || disposition.contains(".js;") { return "js" }
             if disposition.contains(".json") { return "json" }
+            if disposition.contains(".txt") { return "txt" }
         }
-        // 去掉 UTF-8 BOM 和空白后检查首字节；非 JSON 文本时优先按 .xbs 二进制尝试。
-        let firstNonWhitespace = data.first { byte in
-            byte != 0x20 && byte != 0x09 && byte != 0x0A && byte != 0x0D
-                && byte != 0xEF && byte != 0xBB && byte != 0xBF
-        }
-        if let firstNonWhitespace, firstNonWhitespace != UInt8(ascii: "{"), firstNonWhitespace != UInt8(ascii: "[") {
-            return "xbs"
-        }
-        return "json"
+        return "dat"
     }
 
     private static func normalizedHTTPURL(_ raw: String?) -> String? {
