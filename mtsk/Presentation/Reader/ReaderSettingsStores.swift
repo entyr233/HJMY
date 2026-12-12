@@ -261,6 +261,7 @@ final class ReaderPreferencesStore: ObservableObject {
         static let hapticsEnabled = AppHaptics.userDefaultsKey
         static let globalDialogueHighlight = "reader.dialogueHighlightDefault"
         static let bookDialogueHighlightPrefix = "reader.dialogueHighlight."
+        static let globalAppearance = "reader.globalAppearance"
         static let bookAppearancePrefix = "reader.bookAppearance."
     }
 
@@ -329,26 +330,53 @@ final class ReaderPreferencesStore: ObservableObject {
         var saved: ReaderBookAppearanceProfile?
     }
 
+    private enum ActiveAppearanceTarget {
+        case book(bookID: String, profile: ReaderBookAppearanceProfile)
+        case global(profile: ReaderBookAppearanceProfile)
+
+        var profile: ReaderBookAppearanceProfile {
+            switch self {
+            case .book(_, let profile), .global(let profile):
+                return profile
+            }
+        }
+    }
+
     private static let bookAppearanceUpdates =
         PassthroughSubject<(defaults: UserDefaults, bookID: String, profile: ReaderBookAppearanceProfile), Never>()
+    private static let globalAppearanceUpdates =
+        PassthroughSubject<(defaults: UserDefaults, profile: ReaderBookAppearanceProfile), Never>()
     private let bookAppearanceGate: PremiumGate?
     private var bookAppearanceAccessObservation: AnyCancellable?
     private var bookAppearanceUpdatesObservation: AnyCancellable?
+    private var globalAppearanceUpdatesObservation: AnyCancellable?
     @Published private var allowsBookAppearance: Bool
+    @Published private var globalAppearance: ReaderBookAppearanceProfile?
     @Published private var bookAppearance: BookAppearance?
     @Published private var standardLayout: ReaderLayoutPreferences
     @Published private(set) var isAdjustingTypography = false
     private var fontObserver: NSObjectProtocol?
 
+    private var activeAppearanceTarget: ActiveAppearanceTarget? {
+        guard allowsBookAppearance, bookAppearanceGate?.allows(.readerBookAppearance) != false else { return nil }
+        if let bookID = bookAppearance?.scope.bookID,
+           let saved = bookAppearance?.saved, saved.enabled {
+            return .book(bookID: bookID, profile: saved)
+        }
+        if let global = globalAppearance, global.enabled {
+            return .global(profile: global)
+        }
+        return nil
+    }
+
     private var activeBookAppearance: ReaderBookAppearanceProfile? {
-        guard allowsBookAppearance, bookAppearanceGate?.allows(.readerBookAppearance) != false,
-              let saved = bookAppearance?.saved, saved.enabled else { return nil }
-        return saved
+        activeAppearanceTarget?.profile
     }
 
     var bookAppearanceIsDark: Bool? {
-        guard let activeBookAppearance, let scope = bookAppearance?.scope else { return nil }
-        return activeBookAppearance.mode.isDark(systemIsDark: scope.systemIsDark)
+        guard let target = activeAppearanceTarget else { return nil }
+        let systemIsDark = bookAppearance?.scope.systemIsDark ?? false
+        return target.profile.mode.isDark(systemIsDark: systemIsDark)
     }
 
     private var bookAppearanceVariant: ReaderBookAppearanceProfile.Variant? {
@@ -358,7 +386,20 @@ final class ReaderPreferencesStore: ObservableObject {
 
     private var layout: ReaderLayoutPreferences { bookAppearanceVariant?.layout ?? standardLayout }
     var isBookAppearanceAvailable: Bool { bookAppearance != nil }
-    var isBookAppearanceEnabled: Bool { activeBookAppearance != nil }
+    var isPerBookAppearanceEnabled: Bool {
+        if case .book = activeAppearanceTarget { return true }
+        return false
+    }
+    var isGlobalAppearanceEnabled: Bool {
+        if case .global = activeAppearanceTarget { return true }
+        return false
+    }
+    var isBookAppearanceEnabled: Bool { activeAppearanceTarget != nil }
+    var appearanceSchemeSummary: String {
+        if isPerBookAppearanceEnabled { return String(localized: "仅本书") }
+        if isGlobalAppearanceEnabled { return String(localized: "全局方案") }
+        return String(localized: "默认")
+    }
 
     @Published private var standardThemeIndex: Int { didSet { defaults.set(standardThemeIndex, forKey: Key.themeIndex) } }
     var themeIndex: Int {
@@ -638,6 +679,12 @@ final class ReaderPreferencesStore: ObservableObject {
                   self.bookAppearance?.saved != update.profile else { return }
             self.bookAppearance?.saved = update.profile
         }
+        globalAppearance = Self.decodeAppearanceProfile(defaults: defaults, key: Key.globalAppearance)
+        globalAppearanceUpdatesObservation = Self.globalAppearanceUpdates.sink { [weak self] update in
+            guard let self, self.defaults === update.defaults,
+                  self.globalAppearance != update.profile else { return }
+            self.globalAppearance = update.profile
+        }
     }
 
     deinit {
@@ -668,26 +715,87 @@ final class ReaderPreferencesStore: ObservableObject {
         try await bookAppearanceGate?.requireResolved(.readerBookAppearance)
         try Task.checkCancellation()
         guard let current = bookAppearance, current.scope.bookID == scope.bookID else { return nil }
-        let selected = appearance.theme(for: standardThemeIndex)
+        return makeAppearanceDraft(using: appearance, bookID: scope.bookID, systemIsDark: current.scope.systemIsDark)
+    }
+
+    func editGlobalAppearance(
+        using appearance: ReaderAppearanceLibrary,
+        systemIsDark: Bool
+    ) async throws -> ReaderBookAppearanceDraft {
+        try await bookAppearanceGate?.requireResolved(.readerBookAppearance)
+        try Task.checkCancellation()
+        return makeAppearanceDraft(using: appearance, bookID: nil, systemIsDark: systemIsDark)
+    }
+
+    private func makeAppearanceDraft(
+        using appearance: ReaderAppearanceLibrary,
+        bookID: String?,
+        systemIsDark: Bool
+    ) -> ReaderBookAppearanceDraft {
+        let currentThemeIndex = defaults.object(forKey: Key.themeIndex) as? Int ?? standardThemeIndex
+        let selected = appearance.theme(for: currentThemeIndex)
         let previous = appearance.theme(for: previousThemeIndex)
         let day = selected.isDark ? appearance.bookAppearanceTheme(for: previous.storageIndex, isDark: false) : selected
         let night = selected.isDark ? selected : (appearance.preferredNightPaper(for: self) ?? appearance.bookAppearanceTheme(for: 11, isDark: true))
-        let stored = loadBookAppearance(for: scope.bookID)
-        let profile = stored ?? ReaderBookAppearanceProfile(enabled: true, mode: .system,
+        let defaultMode: ReaderBookAppearanceProfile.Mode = standardAutoDarkMode
+            ? .system
+            : (selected.isDark ? .night : .day)
+
+        let storedGlobal = loadGlobalAppearance()
+        let globalProfile = storedGlobal ?? ReaderBookAppearanceProfile(
+            enabled: false,
+            mode: defaultMode,
             day: .init(themeIndex: day.storageIndex, layout: standardLayout),
-            night: .init(themeIndex: night.storageIndex, layout: standardLayout))
-        return ReaderBookAppearanceDraft(bookID: scope.bookID, systemIsDark: current.scope.systemIsDark,
-                                         profileAtOpen: stored, profile: profile)
+            night: .init(themeIndex: night.storageIndex, layout: standardLayout)
+        )
+
+        let storedBook = bookID.flatMap { loadBookAppearance(for: $0) }
+        let bookSeed = storedGlobal ?? globalProfile
+        let bookProfile = storedBook ?? ReaderBookAppearanceProfile(
+            enabled: false,
+            mode: bookSeed.mode,
+            day: bookSeed.day,
+            night: bookSeed.night
+        )
+
+        let initialTab: ReaderBookAppearanceDraft.ScopeTab = (bookID != nil && storedBook?.enabled == true) ? .book : .global
+        return ReaderBookAppearanceDraft(
+            bookID: bookID,
+            systemIsDark: systemIsDark,
+            globalProfileAtOpen: storedGlobal,
+            globalProfile: globalProfile,
+            bookProfileAtOpen: storedBook,
+            bookProfile: bookProfile,
+            initialTab: initialTab
+        )
     }
 
     func saveBookAppearance(_ draft: ReaderBookAppearanceDraft) async throws {
         try await bookAppearanceGate?.requireResolved(.readerBookAppearance)
         try Task.checkCancellation()
-        guard bookAppearance?.scope.bookID == draft.bookID else { throw CancellationError() }
-        guard loadBookAppearance(for: draft.bookID) == draft.profileAtOpen else {
-            throw ReaderAppearanceError.invalid("这本书的阅读方案已更新，请关闭后重新打开。")
+        if let bookID = draft.bookID {
+            guard bookAppearance?.scope.bookID == bookID else { throw CancellationError() }
+            guard loadBookAppearance(for: bookID) == draft.bookProfileAtOpen else {
+                throw ReaderAppearanceError.invalid("这本书的阅读方案已更新，请关闭后重新打开。")
+            }
         }
-        try storeBookAppearance(draft.profile, for: draft.bookID)
+        guard loadGlobalAppearance() == draft.globalProfileAtOpen else {
+            throw ReaderAppearanceError.invalid("全局阅读方案已更新，请关闭后重新打开。")
+        }
+
+        if draft.globalProfile != draft.globalProfileAtOpen,
+           (draft.globalProfileAtOpen != nil || draft.globalProfile.enabled) {
+            try storeGlobalAppearance(draft.globalProfile)
+            if draft.globalProfile.enabled {
+                standardAutoDarkMode = (draft.globalProfile.mode == .system)
+            }
+        }
+
+        if let bookID = draft.bookID,
+           draft.bookProfile != draft.bookProfileAtOpen,
+           (draft.bookProfileAtOpen != nil || draft.bookProfile.enabled) {
+            try storeBookAppearance(draft.bookProfile, for: bookID)
+        }
     }
 
     @discardableResult
@@ -706,9 +814,35 @@ final class ReaderPreferencesStore: ObservableObject {
         return true
     }
 
+    private static func decodeAppearanceProfile(defaults: UserDefaults, key: String) -> ReaderBookAppearanceProfile? {
+        if let data = defaults.data(forKey: key),
+           let decoded = try? JSONDecoder().decode(ReaderBookAppearanceProfile.self, from: data) {
+            return decoded
+        }
+        if let json = defaults.string(forKey: key),
+           let data = json.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(ReaderBookAppearanceProfile.self, from: data) {
+            return decoded
+        }
+        return nil
+    }
+
+    private func loadGlobalAppearance() -> ReaderBookAppearanceProfile? {
+        Self.decodeAppearanceProfile(defaults: defaults, key: Key.globalAppearance)
+    }
+
+    private func storeGlobalAppearance(_ profile: ReaderBookAppearanceProfile) throws {
+        let data = try JSONEncoder().encode(profile)
+        guard let json = String(data: data, encoding: .utf8) else {
+            throw ReaderAppearanceError.invalid("无法编码全局阅读方案。")
+        }
+        defaults.set(json, forKey: Key.globalAppearance)
+        globalAppearance = profile
+        Self.globalAppearanceUpdates.send((defaults, profile))
+    }
+
     private func loadBookAppearance(for bookID: String) -> ReaderBookAppearanceProfile? {
-        guard let data = defaults.data(forKey: Key.bookAppearancePrefix + bookID) else { return nil }
-        return try? JSONDecoder().decode(ReaderBookAppearanceProfile.self, from: data)
+        Self.decodeAppearanceProfile(defaults: defaults, key: Key.bookAppearancePrefix + bookID)
     }
 
     private func storeBookAppearance(_ profile: ReaderBookAppearanceProfile, for bookID: String) throws {
@@ -719,14 +853,23 @@ final class ReaderPreferencesStore: ObservableObject {
     }
 
     private func updateBookAppearance(persist: Bool = true, _ update: (inout ReaderBookAppearanceProfile) -> Void) {
-        guard let bookID = bookAppearance?.scope.bookID, let profile = activeBookAppearance else { return }
-        var next = profile
+        guard let target = activeAppearanceTarget else { return }
+        var next = target.profile
         update(&next)
-        guard next != profile else { return }
-        if persist {
-            try? storeBookAppearance(next, for: bookID)
-        } else {
-            bookAppearance?.saved = next
+        guard next != target.profile else { return }
+        switch target {
+        case .book(let bookID, _):
+            if persist {
+                try? storeBookAppearance(next, for: bookID)
+            } else {
+                bookAppearance?.saved = next
+            }
+        case .global:
+            if persist {
+                try? storeGlobalAppearance(next)
+            } else {
+                globalAppearance = next
+            }
         }
     }
 
@@ -782,8 +925,13 @@ final class ReaderPreferencesStore: ObservableObject {
     }
 
     private func persistLayout() {
-        if let bookID = bookAppearance?.scope.bookID, let profile = activeBookAppearance {
-            try? storeBookAppearance(profile, for: bookID)
+        if let target = activeAppearanceTarget {
+            switch target {
+            case .book(let bookID, let profile):
+                try? storeBookAppearance(profile, for: bookID)
+            case .global(let profile):
+                try? storeGlobalAppearance(profile)
+            }
             return
         }
         defaults.set(layout.fontName, forKey: Key.fontName)

@@ -67,6 +67,7 @@ struct ReaderQuickSettingsPanel: View {
     let onOpenMoreSettings: () -> Void
     let onBrightnessChange: (Double) -> Void
     var isBookAppearanceEnabled: Bool = false
+    var bookAppearanceStatus: String = "默认"
     var onOpenBookAppearance: (() -> Void)? = nil
 
     @ViewBuilder
@@ -126,14 +127,14 @@ struct ReaderQuickSettingsPanel: View {
                     onOpenBookAppearance()
                 } label: {
                     HStack(spacing: 8) {
-                        Text("本书阅读方案")
+                        Text("阅读方案")
                             .appChromeFont(size: 14, weight: .medium)
                             .foregroundStyle(ReadingChromeStyle.onChrome(0.85))
                         Spacer()
                         if PremiumGate.current?.isEnforced == true {
                             PremiumFeatureBadge()
                         }
-                        Text(isBookAppearanceEnabled ? "已启用" : "跟随全局")
+                        Text(bookAppearanceStatus)
                             .appChromeFont(size: 13, weight: isBookAppearanceEnabled ? .medium : .regular)
                             .foregroundStyle(isBookAppearanceEnabled ? InkReader.accent : InkReader.tertiary)
                         Image(systemName: "chevron.right")
@@ -232,14 +233,14 @@ struct ReaderQuickSettingsPanel: View {
                     onOpenBookAppearance()
                 } label: {
                     HStack(spacing: 8) {
-                        Text("本书阅读方案")
+                        Text("阅读方案")
                             .appChromeFont(size: 15, weight: .medium)
                             .foregroundStyle(ReadingChromeStyle.iconTint)
                         Spacer()
                         if PremiumGate.current?.isEnforced == true {
                             PremiumFeatureBadge()
                         }
-                        Text(isBookAppearanceEnabled ? "已启用" : "跟随全局")
+                        Text(bookAppearanceStatus)
                             .appChromeFont(size: 13)
                             .foregroundStyle(isBookAppearanceEnabled ? ReaderSettingsStyle.accent : .secondary)
                         Image(systemName: "chevron.right")
@@ -1424,7 +1425,7 @@ struct ReaderTypographyAdjustmentRows: View {
     }
 
     private var isPerBookAppearance: Bool {
-        preferences.bookAppearanceIsDark != nil
+        preferences.isPerBookAppearanceEnabled
     }
 
     var body: some View {

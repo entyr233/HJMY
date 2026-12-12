@@ -2446,6 +2446,7 @@ private struct ReaderScreen: View {
             },
             onBrightnessChange: applyReaderBrightness(_:),
             isBookAppearanceEnabled: readerPreferences.isBookAppearanceEnabled,
+            bookAppearanceStatus: readerPreferences.appearanceSchemeSummary,
             onOpenBookAppearance: readerPreferences.isBookAppearanceAvailable ? {
                 openBookAppearanceEditor()
             } : nil

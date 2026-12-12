@@ -6,6 +6,7 @@ struct ReaderBookAppearanceEditor: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var draft: ReaderBookAppearanceDraft
+    @State private var scopeTab: ReaderBookAppearanceDraft.ScopeTab
     @State private var previewIsDark: Bool
     @State private var saveTask: Task<Void, Never>?
     @State private var errorMessage: String?
@@ -15,13 +16,32 @@ struct ReaderBookAppearanceEditor: View {
         self.preferences = preferences
         self.appearance = appearance
         _draft = State(initialValue: draft)
-        _previewIsDark = State(initialValue: draft.profile.mode.isDark(systemIsDark: draft.systemIsDark))
+        _scopeTab = State(initialValue: draft.initialTab)
+        let activeProfile = draft.initialTab == .book ? draft.bookProfile : draft.globalProfile
+        _previewIsDark = State(initialValue: activeProfile.mode.isDark(systemIsDark: draft.systemIsDark))
+    }
+
+    private var activeProfileBinding: Binding<ReaderBookAppearanceProfile> {
+        Binding(
+            get: { scopeTab == .book ? draft.bookProfile : draft.globalProfile },
+            set: { newValue in
+                if scopeTab == .book {
+                    draft.bookProfile = newValue
+                } else {
+                    draft.globalProfile = newValue
+                }
+            }
+        )
+    }
+
+    private var activeProfile: ReaderBookAppearanceProfile {
+        scopeTab == .book ? draft.bookProfile : draft.globalProfile
     }
 
     var body: some View {
         CompatibleNavigationRoot {
             VStack(spacing: 0) {
-                AppChromeBar(title: "本书阅读方案", leading: {
+                AppChromeBar(title: draft.bookID == nil ? "全局阅读方案" : "阅读方案", leading: {
                     Button("取消") { dismiss() }
                         .frame(minHeight: AppControlMetrics.minimumTouchTarget)
                 }, trailing: {
@@ -31,11 +51,27 @@ struct ReaderBookAppearanceEditor: View {
                         .accessibilityIdentifier("reader.bookAppearance.save")
                 })
                 Form {
+                    if draft.bookID != nil {
+                        Section {
+                            Picker("作用范围", selection: $scopeTab) {
+                                ForEach(ReaderBookAppearanceDraft.ScopeTab.allCases) { tab in
+                                    Text(tab.title).tag(tab)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .accessibilityIdentifier("reader.bookAppearance.scope")
+                        }
+                    }
+
                     Section {
-                        Toggle("启用本书方案", isOn: $draft.profile.enabled)
-                            .accessibilityIdentifier("reader.bookAppearance.enabled")
-                        if draft.profile.enabled {
-                            Picker("阅读时", selection: $draft.profile.mode) {
+                        Toggle(
+                            scopeTab == .global ? "启用全局昼夜方案" : "仅本书使用独立方案",
+                            isOn: activeProfileBinding.enabled
+                        )
+                        .accessibilityIdentifier("reader.bookAppearance.enabled")
+
+                        if activeProfile.enabled {
+                            Picker("阅读时", selection: activeProfileBinding.mode) {
                                 ForEach(ReaderBookAppearanceProfile.Mode.allCases, id: \.self) { mode in
                                     Text(mode.title).tag(mode)
                                 }
@@ -43,10 +79,17 @@ struct ReaderBookAppearanceEditor: View {
                             .pickerStyle(.menu)
                             .accessibilityIdentifier("reader.bookAppearance.mode")
                         }
+                    } footer: {
+                        if scopeTab == .global {
+                            Text("一次配好白天与夜间两套背景、字体和排版，对全部书籍生效；关闭时使用外层阅读设置。")
+                        } else {
+                            Text("开启后仅影响当前书籍，外层修改字号或背景也只保存到本书；关闭则跟随全局方案或默认设置。")
+                        }
                     }
-                    if draft.profile.enabled {
+
+                    if activeProfile.enabled {
                         Section {
-                            Picker("预览", selection: $previewIsDark) {
+                            Picker("编辑模式", selection: $previewIsDark) {
                                 Text("白天").tag(false)
                                 Text("夜间").tag(true)
                             }
@@ -55,21 +98,36 @@ struct ReaderBookAppearanceEditor: View {
                             preview
                             variantControls
                         }
+
+                        if scopeTab == .book {
+                            Section {
+                                Button("将本书方案应用到全部书籍") {
+                                    applyBookProfileToGlobal()
+                                }
+                                .accessibilityIdentifier("reader.bookAppearance.applyToAll")
+                            } footer: {
+                                Text("会把当前书的白天/夜间方案设为全部书籍通用，并关闭本书独立覆盖。")
+                            }
+                        }
                     }
                 }
                 .disabled(saveTask != nil)
+                .onChangeCompat(of: scopeTab) { newTab in
+                    let profile = newTab == .book ? draft.bookProfile : draft.globalProfile
+                    previewIsDark = profile.mode.isDark(systemIsDark: draft.systemIsDark)
+                }
             }
             .tint(XiangseStyle.accent)
             .hidesNavigationBarCompat(isNavigationRoot: true)
         }
-        .alert("本书阅读方案", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+        .alert("阅读方案", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("确定", role: .cancel) { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
         .premiumPaywallSheet(feature: $paywallFeature)
         .onDisappear { saveTask?.cancel() }
     }
 
-    private var variant: ReaderBookAppearanceProfile.Variant { draft.profile[previewIsDark] }
+    private var variant: ReaderBookAppearanceProfile.Variant { activeProfile[previewIsDark] }
 
     private var previewTheme: ReaderThemeOption {
         appearance.bookAppearanceTheme(for: variant.themeIndex, isDark: previewIsDark)
@@ -99,11 +157,11 @@ struct ReaderBookAppearanceEditor: View {
         let themeOptions = appearance.themeOptions.filter { $0.isDark == previewIsDark }
         let themeSelection = Binding(
             get: { previewTheme.storageIndex },
-            set: { draft.profile[previewIsDark].themeIndex = $0 }
+            set: { activeProfileBinding.wrappedValue[previewIsDark].themeIndex = $0 }
         )
         let fontSelection = Binding(
             get: { fontOptions.contains(where: { $0.fontName == variant.layout.fontName }) ? variant.layout.fontName : "" },
-            set: { draft.profile[previewIsDark].layout.fontName = $0 }
+            set: { activeProfileBinding.wrappedValue[previewIsDark].layout.fontName = $0 }
         )
         return Group {
             Picker("背景", selection: themeSelection) {
@@ -129,8 +187,16 @@ struct ReaderBookAppearanceEditor: View {
     private func variantLayoutBinding(_ keyPath: WritableKeyPath<ReaderLayoutPreferences, Double>) -> Binding<Double> {
         Binding(
             get: { variant.layout[keyPath: keyPath] },
-            set: { draft.profile[previewIsDark].layout[keyPath: keyPath] = $0 }
+            set: { activeProfileBinding.wrappedValue[previewIsDark].layout[keyPath: keyPath] = $0 }
         )
+    }
+
+    private func applyBookProfileToGlobal() {
+        var promoted = draft.bookProfile
+        promoted.enabled = true
+        draft.globalProfile = promoted
+        draft.bookProfile.enabled = false
+        scopeTab = .global
     }
 
     private func save() {

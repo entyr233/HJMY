@@ -218,7 +218,10 @@ struct MeTabView: View {
 
 private struct ReaderSettingsPage: View {
     @ObservedObject private var appearance = ReaderAppearanceLibrary.shared
+    @StateObject private var appearancePreferences = ReaderPreferencesStore()
+    @Environment(\.colorScheme) private var colorScheme
     @State private var appearanceManagerMode: ReaderAppearanceManagerMode?
+    @State private var globalAppearanceDraft: ReaderBookAppearanceDraft?
     @State private var paywallFeature: PremiumFeature?
     @State private var themeSelectionTask: Task<Void, Never>?
     @AppStorage("reader.theme.index") private var themeIndex = 0
@@ -251,6 +254,28 @@ private struct ReaderSettingsPage: View {
     var body: some View {
         Form {
             Section {
+                Button {
+                    themeSelectionTask?.cancel()
+                    themeSelectionTask = Task {
+                        do {
+                            globalAppearanceDraft = try await appearancePreferences.editGlobalAppearance(
+                                using: appearance,
+                                systemIsDark: colorScheme == .dark
+                            )
+                        } catch is CancellationError {
+                        } catch let required as PremiumRequiredError {
+                            paywallFeature = required.feature
+                        } catch {}
+                    }
+                } label: {
+                    HStack {
+                        Text("全局昼夜阅读方案")
+                        Spacer()
+                        Text(appearancePreferences.isGlobalAppearanceEnabled ? "已启用" : "未启用")
+                            .foregroundStyle(appearancePreferences.isGlobalAppearanceEnabled ? XiangseStyle.accent : .secondary)
+                    }
+                }
+                .accessibilityIdentifier("reader.settings.globalAppearance")
                 Picker("默认背景", selection: Binding(
                     get: { appearance.theme(for: themeIndex).storageIndex },
                     set: { nextIndex in
@@ -392,6 +417,9 @@ private struct ReaderSettingsPage: View {
         .appReadableListWidth()
         .sheet(item: $appearanceManagerMode) { mode in
             ReaderAppearanceManager(fontName: $fontName, themeIndex: $themeIndex, mode: mode)
+        }
+        .sheet(item: $globalAppearanceDraft) { draft in
+            ReaderBookAppearanceEditor(draft: draft, preferences: appearancePreferences, appearance: appearance)
         }
         .sheet(isPresented: $showsTapZoneEditor) {
             ReaderTapZoneEditor()

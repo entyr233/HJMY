@@ -1130,6 +1130,7 @@ struct LocalBookReaderView: View {
                             onOpenFontSettings: { open(.fonts) }, onOpenMoreSettings: { open(.interaction) },
                             onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) },
                             isBookAppearanceEnabled: preferences.isBookAppearanceEnabled,
+                            bookAppearanceStatus: preferences.appearanceSchemeSummary,
                             onOpenBookAppearance: preferences.isBookAppearanceAvailable ? { openBookAppearanceEditor() } : nil)
                     } else {
                         Text(pdfDisplayMode == .trimmed ? "已自动裁剪页面四周留白，点按页面可缩放查看。" : "PDF 保留原书版面，点按页面可缩放查看。")
@@ -1154,6 +1155,7 @@ struct LocalBookReaderView: View {
                     onOpenFontSettings: { open(.fonts) }, onOpenMoreSettings: { open(.interaction) },
                     onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) },
                     isBookAppearanceEnabled: preferences.isBookAppearanceEnabled,
+                    bookAppearanceStatus: preferences.appearanceSchemeSummary,
                     onOpenBookAppearance: preferences.isBookAppearanceAvailable ? { openBookAppearanceEditor() } : nil)
             }
         case .layout:

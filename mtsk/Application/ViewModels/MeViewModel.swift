@@ -392,6 +392,7 @@ enum BackupConstants {
 
     static let settingKinds: [String: BackupSettingKind] = [
         "reader.theme.index": .int,
+        "reader.globalAppearance": .string,
         "tr_fontName": .string,
         "tr_fontSize": .double,
         "reader.line.spacing": .double,
