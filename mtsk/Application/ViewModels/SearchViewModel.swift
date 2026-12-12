@@ -405,6 +405,24 @@ final class SearchViewModel: ObservableObject {
         return true
     }
 
+    @discardableResult
+    func refreshResultFilterModePreference() -> Bool {
+        let preferredMode = SearchResultFilterMode.fromPersistedValue(
+            userDefaults.string(forKey: StorageKey.resultFilterMode)
+        )
+        guard preferredMode != resultFilterMode else { return false }
+        resultFilterMode = preferredMode
+        updateSessionState()
+        return true
+    }
+
+    @discardableResult
+    func refreshFilterPreferences() -> Bool {
+        let didRefreshSourceType = refreshSourceTypeFilterPreference()
+        let didRefreshResultFilter = refreshResultFilterModePreference()
+        return didRefreshSourceType || didRefreshResultFilter
+    }
+
     func setScope(_ newScope: SearchScope) {
         scope = newScope
         switch newScope {
@@ -439,6 +457,7 @@ final class SearchViewModel: ObservableObject {
     func prepareForPresentation(sourceID: String, sourceName: String) {
         cancelSearch()
         setScope(.single(sourceID: sourceID, sourceName: sourceName))
+        refreshFilterPreferences()
         clearTransientSearchState()
     }
 
@@ -452,6 +471,7 @@ final class SearchViewModel: ObservableObject {
             )
             setScope(preferredFilter == .all ? .all : .type(preferredFilter))
         }
+        refreshFilterPreferences()
         clearTransientSearchState()
     }
 
@@ -725,21 +745,6 @@ final class SearchViewModel: ObservableObject {
             return String(localized: "搜索\(preferredSourceName)")
         }
         return String(localized: "输入书名或作者")
-    }
-
-    var hotKeywords: [String] {
-        var seen = Set<String>()
-        var values: [String] = []
-        for item in histories {
-            let trimmed = item.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !seen.contains(trimmed) else { continue }
-            seen.insert(trimmed)
-            values.append(trimmed)
-            if values.count >= 8 {
-                break
-            }
-        }
-        return values
     }
 
     // MARK: - Bookshelf Status（对标安卓 SearchViewModel.isInBookShelf / bookshelf set）

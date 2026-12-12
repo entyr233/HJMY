@@ -80,7 +80,7 @@ struct SearchView<Detail: View>: View {
                         historyContent
                     } else if !viewModel.results.isEmpty || viewModel.canLoadNextPage || viewModel.isLoadingNextPage {
                         resultsList
-                    } else if !viewModel.isSearching, !trimmedKeyword.isEmpty {
+                    } else if !viewModel.isSearching, !trimmedKeyword.isEmpty, submittedKeyword == trimmedKeyword, !showsRelatedWords {
                         if let suggestion = viewModel.emptySuggestion {
                             AppPageStateView(
                                 kind: .empty,
@@ -110,8 +110,8 @@ struct SearchView<Detail: View>: View {
                             .padding(.horizontal, AppSpacing.standard)
                             .padding(.top, 18)
                         }
-                    } else if !viewModel.isSearching {
-                        historyContent
+                    } else if !viewModel.isSearching, trimmedKeyword.isEmpty {
+                        idleContent
                     }
                 }
                 .padding(.bottom, AppSpacing.extraLarge)
@@ -190,13 +190,20 @@ struct SearchView<Detail: View>: View {
         }
         .onAppear {
             guard activeDetailItem == nil, selectedOriginsBook == nil else { return }
-            let didRefreshSourceTypeFilter = viewModel.refreshSourceTypeFilterPreference()
-            if didRefreshSourceTypeFilter {
+            let didRefreshFilters = viewModel.refreshFilterPreferences()
+            if didRefreshFilters {
                 if !trimmedKeyword.isEmpty {
                     startSearch()
                 }
             } else {
                 viewModel.resumeSessionFromPause()
+            }
+        }
+        .onChangeCompat(of: showSearchRel) { enabled in
+            if !enabled {
+                relatedWordTask?.cancel()
+                relatedWordTask = nil
+                relatedWords = []
             }
         }
         .onChangeCompat(of: scenePhase) { phase in
@@ -214,6 +221,8 @@ struct SearchView<Detail: View>: View {
             focusTask = nil
             historyTask?.cancel()
             historyTask = nil
+            relatedWordTask?.cancel()
+            relatedWordTask = nil
             cancelDebounceTask()
 
             // 仅在彻底离开搜索功能（既非推入详情页，亦非弹出书源选择面板）时销毁会话
@@ -385,7 +394,7 @@ struct SearchView<Detail: View>: View {
             .onChangeCompat(of: localKeyword) { newValue in
                 scheduleRelatedWords(for: newValue)
                 if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   !viewModel.results.isEmpty || viewModel.errorMessage != nil {
+                   !viewModel.results.isEmpty || viewModel.errorMessage != nil || !viewModel.keyword.isEmpty || viewModel.emptySuggestion != nil {
                     viewModel.keyword = ""
                     viewModel.clearTransientSearchState()
                     scheduleHistoryLoad(delayNanoseconds: 120_000_000)
@@ -455,41 +464,44 @@ struct SearchView<Detail: View>: View {
         }
     }
 
-    private var historyContent: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.large) {
-            if showSearchHistory, !viewModel.histories.isEmpty {
-                VStack(alignment: .leading, spacing: AppSpacing.compact) {
-                    HStack {
-                        Text("搜索历史")
-                            .appFont(size: 17, weight: .semibold)
-                        Spacer()
-                        Button("清空") {
-                            viewModel.clearHistories()
-                        }
-                        .appFont(size: 15)
-                        .foregroundStyle(.secondary)
-                    }
+    private var hasVisibleHistory: Bool {
+        showSearchHistory && !viewModel.histories.isEmpty
+    }
 
-                    FlexibleTagLayout(tags: viewModel.histories.map(\.keyword)) { keyword in
-                        keywordChip(keyword)
-                    }
-                }
+    @ViewBuilder
+    private var idleContent: some View {
+        if hasVisibleHistory {
+            historyContent
+        } else if !hasNoEnabledSources {
+            Text(showSearchHistory ? String(localized: "暂无搜索历史，输入书名或作者开始搜索") : String(localized: "输入书名或作者开始搜索"))
+                .appFont(size: 13.5)
+                .foregroundStyle(InkPaper.secondaryStyle)
                 .padding(.horizontal, AppSpacing.standard)
                 .padding(.top, AppSpacing.standard)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("search.idle.hint")
+        }
+    }
+
+    private var historyContent: some View {
+        VStack(alignment: .leading, spacing: AppSpacing.compact) {
+            HStack {
+                Text("搜索历史")
+                    .appFont(size: 17, weight: .semibold)
+                Spacer()
+                Button("清空") {
+                    viewModel.clearHistories()
+                }
+                .appFont(size: 15)
+                .foregroundStyle(.secondary)
             }
 
-            if showSearchRel, viewModel.histories.isEmpty, !viewModel.hotKeywords.isEmpty {
-                VStack(alignment: .leading, spacing: AppSpacing.compact) {
-                    Text("搜索推荐")
-                        .appFont(size: 17, weight: .semibold)
-
-                    FlexibleTagLayout(tags: viewModel.hotKeywords) { keyword in
-                        keywordChip(keyword)
-                    }
-                }
-                .padding(.horizontal, AppSpacing.standard)
+            FlexibleTagLayout(tags: viewModel.histories.map(\.keyword)) { keyword in
+                keywordChip(keyword)
             }
         }
+        .padding(.horizontal, AppSpacing.standard)
+        .padding(.top, showsRelatedWords ? 0 : AppSpacing.standard)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -530,10 +542,10 @@ struct SearchView<Detail: View>: View {
 
     /// 输入框聚焦、有历史、当前没在搜索时，内容区让位给历史列表。
     private var showsHistoryWhileEditing: Bool {
-        isKeywordFocused && showSearchHistory && !viewModel.histories.isEmpty && !viewModel.isSearching
+        isKeywordFocused && hasVisibleHistory && !viewModel.isSearching
     }
 
-    /// 历史/推荐词标签。`padding`、`background` 必须在 Button 的 label 里面：写在 Button
+    /// 历史/联想词标签。`padding`、`background` 必须在 Button 的 label 里面：写在 Button
     /// 外面时，只有文字本身是点击区域，点胶囊的空白处没反应。
     private func keywordChip(_ keyword: String) -> some View {
         Button {
@@ -674,6 +686,10 @@ struct SearchView<Detail: View>: View {
 
     private var trimmedKeyword: String {
         localKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var submittedKeyword: String {
+        viewModel.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func startSearch() {
