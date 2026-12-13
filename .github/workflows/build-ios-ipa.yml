@@ -67,6 +67,19 @@ jobs:
           echo "ARCHIVE_PATH=$RUNNER_TEMP/mtsk.xcarchive" >> "$GITHUB_ENV"
           echo "IPA_DIR=$RUNNER_TEMP/ipa" >> "$GITHUB_ENV"
 
+          BASE_BUILD_NUM=$(sed -n 's/^[[:space:]]*CURRENT_PROJECT_VERSION[[:space:]]*=[[:space:]]*//p' Config/Version.xcconfig | tr -d '\r' | tail -n 1 | xargs)
+          VER_COMMIT=$(git log -n 1 --format=%H -- Config/Version.xcconfig 2>/dev/null || true)
+          if [ -n "$BASE_BUILD_NUM" ] && [ -n "$VER_COMMIT" ]; then
+            COMMITS_SINCE=$(git rev-list --count "${VER_COMMIT}..HEAD" 2>/dev/null || echo "0")
+            if [ "${COMMITS_SINCE:-0}" -gt 0 ]; then
+              EFFECTIVE_BUILD_NUM="${BASE_BUILD_NUM}.${COMMITS_SINCE}"
+            else
+              EFFECTIVE_BUILD_NUM="$BASE_BUILD_NUM"
+            fi
+            echo "EFFECTIVE_BUILD_NUM=$EFFECTIVE_BUILD_NUM" >> "$GITHUB_ENV"
+            echo "Computed CURRENT_PROJECT_VERSION=$EFFECTIVE_BUILD_NUM (base=$BASE_BUILD_NUM, commits_since=$COMMITS_SINCE)"
+          fi
+
       - name: Show Xcode and Swift versions
         run: |
           xcodebuild -version
@@ -90,7 +103,7 @@ jobs:
       - name: Build and archive iOS app (unsigned)
         run: |
           set -o pipefail
-          xcodebuild archive \
+          set -- \
             -project mtsk.xcodeproj \
             -scheme "$SCHEME" \
             -configuration "$CONFIGURATION" \
@@ -101,6 +114,10 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM=""
+          if [ -n "${EFFECTIVE_BUILD_NUM:-}" ]; then
+            set -- "$@" "CURRENT_PROJECT_VERSION=$EFFECTIVE_BUILD_NUM"
+          fi
+          xcodebuild archive "$@"
 
       - name: Verify archive build policy
         run: |
