@@ -1,4 +1,3 @@
-import CoreText
 import Foundation
 import UIKit
 import UniformTypeIdentifiers
@@ -403,44 +402,24 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertEqual(ReaderAppearanceLibrary.fontExtension(pathExtension: "", data: Data("ttcf".utf8)), "ttc")
         XCTAssertNil(ReaderAppearanceLibrary.fontExtension(pathExtension: "ttf", data: Data("PK\u{03}\u{04}".utf8)))
 
-        // Verify CoreText descriptor inspection works on real system font files including TTC collections.
-        let probeNames = ["PingFangSC-Regular", "Helvetica", "Avenir-Book"]
-        var systemFontURL: URL?
-        for name in probeNames {
-            let ctFont = CTFontCreateWithName(name as CFString, 20, nil)
-            if let url = CTFontCopyAttribute(ctFont, kCTFontURLAttribute) as? URL,
-               FileManager.default.fileExists(atPath: url.path) {
-                systemFontURL = url
-                break
-            }
-        }
-        guard let sourceFontURL = systemFontURL else { return }
+        // The test collection lists Bold first so selection must prefer the regular face.
+        let sourceFontURL = try XCTUnwrap(
+            Bundle(for: ReaderGlobalAppearanceTests.self).url(forResource: "HJMYImportProbe", withExtension: "ttc")
+        )
+        let metadata = try ReaderAppearanceLibrary.inspectFontMetadata(at: sourceFontURL, ext: "ttc")
+        XCTAssertEqual(metadata.candidates.map(\.postScriptName), ["HJMYImportProbe-Regular", "HJMYImportProbe-Bold"])
 
-        let tempCopy = libraryDir.appendingPathComponent("probe.\(sourceFontURL.pathExtension.isEmpty ? "ttc" : sourceFontURL.pathExtension)")
-        try FileManager.default.copyItem(at: sourceFontURL, to: tempCopy)
-        defer { try? FileManager.default.removeItem(at: tempCopy) }
+        let imported = try await library.importFont(sourceFontURL)
+        XCTAssertEqual(imported.postScriptName, "HJMYImportProbe-Regular")
+        XCTAssertTrue(library.fonts.contains(where: { $0.id == imported.id }))
+        XCTAssertNotNil(UIFont(name: imported.postScriptName, size: 20))
 
-        let handle = try FileHandle(forReadingFrom: tempCopy)
-        defer { try? handle.close() }
-        let header = (try handle.read(upToCount: 512)) ?? Data()
-        let detectedExt = try XCTUnwrap(ReaderAppearanceLibrary.fontExtension(pathExtension: tempCopy.pathExtension, data: header))
-        let metadata = try ReaderAppearanceLibrary.inspectFontMetadata(at: tempCopy, ext: detectedExt)
-        XCTAssertFalse(metadata.candidates.isEmpty)
-        XCTAssertFalse(metadata.candidates[0].postScriptName.isEmpty)
+        let reused = try await library.importFont(sourceFontURL, reusingExisting: true)
+        XCTAssertEqual(reused.id, imported.id)
+        XCTAssertEqual(library.fonts.count, 1)
 
-        if PremiumGate.current?.allows(.customFonts) != false {
-            let imported = try await library.importFont(tempCopy)
-            XCTAssertTrue(library.fonts.contains(where: { $0.id == imported.id }))
-            XCTAssertNotNil(UIFont(name: imported.postScriptName, size: 20))
-
-            // Re-importing the same font with reusingExisting returns the existing record cleanly.
-            let reused = try await library.importFont(tempCopy, reusingExisting: true)
-            XCTAssertEqual(reused.id, imported.id)
-
-            // Clean up imported record.
-            try library.deleteFont(imported, selectedName: "")
-            XCTAssertFalse(library.fonts.contains(where: { $0.id == imported.id }))
-        }
+        try library.deleteFont(imported, selectedName: "")
+        XCTAssertFalse(library.fonts.contains(where: { $0.id == imported.id }))
     }
 
     func testClassicBookshelfCoverGridLayoutHasUniformSizesAndBalancedMargins() {
