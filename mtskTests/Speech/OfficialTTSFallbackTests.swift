@@ -388,4 +388,33 @@ struct OfficialTTSFallbackTests {
             Issue.record("Expected system synthesis fallback when official service is unavailable")
         }
     }
+
+    @MainActor
+    @Test func ttsProfileStoreInitDoesNotReenterSessionProfilesProvider() throws {
+        let suite = "tts-init-no-reentry-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let credentials = InMemoryCredentialStore()
+        var profilesProviderInvoked = false
+        let session = ReadAloudSessionStore(
+            officialServiceConfiguredProvider: { false },
+            profilesProvider: {
+                profilesProviderInvoked = true
+                return [.defaultSystem]
+            },
+            secureStore: credentials
+        )
+        let store = TTSProfileStore(
+            defaults: defaults,
+            session: session,
+            premiumGateProvider: { nil },
+            secureStore: credentials,
+            officialServiceConfiguredProvider: { false }
+        )
+
+        #expect(!profilesProviderInvoked)
+        #expect(store.activeProfile.kind == .system)
+        #expect(session.activeProfile.kind == .system)
+    }
 }

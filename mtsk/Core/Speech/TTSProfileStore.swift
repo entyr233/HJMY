@@ -777,7 +777,11 @@ final class TTSProfileStore: ObservableObject {
     nonisolated static let didDeleteOfflineVoicePackNotification = Notification.Name("com.mantou.mtsk.didDeleteOfflineVoicePack")
 
     func syncActiveProfileToSession(forceReconfigure: Bool = false) {
-        (session ?? .shared).switchProfile(activeProfile, forceReconfigure: forceReconfigure)
+        (session ?? .shared).switchProfile(
+            activeProfile,
+            forceReconfigure: forceReconfigure,
+            availableProfiles: profiles
+        )
     }
 
     // MARK: - Atomic Settings Commit (Hardening-4)

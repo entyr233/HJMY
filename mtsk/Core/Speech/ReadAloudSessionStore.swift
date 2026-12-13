@@ -510,11 +510,17 @@ final class ReadAloudSessionStore: ObservableObject {
         return true
     }
 
-    private func resolvedRuntimeProfile(_ profile: TTSProviderProfile) -> TTSProviderProfile {
-        TTSProfileStore.resolveRuntimeProfile(
+    private func resolvedRuntimeProfile(
+        _ profile: TTSProviderProfile,
+        availableProfiles: [TTSProviderProfile]? = nil
+    ) -> TTSProviderProfile {
+        guard profile.isOfficial, !officialServiceConfiguredProvider() else {
+            return profile
+        }
+        return TTSProfileStore.resolveRuntimeProfile(
             profile,
-            in: profilesProvider(),
-            officialServiceConfigured: officialServiceConfiguredProvider(),
+            in: availableProfiles ?? profilesProvider(),
+            officialServiceConfigured: false,
             allowsCustomThirdParty: SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()),
             secureStore: secureStore
         )
@@ -1850,9 +1856,13 @@ final class ReadAloudSessionStore: ObservableObject {
 
     // MARK: - Profile Management
 
-    func switchProfile(_ profile: TTSProviderProfile, forceReconfigure: Bool = false) {
+    func switchProfile(
+        _ profile: TTSProviderProfile,
+        forceReconfigure: Bool = false,
+        availableProfiles: [TTSProviderProfile]? = nil
+    ) {
         hasSessionVoiceOverride = false
-        let profile = resolvedRuntimeProfile(profile)
+        let profile = resolvedRuntimeProfile(profile, availableProfiles: availableProfiles)
         // 配置版本判定（审计 hardening-4）：id/voice 相同只代表“画像”相同，
         // endpoint/model/Key 等变化肉眼不可见——设置页保存一律 force，
         // 强制走完整切换（generation+1、清时长、保 Cue、重播）。
@@ -1891,7 +1901,7 @@ final class ReadAloudSessionStore: ObservableObject {
                 sourceID: currentChapterSourceID,
                 segmentChapterID: String(currentChapterIndex),
                 configuration: roleConfiguration,
-                profiles: profilesProvider(),
+                profiles: availableProfiles ?? profilesProvider(),
                 fallback: profile,
                 allowsMultipleRoles: allowsMultipleRoles,
                 directorFlag: directorFeatureFlagProvider(),
