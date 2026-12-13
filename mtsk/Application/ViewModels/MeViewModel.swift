@@ -2094,7 +2094,11 @@ final class MeViewModel: ObservableObject {
         return settings.sorted { $0.key < $1.key }
     }
 
-    static func applyBackupSettings(_ settings: [BackupSettingRecord], userDefaults: UserDefaults) throws {
+    static func applyBackupSettings(
+        _ settings: [BackupSettingRecord],
+        userDefaults: UserDefaults,
+        speechProfileStore: TTSProfileStore? = nil
+    ) throws {
         let rssSubscriptions = try decodeRSSBackupValue(
             [RSSSubscription].self,
             key: BackupConstants.rssSubscriptionsKey,
@@ -2108,6 +2112,10 @@ final class MeViewModel: ObservableObject {
         let ordinarySettings = settings.filter {
             $0.key != BackupConstants.rssSubscriptionsKey && $0.key != BackupConstants.rssArticlesKey
         }
+        let speechKeys = Set(ordinarySettings.lazy.map(\.key).filter { $0.hasPrefix("tr_speech") })
+        // Load the live profile store before writing legacy endpoint settings.
+        let speechProfiles = speechKeys.isEmpty ? nil
+            : (speechProfileStore ?? (userDefaults === UserDefaults.standard ? .shared : nil))
         let comicKey = ReaderPopGestureMode.comicPopGestureKey
         if !ordinarySettings.contains(where: { $0.key == comicKey }),
            let legacy = ordinarySettings.first(where: { $0.key == "r_popGestureType" }),
@@ -2146,6 +2154,7 @@ final class MeViewModel: ObservableObject {
                 throw ReaderError.storageFailure(String(localized: "RSS 备份恢复失败，原有 RSS 快照已保留。"))
             }
         }
+        speechProfiles?.restoreLegacySpeechSettings(keys: speechKeys)
     }
 
     private static func decodeRSSBackupValue<T: Decodable>(

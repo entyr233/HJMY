@@ -308,6 +308,42 @@ final class TTSProfileStore: ObservableObject {
         syncActiveProfileToSession()
     }
 
+    func restoreLegacySpeechSettings(keys: Set<String>) {
+        guard keys.contains(Key.legacySpeechRate) || keys.contains(Key.legacySpeechPitch)
+            || keys.contains(Key.legacySystemVoice) || keys.contains(Key.legacySpeechHTTPEndpoint)
+            || keys.contains(Key.legacySpeechEngine) else { return }
+
+        var updated = profiles
+        if keys.contains(Key.legacySystemVoice),
+           let index = updated.firstIndex(where: { $0.kind == .system }) {
+            let voice = defaults.string(forKey: Key.legacySystemVoice) ?? ""
+            updated[index].voice = voice.isEmpty ? TTSProviderProfile.defaultSystem.voice : voice
+        }
+        let restored = Self.migrateLegacySpeechSettingsIfNeeded(
+            into: &updated,
+            defaults: defaults,
+            secureStore: secureStore,
+            restoredKeys: keys
+        )
+        suppressSessionSync = true
+        profiles = updated
+        if keys.contains(Key.legacySpeechEngine) {
+            if defaults.integer(forKey: Key.legacySpeechEngine) == 1,
+               SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()),
+               let id = restored.migratedHTTPProfileID {
+                activeProfileID = id
+            } else if defaults.integer(forKey: Key.legacySpeechEngine) == 0,
+                      let system = updated.first(where: { $0.kind == .system }) {
+                activeProfileID = system.id
+            }
+        }
+        suppressSessionSync = false
+        if let rate = restored.migratedPlaybackRate, session != nil || defaults === UserDefaults.standard {
+            (session ?? .shared).playbackRate = rate
+        }
+        syncActiveProfileToSession(forceReconfigure: true)
+    }
+
     private struct LegacySpeechMigrationOutcome {
         var migratedHTTPProfileID: UUID?
         var migratedPlaybackRate: Float?
@@ -319,36 +355,37 @@ final class TTSProfileStore: ObservableObject {
     private static func migrateLegacySpeechSettingsIfNeeded(
         into profiles: inout [TTSProviderProfile],
         defaults: UserDefaults,
-        secureStore: any SecureCredentialStoring
+        secureStore: any SecureCredentialStoring,
+        restoredKeys: Set<String>? = nil
     ) -> LegacySpeechMigrationOutcome {
-        guard !defaults.bool(forKey: Key.legacySpeechMigrated) else {
+        guard restoredKeys != nil || !defaults.bool(forKey: Key.legacySpeechMigrated) else {
             return LegacySpeechMigrationOutcome(migratedHTTPProfileID: nil, migratedPlaybackRate: nil, completed: false)
         }
 
-        // 1. 触发旧版明文 tr_speechHTTPAuthToken -> Keychain 迁移并读取凭据（仅驻留内存，不写入 UserDefaults）。
-        let legacyAuthToken = SensitiveCredentialMigration.loadSpeechHTTPAuthToken(
-            defaults: defaults,
-            secureStore: secureStore
-        )
+        // 恢复的备份可以更换服务地址，不能把本机旧凭据附加到恢复的服务。
+        let legacyAuthToken = restoredKeys == nil
+            ? SensitiveCredentialMigration.loadSpeechHTTPAuthToken(defaults: defaults, secureStore: secureStore)
+            : ""
 
         // 2. 迁移旧版系统音调 tr_speechPitch (0.5...2.0) -> 系统语音 profile.synthesisOptions.pitch。
         var migratedPitch: Double = 1.0
-        if let rawPitch = defaults.object(forKey: Key.legacySpeechPitch) as? Double, rawPitch.isFinite {
+        if restoredKeys?.contains(Key.legacySpeechPitch) != false,
+           let rawPitch = defaults.object(forKey: Key.legacySpeechPitch) as? Double, rawPitch.isFinite {
             let clampedPitch = min(max(rawPitch, 0.5), 2.0)
             migratedPitch = clampedPitch
-            if abs(clampedPitch - 1.0) > 0.005,
-               let systemIndex = profiles.firstIndex(where: { $0.kind == .system }),
-               profiles[systemIndex].synthesisOptions.pitch == nil {
+            if let systemIndex = profiles.firstIndex(where: { $0.kind == .system }),
+               restoredKeys != nil || (abs(clampedPitch - 1.0) > 0.005 &&
+                   profiles[systemIndex].synthesisOptions.pitch == nil) {
                 profiles[systemIndex].synthesisOptions.pitch = clampedPitch
             }
         }
 
         // 3. 迁移旧版系统语速 tr_speechRate (0.25...0.65，默认 0.45) -> 新版听书播放倍速档位。
         var migratedPlaybackRate: Float?
-        if defaults.object(forKey: Key.readAloudPlaybackRate) == nil,
+        if restoredKeys?.contains(Key.legacySpeechRate) ?? (defaults.object(forKey: Key.readAloudPlaybackRate) == nil),
            let rawRate = defaults.object(forKey: Key.legacySpeechRate) as? Double,
            rawRate.isFinite,
-           abs(rawRate - 0.45) > 0.005 {
+           restoredKeys != nil || abs(rawRate - 0.45) > 0.005 {
             let multiplier = min(max(rawRate / 0.45, 0.5), 2.0)
             let presetRate = Float(ListeningSpeed.nearestPreset(to: multiplier))
             defaults.set(presetRate, forKey: Key.readAloudPlaybackRate)
@@ -358,7 +395,7 @@ final class TTSProfileStore: ObservableObject {
         // 4. 迁移旧版自定义 HTTP TTS（endpoint / method / contentType / bodyTemplate / authTemplate + Keychain Token）。
         let endpoint = (defaults.string(forKey: Key.legacySpeechHTTPEndpoint) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !endpoint.isEmpty else {
+        guard !endpoint.isEmpty, restoredKeys?.contains(Key.legacySpeechHTTPEndpoint) != false else {
             return LegacySpeechMigrationOutcome(
                 migratedHTTPProfileID: nil,
                 migratedPlaybackRate: migratedPlaybackRate,
@@ -366,11 +403,13 @@ final class TTSProfileStore: ObservableObject {
             )
         }
 
-        if let existing = profiles.first(where: {
-            $0.id == legacyCustomHTTPProfileID || $0.voicePackConfig?.externalID == legacyCustomHTTPExternalID
-        }) {
+        let existing = profiles.firstIndex {
+            ($0.id == legacyCustomHTTPProfileID || $0.voicePackConfig?.externalID == legacyCustomHTTPExternalID)
+                && (restoredKeys == nil || $0.endpoint == endpoint)
+        }
+        if restoredKeys == nil, let existing {
             return LegacySpeechMigrationOutcome(
-                migratedHTTPProfileID: existing.id,
+                migratedHTTPProfileID: profiles[existing].id,
                 migratedPlaybackRate: migratedPlaybackRate,
                 completed: true
             )
@@ -399,7 +438,9 @@ final class TTSProfileStore: ObservableObject {
             return decoded.map { TTSVoiceOption(id: $0.id, name: $0.name) }
         }()
 
-        let secretHeaders = buildLegacyAuthHeaders(template: authTemplate, token: legacyAuthToken)
+        let secretHeaders = restoredKeys == nil
+            ? buildLegacyAuthHeaders(template: authTemplate, token: legacyAuthToken)
+            : [:]
         let ruleHeaderJSON: String? = {
             guard !isGet, !contentType.isEmpty,
                   let data = try? JSONSerialization.data(withJSONObject: ["Content-Type": contentType], options: [.sortedKeys]) else {
@@ -430,7 +471,7 @@ final class TTSProfileStore: ObservableObject {
             availableVoices: cachedVoices
         )
         let migratedProfile = TTSProviderProfile(
-            id: legacyCustomHTTPProfileID,
+            id: existing.map { profiles[$0].id } ?? (restoredKeys == nil ? legacyCustomHTTPProfileID : UUID()),
             name: String(localized: "旧版自定义 HTTP 语音"),
             kind: .httpTTS,
             endpoint: endpoint,
@@ -453,7 +494,11 @@ final class TTSProfileStore: ObservableObject {
             }
         }
 
-        profiles.append(migratedProfile)
+        if let existing {
+            profiles[existing] = migratedProfile
+        } else {
+            profiles.append(migratedProfile)
+        }
         return LegacySpeechMigrationOutcome(
             migratedHTTPProfileID: migratedProfile.id,
             migratedPlaybackRate: migratedPlaybackRate,

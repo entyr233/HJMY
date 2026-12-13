@@ -8,9 +8,10 @@ import plistlib
 import shlex
 import sys
 
+LEGACY_PREVIEW = b"MTSK_TESTFLIGHT_PRO_PREVIEW_V1"
 MARKERS = {
     "app-store": b"MTSK_STOREKIT_PURCHASE_ONLY_V1",
-    "testflight": b"MTSK_TESTFLIGHT_PRO_PREVIEW_V1",
+    "testflight": b"MTSK_TESTFLIGHT_STOREKIT_PURCHASE_ONLY_V2",
     "self-signed": b"MTSK_SELF_SIGNED_FULL_ACCESS_V1",
 }
 
@@ -20,7 +21,6 @@ def validate_build(env):
     expected = {"Debug": "development", "Release": "app-store", "TestFlight": "testflight", "SelfSigned": "self-signed"}
     if configuration not in expected:
         raise ValueError(f"Unsupported Pro build configuration: {configuration}")
-    preview = configuration == "TestFlight"
     conditions = shlex.split(env.get("SWIFT_ACTIVE_COMPILATION_CONDITIONS", ""))
     flags = shlex.split(env.get("OTHER_SWIFT_FLAGS", ""))
     definitions = set(conditions)
@@ -29,13 +29,17 @@ def validate_build(env):
             definitions.add(flags[index + 1])
         elif flag.startswith("-D"):
             definitions.add(flag[2:])
-    if ("TESTFLIGHT_PRO" in definitions) != preview:
-        raise ValueError("TESTFLIGHT_PRO must be enabled only for the TestFlight configuration")
+    if "TESTFLIGHT_PRO" in definitions:
+        raise ValueError("Automatic TestFlight Pro access is forbidden")
+    if ("TESTFLIGHT_STOREKIT" in definitions) != (configuration == "TestFlight"):
+        raise ValueError("TestFlight must use its purchase-only build marker")
+    if configuration in ("TestFlight", "Release") and "DEBUG" in definitions:
+        raise ValueError("Distribution builds cannot disable the paywall via Debug defaults")
     if ("SELF_SIGNED_FULL_ACCESS" in definitions) != (configuration == "SelfSigned"):
         raise ValueError("SELF_SIGNED_FULL_ACCESS must be enabled only for SelfSigned")
     if env.get("MTSK_BUILD_CHANNEL") != expected[configuration]:
         raise ValueError("MTSK_BUILD_CHANNEL does not match the archive configuration")
-    if env.get("MTSK_TESTFLIGHT_PRO") != ("YES" if preview else "NO"):
+    if env.get("MTSK_TESTFLIGHT_PRO") != "NO":
         raise ValueError("MTSK_TESTFLIGHT_PRO does not match the compiled entitlement policy")
 
 
@@ -59,7 +63,7 @@ def validate_archive(path, channel):
         raise ValueError("Unexpected application bundle identifier")
     if info.get("MTSKBuildChannel") != channel:
         raise ValueError(f"Archive is not a {channel} build; refusing export")
-    if info.get("MTSKTestFlightPro") != ("YES" if channel == "testflight" else "NO"):
+    if info.get("MTSKTestFlightPro") != "NO":
         raise ValueError("Archive Pro preview marker does not match the requested channel")
     name = info.get("CFBundleExecutable", "")
     if not name or Path(name).name != name:
@@ -68,6 +72,8 @@ def validate_archive(path, channel):
     if not executable.is_relative_to(app):
         raise ValueError("Executable escapes the app bundle")
     binary = executable.read_bytes()
+    if LEGACY_PREVIEW in binary:
+        raise ValueError("Legacy TestFlight preview binary cannot be distributed")
     if MARKERS[channel] not in binary:
         raise ValueError("Compiled Pro policy marker is missing or inconsistent with Info.plist")
     if any(marker in binary for other, marker in MARKERS.items() if other != channel):

@@ -62,7 +62,7 @@ struct PremiumPaywallView: View {
                     entitlementSection(.aiListening, products: [.aiListeningMonthly, .aiListeningYearly])
                 }
 
-                if case let .failed(message) = store.productsState, store.proAccessSource != .testFlight {
+                if case let .failed(message) = store.productsState {
                     Section {
                         Text(message).font(.footnote).foregroundStyle(.secondary)
                     }
@@ -112,7 +112,7 @@ struct PremiumPaywallView: View {
         .navigationTitle("红笺墨语 Pro")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            if store.proAccessSource != .testFlight && !store.isSelfSignedBuild { await store.loadProductsIfNeeded() }
+            if !store.isSelfSignedBuild { await store.loadProductsIfNeeded() }
             await store.refreshEntitlements()
         }
         .alert("提示", isPresented: Binding(
@@ -147,8 +147,7 @@ struct PremiumPaywallView: View {
                     .foregroundStyle(feature == highlightedFeature ? .primary : .secondary)
             }
             if store.has(entitlement) {
-                Label(entitlement == .pro && store.proAccessSource == .testFlight
-                      ? store.proStatusText : String(localized: "已解锁"), systemImage: "checkmark.seal.fill")
+                Label("已解锁", systemImage: "checkmark.seal.fill")
                     .foregroundStyle(Color.skin(.appTint))
                     .accessibilityIdentifier("premium.unlocked.\(entitlement.rawValue)")
             } else {
@@ -157,13 +156,11 @@ struct PremiumPaywallView: View {
                 }
             }
         } header: {
-            Text(entitlement == .pro && store.proAccessSource == .testFlight ? String(localized: "Pro 测试权益") : entitlement.title)
+            Text(entitlement.title)
         } footer: {
             switch entitlement {
             case .pro:
-                Text(store.proAccessSource == .testFlight
-                     ? String(localized: "此测试版本自动开放 Pro，无需购买；正式版按 App Store 购买权益解锁。")
-                     : String(localized: "一次购买，永久使用。解锁多人朗读、自定义第三方听书语音与语音包、官方模型不限时长听书，以及主题、字体与备份等权益。退款后恢复默认设置，已导入的文件会保留。"))
+                Text(String(localized: "一次购买，永久使用。解锁多人朗读、自定义第三方听书语音与语音包、官方模型不限时长听书，以及主题、字体与备份等权益。退款后恢复默认设置，已导入的文件会保留。"))
             case .aiListening:
                 Text("使用内置的官方听书模型朗读。iOS 系统朗读始终免费。")
             }

@@ -4,8 +4,8 @@
 //
 //  内购权益的唯一来源。
 //
-//  - 购买权益来自 StoreKit 已验证交易。终身版可从本机缓存延续，订阅以当前 StoreKit 为准。
-//  - 匹配的退款交易撤销终身版，订阅到期后失效。TestFlight 的测试授权单独计算。
+//  - 购买权益来自 StoreKit 当前的已验证交易。本机记录仅用于阻止已撤销的交易恢复权益。
+//  - 匹配的退款交易撤销终身版，订阅到期后失效。TestFlight 同样要求已验证的内购。
 //  - 挂锁只锁动作，不删用户数据（见计划文档）。
 //  - 启动时 `start()` 开始监听 `Transaction.updates`，兑换码、别的设备购买、退款都会自动刷新。
 //  - 订阅到期不一定有交易事件（例如离线时）：按最近的到期时间定时重算，回到前台也重算一次。
@@ -45,7 +45,6 @@ final class EntitlementStore: ObservableObject {
     private let buildPolicy: PremiumBuildPolicy
     private let lifetimeCache: LifetimeEntitlementCache?
     private var currentSnapshots: [PremiumTransactionSnapshot] = []
-    private var currentStoreKitEntitlements: Set<PremiumEntitlement> = []
     private var hasResolvedStoreKit = false
     private var updatesTask: Task<Void, Never>?
     private var expirationTask: Task<Void, Never>?
@@ -62,7 +61,7 @@ final class EntitlementStore: ObservableObject {
         self.now = now
         self.buildPolicy = buildPolicy
         self.lifetimeCache = buildPolicy == .storeKit ? lifetimeCache : nil
-        self.entitlements = buildPolicy.previewEntitlements
+        if buildPolicy == .selfSigned { self.entitlements = Set(PremiumEntitlement.allCases) }
     }
 
     /// 停止监听（测试用；App 内这个 store 与进程同寿）。
@@ -90,21 +89,19 @@ final class EntitlementStore: ObservableObject {
     var proAccessSource: ProAccessSource {
         if isSelfSignedBuild { return .selfSigned }
         if purchasedEntitlements.contains(.pro) { return .purchase }
-        return buildPolicy == .testFlight ? .testFlight : .none
+        return .none
     }
 
     var proStatusText: String {
         switch proAccessSource {
         case .none: return ""
         case .purchase: return PremiumEntitlement.pro.title
-        case .testFlight: return "测试版 Pro 已开放"
         case .selfSigned: return "全功能已开放"
         }
     }
 
     var isSelfSignedBuild: Bool { buildPolicy == .selfSigned }
 
-    /// Preview Pro is known at startup; other entitlements still wait for StoreKit.
     func hasResolvedAccess(to feature: PremiumFeature) -> Bool {
         isUnlocked(feature) ||
             (feature.requiredEntitlement == .pro ? hasResolvedEntitlements : hasResolvedStoreKit)
@@ -145,8 +142,6 @@ final class EntitlementStore: ObservableObject {
     func refreshEntitlements() async {
         if isSelfSignedBuild { hasResolvedEntitlements = true; return }
         lifetimeCache?.loadIfNeeded()
-        // Publish an already verified local grant while StoreKit is querying.
-        publishEntitlements()
         refreshGeneration += 1
         let generation = refreshGeneration
         async let revocations = lifetimeCache == nil ? [] : client.lifetimeRevocations()
@@ -170,14 +165,11 @@ final class EntitlementStore: ObservableObject {
             guard let record = snapshot.lifetimeRecord else { return true }
             return lifetimeCache?.permits(record) ?? true
         }
-        currentStoreKitEntitlements = Self.resolveEntitlements(from: permittedSnapshots, now: now())
-        var purchased = currentStoreKitEntitlements
-        if lifetimeCache?.hasAccess == true { purchased.insert(.pro) }
+        let purchased = Self.resolveEntitlements(from: permittedSnapshots, now: now())
         if purchased != purchasedEntitlements { purchasedEntitlements = purchased }
-        let resolved = purchased.union(buildPolicy.previewEntitlements)
-        if resolved != entitlements {
-            log("entitlements changed \(Self.describe(entitlements)) -> \(Self.describe(resolved))")
-            entitlements = resolved
+        if purchased != entitlements {
+            log("entitlements changed \(Self.describe(entitlements)) -> \(Self.describe(purchased))")
+            entitlements = purchased
         }
         if hasResolvedStoreKit, lifetimeCache?.hasLoaded != false, !hasResolvedEntitlements {
             hasResolvedEntitlements = true
@@ -286,19 +278,12 @@ final class EntitlementStore: ObservableObject {
         do {
             try await client.sync()
             await refreshEntitlements()
-            if purchasedEntitlements.contains(.pro), !currentStoreKitEntitlements.contains(.pro) {
-                let retained = "当前 Apple ID 未找到 Pro 购买记录，本机已保留此前验证的 Pro。"
-                message = currentStoreKitEntitlements.isEmpty
-                    ? retained
-                    : "已恢复：\(Self.describeForUser(currentStoreKitEntitlements))。\(retained)"
-            } else if currentStoreKitEntitlements.isEmpty, !hasResolvedEntitlements {
+            if purchasedEntitlements.isEmpty, !hasResolvedEntitlements {
                 message = "暂时无法确认购买权益，请稍后重试。"
-            } else if currentStoreKitEntitlements.isEmpty {
-                message = proAccessSource == .testFlight
-                    ? "没有找到购买记录；测试版 Pro 已自动开放。"
-                    : String(localized: "没有找到这个 Apple ID 下的购买记录。如果之前是用其他 Apple ID 购买的，请先在 App Store 切回原购买账号打开或恢复一次，之后再切回当前账号即可继续使用。")
+            } else if purchasedEntitlements.isEmpty {
+                message = String(localized: "没有找到这个 Apple ID 下的购买记录。请使用购买时的 Apple ID 登录 App Store，再点「恢复购买」。")
             } else {
-                message = "已恢复：\(Self.describeForUser(currentStoreKitEntitlements))。"
+                message = "已恢复：\(Self.describeForUser(purchasedEntitlements))。"
             }
             log("restore finished \(Self.describe(purchasedEntitlements))")
         } catch {

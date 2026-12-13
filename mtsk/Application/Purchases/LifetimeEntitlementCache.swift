@@ -1,6 +1,6 @@
 import Foundation
 
-/// Resolves the storage environment and Keychain service for lifetime purchase continuity.
+/// Resolves the storage environment and Keychain service for lifetime transaction history.
 /// Debug builds opt into sandbox/Xcode persistence via launch arguments so tests stay isolated;
 /// non-Debug builds automatically isolate TestFlight / App Review sandbox receipts from production.
 struct LifetimeEntitlementCacheConfiguration: Equatable, Sendable {
@@ -68,10 +68,6 @@ final class LifetimeEntitlementCache {
         self.store = store
         self.environment = environment
         self.logger = logger
-    }
-
-    var hasAccess: Bool {
-        records.values.contains { $0.revocationDate == nil }
     }
 
     func loadIfNeeded() {

@@ -27,8 +27,6 @@ struct PremiumEntrySection: View {
         } footer: {
             Text(store.isSelfSignedBuild
                  ? String(localized: "此自签版本已开放全部功能，无需购买。")
-                 : store.proAccessSource == .testFlight
-                 ? String(localized: "测试期间可直接使用 Pro 功能；正式版按购买权益解锁。")
                  : String(localized: "解锁多人朗读、自定义第三方听书语音与语音包、官方模型不限时长听书，以及灯下主题、自定义主题与字体、备份导出等权益。阅读、书源与 iOS 系统朗读保持免费。"))
         }
     }
