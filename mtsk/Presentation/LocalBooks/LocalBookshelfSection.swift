@@ -369,6 +369,8 @@ struct LocalBookCover: View {
             if AppSkinLayout.active.localShelf.isInk {
                 if let image {
                     Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: width, height: height)
+                        .clipped()
                         .overlay(InkBookSpine(coverWidth: width))
                 } else if AppBookCoverAppearanceKind.active.usesBundledInkCoverFallback {
                     // 夜阑：没有封面时用内置的水墨封面，同一本书永远挑到同一张。
@@ -396,7 +398,11 @@ struct LocalBookCover: View {
                 }
             } else {
                 Color(.secondarySystemBackground)
-                if let image { Image(uiImage: image).resizable().scaledToFill() }
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: width, height: height)
+                        .clipped()
+                }
                 else {
                     VStack(spacing: AppSpacing.small) {
                         Image(systemName: book.format == .pdf ? "doc.richtext" : "book.closed").font(.title2)

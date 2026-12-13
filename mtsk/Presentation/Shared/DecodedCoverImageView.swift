@@ -140,6 +140,7 @@ struct DecodedCoverImageView<Placeholder: View>: View {
                     Image(uiImage: loadedImage)
                         .resizable()
                         .scaledToFill()
+                        .frame(width: width, height: height)
                 }
             } else {
                 placeholder()

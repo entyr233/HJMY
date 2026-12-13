@@ -58,6 +58,8 @@ struct AppBookCoverView: View {
     var kind: BookPlaceholderKind? = nil
     var sourceType: String? = nil
     var preset: AppBookCoverPreset = .shelfRow
+    /// 显式控制是否显示书架有声书播放角标；为 nil 时按 preset 默认规则判断。
+    var showsAudioPlayBadge: Bool? = nil
 
     var body: some View {
         Group {
@@ -76,17 +78,23 @@ struct AppBookCoverView: View {
     }
 
     private var isShelfGridPreset: Bool {
-        if case .shelfGrid = preset { return true }
-        return false
+        switch preset {
+        case .shelfGrid: return true
+        case .custom(let width, _, _): return width >= 80
+        case .shelfRow, .feedRow, .detailHeader: return false
+        }
     }
 
     private var showsShelfAudioPlayBadge: Bool {
-        let isShelfPreset: Bool = {
+        let isShelfPreset: Bool
+        if let showsAudioPlayBadge {
+            isShelfPreset = showsAudioPlayBadge
+        } else {
             switch preset {
-            case .shelfRow, .shelfGrid: return true
-            case .feedRow, .detailHeader, .custom: return false
+            case .shelfRow, .shelfGrid: isShelfPreset = true
+            case .feedRow, .detailHeader, .custom: isShelfPreset = false
             }
-        }()
+        }
         guard isShelfPreset else { return false }
         return (kind ?? BookPlaceholderKind(sourceType: sourceType)) == .audio
     }

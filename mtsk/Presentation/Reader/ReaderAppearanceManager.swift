@@ -49,8 +49,8 @@ struct ReaderBackgroundPhotoPicker: UIViewControllerRepresentable {
     }
 }
 
-/// SwiftUI honors only one file importer per view on iOS 15/16, so every import goes through one target.
-enum ReaderAppearanceImportTarget {
+/// Unified import targets for fonts, background images, and XMS themes.
+enum ReaderAppearanceImportTarget: String {
     case font, image, theme
 
     var contentTypes: [UTType] {
@@ -58,10 +58,10 @@ enum ReaderAppearanceImportTarget {
         case .font:
             // 第三方来源（微信/QQ/网盘等）给的字体常带不到标准字体类型，只列字体类型时会整个变灰、选不了。
             // 所以同时放开 .data，由导入时按扩展名与文件头校验。
-            let types = [UTType("public.truetype-font"), UTType("public.truetype-collection-font"),
-                         UTType("public.opentype-font"), UTType.font,
-                         UTType(filenameExtension: "ttf"), UTType(filenameExtension: "otf"),
-                         UTType(filenameExtension: "ttc")].compactMap { $0 }
+            let types = [UTType("public.truetype-font"), UTType("public.truetype-ttf-font"),
+                         UTType("public.truetype-collection-font"), UTType("public.opentype-font"),
+                         UTType.font, UTType(filenameExtension: "ttf"),
+                         UTType(filenameExtension: "otf"), UTType(filenameExtension: "ttc")].compactMap { $0 }
             return types + [.data]
         case .image: return [.image]
         case .theme: return [.readerTheme]
@@ -97,18 +97,31 @@ struct ReaderAppearanceManager: View {
     var mode: ReaderAppearanceManagerMode = .fonts
     @ObservedObject private var library = ReaderAppearanceLibrary.shared
     @Environment(\.dismiss) private var dismiss
-    @State private var importTarget: ReaderAppearanceImportTarget = .font
-    @State private var importing = false
-    @State private var importingPhoto = false
+    private enum ActiveSheet: Identifiable {
+        case filePicker(ReaderAppearanceImportTarget)
+        case photoPicker
+        case wifiFontTransfer
+
+        var id: String {
+            switch self {
+            case .filePicker(let target): return "filePicker.\(target.rawValue)"
+            case .photoPicker: return "photoPicker"
+            case .wifiFontTransfer: return "wifiFontTransfer"
+            }
+        }
+    }
+
+    @State private var activeSheet: ActiveSheet?
+    @State private var isDismissingSheet = false
     @State private var pickedPhoto: Result<Data, Error>?
     @State private var busy = false
     @State private var premiumActionTask: Task<Void, Never>?
     @State private var message: String?
+    @State private var pendingMessage: String?
     @State private var exportDocument: ReaderThemeDocument?
     @State private var exportName = "阅读主题"
     @State private var exporting = false
     @State private var paywallFeature: PremiumFeature?
-    @State private var showsWiFiFontTransfer = false
     @State private var pendingDeleteTheme: ReaderImportedTheme?
     @State private var pendingDeleteReport: ReaderThemeReferenceReport?
 
@@ -146,12 +159,13 @@ struct ReaderAppearanceManager: View {
                 .listStyle(.plain)
                 .tint(XiangseStyle.accent)
                 .disabled(busy)
+                .premiumPaywallSheet(feature: $paywallFeature)
             }
             .background(Color(.systemBackground).ignoresSafeArea())
             .hidesNavigationBarCompat(isNavigationRoot: true)
-            // The exporter lives on a different view than the importer so neither shadows the other.
+            // Keep exporter on the inner container so it never collides with the outer activeSheet or paywall sheet.
             .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .readerTheme, defaultFilename: exportName) { result in
-                if case .failure(let error) = result { message = error.localizedDescription }
+                if case .failure(let error) = result { presentMessage(error.localizedDescription) }
             }
             .alert(
                 "删除自定义背景",
@@ -176,41 +190,88 @@ struct ReaderAppearanceManager: View {
                 Text(pendingDeleteReport?.confirmationMessage(themeTitle: pendingDeleteTheme?.title ?? "") ?? "")
             }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: importTarget.contentTypes) { result in
-            let target = importTarget
-            receiveFile(result) { url in
-                switch target {
-                case .font:
-                    let font = try await library.importFont(url)
-                    fontName = font.postScriptName
-                case .theme:
-                    let theme = try await library.importTheme(url)
-                    themeIndex = theme.storageIndex
-                case .image:
-                    let data = try await Task.detached { try ReaderAppearanceLibrary.readFile(url) }.value
-                    try await importBackground(data, title: url.deletingPathExtension().lastPathComponent)
+        // 统一使用单一 sheet 承载文件选择、相册选择与 WiFi 传字体，避免同视图多 .sheet/.fileImporter 冲突，
+        // 并通过 UIDocumentPickerViewController(asCopy: true) 兼容 iCloud Drive 及第三方网盘字体文件。
+        .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
+            switch sheet {
+            case .filePicker(let target):
+                LocalDocumentImportPicker(
+                    allowedContentTypes: target.contentTypes,
+                    allowsMultipleSelection: false,
+                    onPick: { result in
+                        isDismissingSheet = true
+                        activeSheet = nil
+                        switch result {
+                        case .success(let urls):
+                            guard let url = urls.first else { return }
+                            importPickedFile(url, target: target)
+                        case .failure(let error):
+                            presentMessage(error.localizedDescription)
+                        }
+                    },
+                    onCancel: {
+                        isDismissingSheet = true
+                        activeSheet = nil
+                    }
+                )
+            case .photoPicker:
+                ReaderBackgroundPhotoPicker { result in
+                    pickedPhoto = result
+                    isDismissingSheet = true
+                    activeSheet = nil
                 }
+            case .wifiFontTransfer:
+                LocalWiFiTransferSheet(
+                    initialTab: .font,
+                    onImportedFont: { importedName in
+                        fontName = importedName
+                    }
+                )
             }
-        }
-        .sheet(isPresented: $importingPhoto, onDismiss: preparePickedPhoto) {
-            ReaderBackgroundPhotoPicker { result in
-                pickedPhoto = result
-                importingPhoto = false
-            }
-        }
-        .sheet(isPresented: $showsWiFiFontTransfer) {
-            LocalWiFiTransferSheet(
-                initialTab: .font,
-                onImportedFont: { importedName in
-                    fontName = importedName
-                }
-            )
         }
         .alert(mode.title, isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("确定", role: .cancel) { message = nil }
         } message: { Text(message ?? "") }
-        .premiumPaywallSheet(feature: $paywallFeature)
         .onDisappear { premiumActionTask?.cancel() }
+    }
+
+    private func presentMessage(_ text: String) {
+        if isDismissingSheet || activeSheet != nil {
+            pendingMessage = text
+        } else {
+            message = text
+        }
+    }
+
+    private func handleSheetDismiss() {
+        isDismissingSheet = false
+        if let pending = pendingMessage {
+            pendingMessage = nil
+            message = pending
+        }
+        preparePickedPhoto()
+    }
+
+    private func importPickedFile(_ url: URL, target: ReaderAppearanceImportTarget) {
+        performAppearanceAction {
+            defer {
+                let tmpPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
+                if url.standardizedFileURL.path.hasPrefix(tmpPath) {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
+            switch target {
+            case .font:
+                let font = try await library.importFont(url)
+                fontName = font.postScriptName
+            case .theme:
+                let theme = try await library.importTheme(url)
+                themeIndex = theme.storageIndex
+            case .image:
+                let data = try await Task.detached { try ReaderAppearanceLibrary.readFile(url) }.value
+                try await importBackground(data, title: url.deletingPathExtension().lastPathComponent)
+            }
+        }
     }
 
     private func performAppearanceAction(_ action: @escaping @MainActor () async throws -> Void) {
@@ -225,29 +286,28 @@ struct ReaderAppearanceManager: View {
             } catch let required as PremiumRequiredError {
                 paywallFeature = required.feature
             } catch {
-                message = error.localizedDescription
+                presentMessage(error.localizedDescription)
             }
         }
     }
 
     private func beginImport(_ target: ReaderAppearanceImportTarget) {
-        guard !importing, !importingPhoto else { return }
+        guard activeSheet == nil else { return }
         performAppearanceAction {
             switch target {
             case .font: try await PremiumGate.current?.requireResolved(.customFonts)
             case .image: try await library.requireWallpaperAccess()
             case .theme: break
             }
-            importTarget = target
-            importing = true
+            activeSheet = .filePicker(target)
         }
     }
 
     private func beginPhotoImport() {
-        guard !importingPhoto, !importing else { return }
+        guard activeSheet == nil else { return }
         performAppearanceAction {
             try await library.requireWallpaperAccess()
-            importingPhoto = true
+            activeSheet = .photoPicker
         }
     }
 
@@ -340,9 +400,10 @@ struct ReaderAppearanceManager: View {
                 }
                     .accessibilityIdentifier("reader.appearance.importFont")
                 Button {
+                    guard activeSheet == nil else { return }
                     performAppearanceAction {
                         try await PremiumGate.current?.requireResolved(.customFonts)
-                        showsWiFiFontTransfer = true
+                        activeSheet = .wifiFontTransfer
                     }
                 } label: {
                     HStack {
@@ -479,14 +540,6 @@ struct ReaderAppearanceManager: View {
             }
         } catch {
             message = error.localizedDescription
-        }
-    }
-
-    private func receiveFile(_ result: Result<URL, Error>, action: @escaping @MainActor (URL) async throws -> Void) {
-        switch result {
-        case .success(let url):
-            performAppearanceAction { try await action(url) }
-        case .failure(let error): message = error.localizedDescription
         }
     }
 }

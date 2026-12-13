@@ -27,7 +27,7 @@ enum LocalWiFiTransferKind: String, Sendable {
         case .book:
             return LocalBook.maximumImportBytes
         case .font:
-            return 32 * 1024 * 1024
+            return ReaderAppearanceLibrary.maximumFontFileSize
         }
     }
 
@@ -814,7 +814,7 @@ private enum LocalWiFiTransferWebPage {
         <script>
         let kind = '\(defaultKind)';
         const acceptMap = { book: '.epub,.pdf,.txt', font: '.ttf,.otf,.ttc' };
-        const formatText = { book: '支持 EPUB、PDF、TXT（单本最高 1 GB）', font: '支持 TTF、OTF、TTC 自定义字体（最高 32MB）' };
+        const formatText = { book: '支持 EPUB、PDF、TXT（单本最高 1 GB）', font: '支持 TTF、OTF、TTC 自定义字体（最高 300 MB）' };
         function setKind(k) {
           kind = k;
           document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));

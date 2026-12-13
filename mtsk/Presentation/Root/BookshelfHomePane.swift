@@ -47,6 +47,62 @@ enum BookshelfDisplayMode: String {
     }
 }
 
+struct BookshelfCoverGridLayout: Equatable {
+    let horizontalInset: CGFloat
+    let columnSpacing: CGFloat
+    let rowSpacing: CGFloat
+    let columnCount: Int
+    let itemWidth: CGFloat
+    let itemHeight: CGFloat
+    let cornerRadius: CGFloat
+
+    var preset: AppBookCoverPreset {
+        .custom(width: itemWidth, height: itemHeight, cornerRadius: cornerRadius)
+    }
+
+    static func resolve(
+        viewportWidth: CGFloat,
+        appearance: ShelfCoverAppearanceKind,
+        isAccessibilitySize: Bool
+    ) -> BookshelfCoverGridLayout {
+        if appearance.usesFullColorCoverGrid {
+            let inset = appearance.fullColorGridPadding
+            let available = max(viewportWidth - inset * 2, 1)
+            let spacing: CGFloat = 14
+            let count = appearance.reducesColumnsAtAccessibilitySizes && isAccessibilitySize
+                ? 2 : max(3, Int((available + spacing) / 124))
+            let width = max(1, floor((available - CGFloat(count - 1) * spacing) / CGFloat(count)))
+            let height = max(1, (width / 0.71).rounded())
+            return BookshelfCoverGridLayout(
+                horizontalInset: inset,
+                columnSpacing: spacing,
+                rowSpacing: appearance.fullColorGridRowSpacing,
+                columnCount: count,
+                itemWidth: width,
+                itemHeight: height,
+                cornerRadius: 7
+            )
+        } else {
+            let inset = AppSpacing.standard
+            let available = max(viewportWidth - inset * 2, 1)
+            let spacing = appearance.standardGridColumnSpacing
+            let count = isAccessibilitySize ? 2 : max(3, Int((available + spacing) / 124))
+            let width = max(1, floor((available - CGFloat(count - 1) * spacing) / CGFloat(count)))
+            let aspectRatio = AppBookCoverPreset.shelfGrid.height / AppBookCoverPreset.shelfGrid.width
+            let height = max(1, (width * aspectRatio).rounded())
+            return BookshelfCoverGridLayout(
+                horizontalInset: inset,
+                columnSpacing: spacing,
+                rowSpacing: appearance.standardGridRowSpacing,
+                columnCount: count,
+                itemWidth: width,
+                itemHeight: height,
+                cornerRadius: AppBookCoverPreset.shelfGrid.cornerRadius
+            )
+        }
+    }
+}
+
 struct BookshelfCoverGrid<Content: View>: View {
     let viewportWidth: CGFloat
     @ViewBuilder let content: (AppBookCoverPreset) -> Content
@@ -54,29 +110,22 @@ struct BookshelfCoverGrid<Content: View>: View {
 
     var body: some View {
         let appearance = ShelfCoverAppearanceKind.active
-        Group {
-            if appearance.usesFullColorCoverGrid {
-                let inset = appearance.fullColorGridPadding
-                // Use the window width so rotation updates both sections together.
-                let available = max(viewportWidth - inset * 2, 1)
-                let spacing: CGFloat = 14
-                let count = appearance.reducesColumnsAtAccessibilitySizes && dynamicTypeSize.isAccessibilitySize
-                    ? 2 : max(3, Int((available + spacing) / 124))
-                let width = max(1, floor((available - CGFloat(count - 1) * spacing) / CGFloat(count)))
-                let columns = Array(repeating: GridItem(.fixed(width), spacing: spacing, alignment: .top), count: count)
-                let preset = AppBookCoverPreset.custom(width: width, height: (width / 0.71).rounded(), cornerRadius: 7)
-                LazyVGrid(columns: columns, alignment: .leading, spacing: appearance.fullColorGridRowSpacing) {
-                    content(preset)
-                }
-                .padding(.horizontal, inset)
-            } else {
-                let columns = [GridItem(.adaptive(minimum: 96, maximum: 120), spacing: appearance.standardGridColumnSpacing)]
-                LazyVGrid(columns: columns, spacing: appearance.standardGridRowSpacing) {
-                    content(.shelfGrid)
-                }
-                .padding(.horizontal, AppSpacing.standard)
-            }
+        // Use the window width so rotation updates both online and local sections together.
+        // Every column uses `.top` alignment and an exact uniform cover preset so rows with mixed
+        // 1-line / 2-line titles never shift vertically and all covers share identical dimensions.
+        let layout = BookshelfCoverGridLayout.resolve(
+            viewportWidth: viewportWidth,
+            appearance: appearance,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        )
+        let columns = Array(
+            repeating: GridItem(.fixed(layout.itemWidth), spacing: layout.columnSpacing, alignment: .top),
+            count: layout.columnCount
+        )
+        LazyVGrid(columns: columns, alignment: .center, spacing: layout.rowSpacing) {
+            content(layout.preset)
         }
+        .padding(.horizontal, layout.horizontalInset)
         .padding(.top, 10)
     }
 }
@@ -881,7 +930,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                 }
             } else {
                 ForEach(Array(filteredBooks.enumerated()), id: \.element.id) { index, item in
-                    coverItem(item)
+                    coverItem(item, preset: preset)
                         .inkStaggeredAppear(index: index, enabled: AppSkinBehavior.active.staggeredShelfAppear && !hasRevealedRows)
                 }
             }
@@ -1003,17 +1052,17 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     }
 
     @ViewBuilder
-    private func coverItem(_ item: BookshelfItemViewData) -> some View {
+    private func coverItem(_ item: BookshelfItemViewData, preset: AppBookCoverPreset) -> some View {
         Group {
             if isEditing {
-                selectionCell(for: item) { coverCard(item) }
+                selectionCell(for: item) { coverCard(item, preset: preset) }
             } else {
                 Button {
                     guard !BookshelfSwipeGate.isDrawerDragging,
                           !BookshelfSwipeGate.shouldSuppressTap() else { return }
                     handleBookTap(item)
                 } label: {
-                    coverCard(item)
+                    coverCard(item, preset: preset)
                 }
                 .buttonStyle(AppPressableButtonStyle())
                 .accessibilityIdentifier("bookshelf.item.\(item.title)")
@@ -1276,7 +1325,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         }
     }
 
-    private func coverCard(_ item: BookshelfItemViewData) -> some View {
+    private func coverCard(_ item: BookshelfItemViewData, preset: AppBookCoverPreset) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             AppBookCoverView(
                 sourceID: item.sourceID,
@@ -1284,7 +1333,8 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                 localPath: item.localCoverPath,
                 title: item.title,
                 sourceType: resolvedSourceType(for: item),
-                preset: .shelfGrid
+                preset: preset,
+                showsAudioPlayBadge: true
             )
             .bookCoverAnchor(item.bookID)
             .overlay(alignment: .topTrailing) {
@@ -1309,7 +1359,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                 .foregroundStyle(InkPaper.secondaryStyle)
                 .lineLimit(1)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(width: preset.width, alignment: .leading)
     }
 
     @ViewBuilder

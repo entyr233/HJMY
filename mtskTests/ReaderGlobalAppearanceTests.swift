@@ -1,5 +1,7 @@
+import CoreText
 import Foundation
 import UIKit
+import UniformTypeIdentifiers
 import XCTest
 @testable import mtsk
 
@@ -384,5 +386,101 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
             XCTAssertLessThan(fitted.height, 320)
             XCTAssertGreaterThan(320 - fitted.height, 20)
         }
+    }
+
+    func testFontImportValidationMetadataAndWiFiLimit() async throws {
+        // WiFi font transfer limit stays aligned with ReaderAppearanceLibrary (300 MB).
+        XCTAssertEqual(LocalWiFiTransferKind.font.maximumFileBytes, ReaderAppearanceLibrary.maximumFontFileSize)
+        XCTAssertEqual(ReaderAppearanceLibrary.maximumFontFileSize, 300 * 1024 * 1024)
+
+        // Font file picker keeps .data open so fonts from WeChat/QQ/cloud drives are never greyed out.
+        XCTAssertTrue(ReaderAppearanceImportTarget.font.contentTypes.contains(.data))
+
+        // Header magic detection accepts TTF, OTF, and TTC and rejects non-font payloads.
+        XCTAssertEqual(ReaderAppearanceLibrary.fontExtension(pathExtension: "ttf", data: Data([0, 1, 0, 0, 0, 12])), "ttf")
+        XCTAssertEqual(ReaderAppearanceLibrary.fontExtension(pathExtension: "bin", data: Data("OTTO".utf8)), "otf")
+        XCTAssertEqual(ReaderAppearanceLibrary.fontExtension(pathExtension: "ttc", data: Data("ttcf".utf8)), "ttc")
+        XCTAssertEqual(ReaderAppearanceLibrary.fontExtension(pathExtension: "", data: Data("ttcf".utf8)), "ttc")
+        XCTAssertNil(ReaderAppearanceLibrary.fontExtension(pathExtension: "ttf", data: Data("PK\u{03}\u{04}".utf8)))
+
+        // Verify CoreText descriptor inspection works on real system font files including TTC collections.
+        let probeNames = ["PingFangSC-Regular", "Helvetica", "Avenir-Book"]
+        var systemFontURL: URL?
+        for name in probeNames {
+            let ctFont = CTFontCreateWithName(name as CFString, 20, nil)
+            if let url = CTFontCopyAttribute(ctFont, kCTFontURLAttribute) as? URL,
+               FileManager.default.fileExists(atPath: url.path) {
+                systemFontURL = url
+                break
+            }
+        }
+        guard let sourceFontURL = systemFontURL else { return }
+
+        let tempCopy = libraryDir.appendingPathComponent("probe.\(sourceFontURL.pathExtension.isEmpty ? "ttc" : sourceFontURL.pathExtension)")
+        try FileManager.default.copyItem(at: sourceFontURL, to: tempCopy)
+        defer { try? FileManager.default.removeItem(at: tempCopy) }
+
+        let handle = try FileHandle(forReadingFrom: tempCopy)
+        defer { try? handle.close() }
+        let header = (try handle.read(upToCount: 512)) ?? Data()
+        let detectedExt = try XCTUnwrap(ReaderAppearanceLibrary.fontExtension(pathExtension: tempCopy.pathExtension, data: header))
+        let metadata = try ReaderAppearanceLibrary.inspectFontMetadata(at: tempCopy, ext: detectedExt)
+        XCTAssertFalse(metadata.candidates.isEmpty)
+        XCTAssertFalse(metadata.candidates[0].postScriptName.isEmpty)
+
+        if PremiumGate.current?.allows(.customFonts) != false {
+            let imported = try await library.importFont(tempCopy)
+            XCTAssertTrue(library.fonts.contains(where: { $0.id == imported.id }))
+            XCTAssertNotNil(UIFont(name: imported.postScriptName, size: 20))
+
+            // Re-importing the same font with reusingExisting returns the existing record cleanly.
+            let reused = try await library.importFont(tempCopy, reusingExisting: true)
+            XCTAssertEqual(reused.id, imported.id)
+
+            // Clean up imported record.
+            try library.deleteFont(imported, selectedName: "")
+            XCTAssertFalse(library.fonts.contains(where: { $0.id == imported.id }))
+        }
+    }
+
+    func testClassicBookshelfCoverGridLayoutHasUniformSizesAndBalancedMargins() {
+        for viewportWidth: CGFloat in [375, 393, 430] {
+            let layout = BookshelfCoverGridLayout.resolve(
+                viewportWidth: viewportWidth,
+                appearance: .classic,
+                isAccessibilitySize: false
+            )
+            XCTAssertEqual(layout.columnCount, 3)
+            XCTAssertEqual(layout.preset.width, layout.itemWidth)
+            XCTAssertEqual(layout.preset.height, layout.itemHeight)
+            XCTAssertEqual(layout.cornerRadius, AppBookCoverPreset.shelfGrid.cornerRadius)
+
+            // Total occupied width fills the available container cleanly (at most rounding remainder).
+            let occupied = layout.horizontalInset * 2
+                + CGFloat(layout.columnCount) * layout.itemWidth
+                + CGFloat(layout.columnCount - 1) * layout.columnSpacing
+            XCTAssertLessThanOrEqual(occupied, viewportWidth)
+            XCTAssertLessThan(viewportWidth - occupied, CGFloat(layout.columnCount))
+
+            // Preserves classic 96:134 cover aspect ratio uniformly across all columns.
+            let ratio = layout.itemHeight / layout.itemWidth
+            XCTAssertEqual(ratio, 134.0 / 96.0, accuracy: 0.03)
+        }
+
+        // Accessibility text sizes drop to 2 columns to prevent cramped covers.
+        let accessibleLayout = BookshelfCoverGridLayout.resolve(
+            viewportWidth: 393,
+            appearance: .classic,
+            isAccessibilitySize: true
+        )
+        XCTAssertEqual(accessibleLayout.columnCount, 2)
+
+        // Wide screens expand columns automatically.
+        let ipadLayout = BookshelfCoverGridLayout.resolve(
+            viewportWidth: 820,
+            appearance: .classic,
+            isAccessibilitySize: false
+        )
+        XCTAssertGreaterThanOrEqual(ipadLayout.columnCount, 6)
     }
 }

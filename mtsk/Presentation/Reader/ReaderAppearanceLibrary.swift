@@ -387,54 +387,161 @@ final class ReaderAppearanceLibrary: ObservableObject {
     /// 支持高达 300MB 的字体文件导入。
     nonisolated static let maximumFontFileSize = 300 * 1024 * 1024
 
-    private struct PreparedFontMetadata: Sendable {
-        let ext: String
+    struct PreparedFontCandidate: Sendable, Equatable {
         let postScriptName: String
         let title: String
     }
 
-    nonisolated private static func inspectFontFile(at url: URL) throws -> PreparedFontMetadata {
+    struct PreparedFontMetadata: Sendable, Equatable {
+        let ext: String
+        let candidates: [PreparedFontCandidate]
+    }
+
+    private struct StagedFontImport: Sendable {
+        let stagedURL: URL
+        let metadata: PreparedFontMetadata
+    }
+
+    /// 在单次安全作用域与文件协调（支持 iCloud Drive / 第三方网盘 FileProvider）内完成校验与复制，
+    /// 再对落入沙箱内的文件做元数据解析，避免二次授权失效及外部沙箱拦截。
+    nonisolated private static func stageAndInspectFontFile(at url: URL, in directory: URL) throws -> StagedFontImport {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
-        let sizeValues = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-        guard sizeValues.isRegularFile == true,
-              let count = sizeValues.fileSize,
-              count > 0,
-              count <= maximumFontFileSize else {
-            throw ReaderAppearanceError.invalid("请选择有效文件，文件大小不能超过 \(maximumFontFileSize / 1024 / 1024) MB。")
+        var coordinationError: NSError?
+        var copyResult: Result<(stagedURL: URL, ext: String), Error>?
+
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { coordinatedURL in
+            copyResult = Result {
+                let sizeValues = try coordinatedURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                guard sizeValues.isRegularFile == true,
+                      let count = sizeValues.fileSize,
+                      count > 0,
+                      count <= maximumFontFileSize else {
+                    throw ReaderAppearanceError.invalid("请选择有效文件，文件大小不能超过 \(maximumFontFileSize / 1024 / 1024) MB。")
+                }
+
+                // 仅读取前 512 字节校验魔数与扩展名，杜绝 100MB+ 大字体全量读入内存
+                let headerData: Data
+                do {
+                    let handle = try FileHandle(forReadingFrom: coordinatedURL)
+                    headerData = (try handle.read(upToCount: 512)) ?? Data()
+                    try? handle.close()
+                } catch {
+                    throw ReaderAppearanceError.invalid("读取字体文件失败：\(error.localizedDescription)")
+                }
+
+                guard let ext = fontExtension(pathExtension: coordinatedURL.pathExtension, data: headerData)
+                    ?? fontExtension(pathExtension: url.pathExtension, data: headerData) else {
+                    throw ReaderAppearanceError.invalid("请选择 TTF、OTF 或 TTC 字体。")
+                }
+
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let stagedURL = directory.appendingPathComponent(".importing-\(UUID().uuidString).\(ext)")
+                if FileManager.default.fileExists(atPath: stagedURL.path) {
+                    try FileManager.default.removeItem(at: stagedURL)
+                }
+                // 利用 APFS copy-on-write 零堆内存拷贝到沙箱目录
+                try FileManager.default.copyItem(at: coordinatedURL, to: stagedURL)
+                return (stagedURL, ext)
+            }
         }
 
-        // 仅读取前 512 字节校验魔数与扩展名，杜绝 100MB+ 大字体全量读入内存
-        let headerData: Data
+        if let coordinationError {
+            throw ReaderAppearanceError.invalid("读取字体文件失败：\(coordinationError.localizedDescription)")
+        }
+        guard let copyResult else {
+            throw ReaderAppearanceError.invalid("读取字体文件失败。")
+        }
+
+        let (stagedURL, ext) = try copyResult.get()
         do {
-            let handle = try FileHandle(forReadingFrom: url)
-            headerData = (try handle.read(upToCount: 512)) ?? Data()
-            try? handle.close()
+            let fallbackTitle = url.deletingPathExtension().lastPathComponent
+            let metadata = try inspectFontMetadata(at: stagedURL, ext: ext, fallbackTitle: fallbackTitle)
+            return StagedFontImport(stagedURL: stagedURL, metadata: metadata)
         } catch {
-            throw ReaderAppearanceError.invalid("读取字体文件失败：\(error.localizedDescription)")
+            try? FileManager.default.removeItem(at: stagedURL)
+            throw error
+        }
+    }
+
+    /// 使用 CoreText 字体描述符解析字体元数据，完整支持 TTF、OTF 以及 TTC 字体合集。
+    nonisolated static func inspectFontMetadata(
+        at url: URL,
+        ext: String,
+        fallbackTitle: String = ""
+    ) throws -> PreparedFontMetadata {
+        let cleanFallback = fallbackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultTitle = cleanFallback.isEmpty ? url.deletingPathExtension().lastPathComponent : cleanFallback
+
+        var scoredCandidates: [(priority: (Int, Double, Int), candidate: PreparedFontCandidate)] = []
+        var seenNames: Set<String> = []
+
+        if let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor] {
+            for (index, descriptor) in descriptors.enumerated() {
+                guard let rawName = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) as? String else {
+                    continue
+                }
+                let postScriptName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !postScriptName.isEmpty, seenNames.insert(postScriptName).inserted else { continue }
+
+                let displayName = (CTFontDescriptorCopyAttribute(descriptor, kCTFontDisplayNameAttribute) as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let familyName = (CTFontDescriptorCopyAttribute(descriptor, kCTFontFamilyNameAttribute) as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedTitle: String
+                if let displayName, !displayName.isEmpty {
+                    resolvedTitle = displayName
+                } else if let familyName, !familyName.isEmpty {
+                    resolvedTitle = familyName
+                } else {
+                    resolvedTitle = defaultTitle
+                }
+
+                let traits = CTFontDescriptorCopyAttribute(descriptor, kCTFontTraitsAttribute) as? [String: Any]
+                let symbolicRaw = (traits?[kCTFontSymbolicTrait as String] as? NSNumber)?.uint32Value ?? 0
+                let symbolic = CTFontSymbolicTraits(rawValue: symbolicRaw)
+                let stylePenalty = (symbolic.contains(.traitBold) ? 2 : 0) + (symbolic.contains(.traitItalic) ? 1 : 0)
+                let weightDistance = abs((traits?[kCTFontWeightTrait as String] as? NSNumber)?.doubleValue ?? 0)
+
+                scoredCandidates.append((
+                    priority: (stylePenalty, weightDistance, index),
+                    candidate: PreparedFontCandidate(postScriptName: postScriptName, title: resolvedTitle)
+                ))
+            }
         }
 
-        guard let ext = fontExtension(pathExtension: url.pathExtension, data: headerData) else {
-            throw ReaderAppearanceError.invalid("请选择 TTF、OTF 或 TTC 字体。")
+        var candidates = scoredCandidates
+            .sorted { lhs, rhs in
+                if lhs.priority.0 != rhs.priority.0 { return lhs.priority.0 < rhs.priority.0 }
+                if lhs.priority.1 != rhs.priority.1 { return lhs.priority.1 < rhs.priority.1 }
+                return lhs.priority.2 < rhs.priority.2
+            }
+            .map(\.candidate)
+
+        // 兜底：若 CoreText 未返回描述符，尝试通过 CGDataProvider(url:) 内存映射解析单字体
+        if candidates.isEmpty,
+           let provider = CGDataProvider(url: url as CFURL),
+           let font = CGFont(provider),
+           let rawPostScriptName = font.postScriptName as String? {
+            let postScriptName = rawPostScriptName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !postScriptName.isEmpty {
+                let resolvedTitle: String
+                if let fullName = font.fullName as String?, !fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    resolvedTitle = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    resolvedTitle = defaultTitle
+                }
+                candidates = [PreparedFontCandidate(postScriptName: postScriptName, title: resolvedTitle)]
+            }
         }
 
-        // 使用 CGDataProvider(url:) 实现系统级内存映射（mmap），不将整份 100M+ 字体加载到堆内存
-        guard let provider = CGDataProvider(url: url as CFURL),
-              let font = CGFont(provider),
-              let rawPostScriptName = font.postScriptName else {
+        guard !candidates.isEmpty else {
             throw ReaderAppearanceError.invalid("字体文件损坏或不受支持。")
         }
 
-        let postScriptName = rawPostScriptName as String
-        let resolvedTitle: String
-        if let fullName = font.fullName as String?, !fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            resolvedTitle = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
-        } else {
-            resolvedTitle = url.deletingPathExtension().lastPathComponent
-        }
-
-        return PreparedFontMetadata(ext: ext, postScriptName: postScriptName, title: resolvedTitle)
+        return PreparedFontMetadata(ext: ext, candidates: candidates)
     }
 
     nonisolated static func readFile(_ url: URL, maximum: Int = 32 * 1024 * 1024) throws -> Data {
@@ -451,7 +558,7 @@ final class ReaderAppearanceLibrary: ObservableObject {
 
     private func registerFont(at url: URL, expectedName: String) throws {
         _ = try Self.registerFontFile(at: url)
-        guard UIFont(name: expectedName, size: 20) != nil || CTFontCreateWithName(expectedName as CFString, 20, nil) != nil else {
+        guard UIFont(name: expectedName, size: 20) != nil else {
             throw ReaderAppearanceError.invalid("字体注册失败，请选择有效的 TTF、OTF 或 TTC 字体。")
         }
     }
@@ -469,46 +576,69 @@ final class ReaderAppearanceLibrary: ObservableObject {
     @discardableResult
     func importFont(_ url: URL, reusingExisting: Bool = false) async throws -> ReaderImportedFont {
         try await PremiumGate.current?.requireResolved(.customFonts)
-        let metadata = try await Task.detached {
-            try Self.inspectFontFile(at: url)
+        let storageDirectory = self.directory
+        let staged = try await Task.detached(priority: .userInitiated) {
+            try Self.stageAndInspectFontFile(at: url, in: storageDirectory)
         }.value
+
+        var shouldCleanupStaged = true
+        defer {
+            if shouldCleanupStaged {
+                try? FileManager.default.removeItem(at: staged.stagedURL)
+            }
+        }
+
         try Task.checkCancellation()
         try PremiumGate.current?.require(.customFonts)
-        let name = metadata.postScriptName
-        if let existing = fonts.first(where: { $0.postScriptName == name }) {
+
+        let candidateNames = Set(staged.metadata.candidates.map(\.postScriptName))
+        if let existing = fonts.first(where: { candidateNames.contains($0.postScriptName) }) {
             guard reusingExisting else { throw ReaderAppearanceError.invalid("这个字体已经导入。") }
             return existing
         }
-        guard importingFontNames.insert(name).inserted else {
+
+        let lockKey = staged.metadata.candidates[0].postScriptName
+        guard importingFontNames.insert(lockKey).inserted else {
             throw ReaderAppearanceError.invalid("正在导入这个字体，请稍候。")
         }
-        defer { importingFontNames.remove(name) }
+        defer { importingFontNames.remove(lockKey) }
+
         let id = UUID()
-        let fileName = "\(id.uuidString).\(metadata.ext)"
+        let fileName = "\(id.uuidString).\(staged.metadata.ext)"
         let target = try resourceURL(fileName)
-        // 复制与注册大字体在后台线程执行：利用 APFS copy-on-write 瞬间完成，内存占用近乎为零
-        let didRegister = try await Task.detached {
-            let accessed = url.startAccessingSecurityScopedResource()
-            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let stagedURL = staged.stagedURL
+        shouldCleanupStaged = false
+
+        let didRegister = try await Task.detached(priority: .userInitiated) {
             do {
                 if FileManager.default.fileExists(atPath: target.path) {
                     try FileManager.default.removeItem(at: target)
                 }
-                try FileManager.default.copyItem(at: url, to: target)
+                try FileManager.default.moveItem(at: stagedURL, to: target)
                 return try Self.registerFontFile(at: target)
             } catch {
+                try? FileManager.default.removeItem(at: stagedURL)
                 try? FileManager.default.removeItem(at: target)
                 throw error
             }
         }.value
+
         do {
             try Task.checkCancellation()
             try PremiumGate.current?.require(.customFonts)
-            guard UIFont(name: name, size: 20) != nil else {
+            guard let resolved = staged.metadata.candidates.first(where: { UIFont(name: $0.postScriptName, size: 20) != nil }) else {
                 throw ReaderAppearanceError.invalid("字体注册失败，请选择有效的 TTF、OTF 或 TTC 字体。")
             }
-            let result = ReaderImportedFont(id: id, title: metadata.title,
-                                            fileName: fileName, postScriptName: name)
+            if let existing = fonts.first(where: { $0.postScriptName == resolved.postScriptName }) {
+                await Task.detached {
+                    if didRegister { CTFontManagerUnregisterFontsForURL(target as CFURL, .process, nil) }
+                    try? FileManager.default.removeItem(at: target)
+                }.value
+                guard reusingExisting else { throw ReaderAppearanceError.invalid("这个字体已经导入。") }
+                return existing
+            }
+            let result = ReaderImportedFont(id: id, title: resolved.title,
+                                            fileName: fileName, postScriptName: resolved.postScriptName)
             try save(fonts: fonts + [result], themes: themes, nextIndex: nextThemeIndex)
             return result
         } catch {
