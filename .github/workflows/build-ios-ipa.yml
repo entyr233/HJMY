@@ -213,65 +213,9 @@ jobs:
             COMPARE_URL=""
           fi
 
-          COMMIT_LIST_ZH_FILE="$RUNNER_TEMP/commit-list-zh.txt"
-          COMMIT_LIST_EN_FILE="$RUNNER_TEMP/commit-list-en.txt"
           CHANGED_FILES_FILE="$RUNNER_TEMP/changed-files.txt"
           EXISTING_NOTES_FILE="$RUNNER_TEMP/existing-release-notes.md"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
-
-          COMMIT_LIST_EN=$(git log "$RANGE" --no-merges --pretty=format:'%H%x09%s' 2>/dev/null | while IFS=$'\t' read -r COMMIT_HASH COMMIT_SUBJECT; do
-            [ -z "$COMMIT_HASH" ] && continue
-            case "$COMMIT_HASH" in
-              3879fa0*) COMMIT_SUBJECT_EN="docs: note unofficial self-signed fork, key changes, and download entry on README" ;;
-              47561f0*) COMMIT_SUBJECT_EN="docs: sync fork README overview while keeping local reader modifications" ;;
-              583ad96*) COMMIT_SUBJECT_EN="docs: point issue feedback link to GitHub Issues" ;;
-              9efc3fa*) COMMIT_SUBJECT_EN="ci: generate bilingual Chinese and English Release notes" ;;
-              *)
-                COMMIT_SUBJECT_EN=$(git log -1 --format='%b' "$COMMIT_HASH" | sed -n 's/^[Ee]nglish[：:][[:space:]]*//p' | head -n 1)
-                if [ -z "$COMMIT_SUBJECT_EN" ]; then
-                  COMMIT_SUBJECT_EN="$COMMIT_SUBJECT"
-                fi
-                ;;
-            esac
-            echo "- $COMMIT_SUBJECT_EN (\`${COMMIT_HASH:0:7}\`)"
-          done)
-
-          COMMIT_LIST_ZH=$(git log "$RANGE" --no-merges --pretty=format:'%H%x09%s' 2>/dev/null | while IFS=$'\t' read -r COMMIT_HASH COMMIT_SUBJECT; do
-            [ -z "$COMMIT_HASH" ] && continue
-            case "$COMMIT_HASH" in
-              8312ff2*) COMMIT_SUBJECT_ZH="CI：在 GitHub Release 中生成详细更新日志和修改文件列表" ;;
-              4e0aeef*) COMMIT_SUBJECT_ZH="阅读器：新增全局昼夜阅读方案，并支持单书独立覆盖" ;;
-              702c389*) COMMIT_SUBJECT_ZH="书架：启用自动续读时恢复上次阅读的书籍" ;;
-              6cfd9b7*) COMMIT_SUBJECT_ZH="阅读器：统一三层外观方案优先级、隔离原版 PDF/EPUB 昼夜模式、增加自定义背景删除保护、扩大标题段距并修复单元测试" ;;
-              9bc8384*) COMMIT_SUBJECT_ZH="阅读模式与续读：新增详情页手动切换阅读模式、清理书源与发现页技术报错，并修复启动自动续读" ;;
-              1cf9c63*) COMMIT_SUBJECT_ZH="内容识别与听书：新增正文自动识别阅读模式，并在官方听书服务未配置时自动降级到自定义模型或系统语音" ;;
-              *)
-                COMMIT_SUBJECT_ZH=$(git log -1 --format='%b' "$COMMIT_HASH" | sed -n 's/^中文[：:][[:space:]]*//p' | head -n 1)
-                if [ -z "$COMMIT_SUBJECT_ZH" ]; then
-                  if printf '%s' "$COMMIT_SUBJECT" | python3 -c 'import re, sys; sys.exit(0 if re.search(r"[\u4e00-\u9fff]", sys.stdin.read()) else 1)'; then
-                    COMMIT_SUBJECT_ZH="$COMMIT_SUBJECT"
-                  else
-                    COMMIT_SUBJECT_ZH="中文说明待补充：$COMMIT_SUBJECT"
-                  fi
-                fi
-                ;;
-            esac
-            echo "- $COMMIT_SUBJECT_ZH (\`${COMMIT_HASH:0:7}\`)"
-          done)
-
-          if [ -z "$COMMIT_LIST_EN" ]; then
-            COMMIT_LIST_EN=$(git log -1 "$GITHUB_SHA" --pretty=format:'- %s (`%h`)')
-          fi
-          if [ -z "$COMMIT_LIST_ZH" ]; then
-            FALLBACK_SUBJECT=$(git log -1 "$GITHUB_SHA" --pretty=format:'%s')
-            if printf '%s' "$FALLBACK_SUBJECT" | python3 -c 'import re, sys; sys.exit(0 if re.search(r"[\u4e00-\u9fff]", sys.stdin.read()) else 1)'; then
-              COMMIT_LIST_ZH="- $FALLBACK_SUBJECT (\`${GITHUB_SHA::7}\`)"
-            else
-              COMMIT_LIST_ZH="- 中文说明待补充：$FALLBACK_SUBJECT (\`${GITHUB_SHA::7}\`)"
-            fi
-          fi
-          printf '%s\n' "$COMMIT_LIST_ZH" > "$COMMIT_LIST_ZH_FILE"
-          printf '%s\n' "$COMMIT_LIST_EN" > "$COMMIT_LIST_EN_FILE"
 
           CHANGED_FILES=$(git diff --name-status "$RANGE" 2>/dev/null | head -n 30 || true)
           printf '%s' "$CHANGED_FILES" > "$CHANGED_FILES_FILE"
@@ -285,12 +229,12 @@ jobs:
           fi
 
           RELEASE_TITLE="$TITLE" \
+          RELEASE_RANGE="$RANGE" \
+          RELEASE_SHA="$GITHUB_SHA" \
           RELEASE_COMPARE_URL="$COMPARE_URL" \
           RELEASE_RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
           RELEASE_RUN_ID="$GITHUB_RUN_ID" \
           RELEASE_CHANGED_TOTAL="$CHANGED_TOTAL" \
-          COMMIT_LIST_ZH_FILE="$COMMIT_LIST_ZH_FILE" \
-          COMMIT_LIST_EN_FILE="$COMMIT_LIST_EN_FILE" \
           CHANGED_FILES_FILE="$CHANGED_FILES_FILE" \
           EXISTING_NOTES_FILE="$EXISTING_NOTES_FILE" \
           OUTPUT_NOTES_FILE="$NOTES_FILE" \
@@ -299,6 +243,7 @@ jobs:
 
           import os
           import re
+          import subprocess
           from pathlib import Path
 
           START_MARKER = "<!-- mtsk-build-variants:start -->"
@@ -306,6 +251,85 @@ jobs:
           TABLE_HEADER = "| 变体 / Variant | 文件名称 / File | 大小 / Size | SHA-256 | 构建记录 / Run |"
           TABLE_SEP = "| --- | --- | --- | --- | --- |"
           CANONICAL_ORDER = ("with-widgets", "no-widgets")
+
+          KNOWN_EN = {
+              "3879fa0": "docs: note unofficial self-signed fork, key changes, and download entry on README",
+              "47561f0": "docs: sync fork README overview while keeping local reader modifications",
+              "583ad96": "docs: point issue feedback link to GitHub Issues",
+              "9efc3fa": "ci: generate bilingual Chinese and English Release notes",
+          }
+
+          KNOWN_ZH = {
+              "8312ff2": "CI：在 GitHub Release 中生成详细更新日志和修改文件列表",
+              "4e0aeef": "阅读器：新增全局昼夜阅读方案，并支持单书独立覆盖",
+              "702c389": "书架：启用自动续读时恢复上次阅读的书籍",
+              "6cfd9b7": "阅读器：统一三层外观方案优先级、隔离原版 PDF/EPUB 昼夜模式、增加自定义背景删除保护、扩大标题段距并修复单元测试",
+              "9bc8384": "阅读模式与续读：新增详情页手动切换阅读模式、清理书源与发现页技术报错，并修复启动自动续读",
+              "1cf9c63": "内容识别与听书：新增正文自动识别阅读模式，并在官方听书服务未配置时自动降级到自定义模型或系统语音",
+          }
+
+
+          def extract_body_line(body: str, pattern: str) -> str:
+              for line in body.splitlines():
+                  m = re.match(pattern, line.strip())
+                  if m:
+                      return m.group(1).strip()
+              return ""
+
+
+          def load_bilingual_commits(commit_range: str, head_sha: str) -> tuple[str, str]:
+              def run_git_log(args: list[str]) -> list[tuple[str, str, str]]:
+                  proc = subprocess.run(
+                      ["git", "log", *args, "--pretty=format:%H%x1f%s%x1f%b%x1e"],
+                      capture_output=True,
+                      text=True,
+                      encoding="utf-8",
+                      errors="replace",
+                      check=False,
+                  )
+                  if proc.returncode != 0:
+                      return []
+                  items: list[tuple[str, str, str]] = []
+                  for record in proc.stdout.split("\x1e"):
+                      rec = record.strip("\r\n")
+                      if not rec:
+                          continue
+                      parts = rec.split("\x1f", 2)
+                      if len(parts) < 2:
+                          continue
+                      sha = parts[0].strip()
+                      subj = parts[1].strip()
+                      body = parts[2] if len(parts) > 2 else ""
+                      if sha:
+                          items.append((sha, subj, body))
+                  return items
+
+              commits = run_git_log([commit_range, "--no-merges"]) if commit_range else []
+              if not commits and head_sha:
+                  commits = run_git_log(["-1", head_sha])
+
+              zh_lines: list[str] = []
+              en_lines: list[str] = []
+              for sha, subj, body in commits:
+                  short = sha[:7]
+                  en_text = (
+                      KNOWN_EN.get(short)
+                      or extract_body_line(body, r"^[Ee]nglish[：:]\s*(.+)$")
+                      or subj
+                  )
+                  zh_text = (
+                      KNOWN_ZH.get(short)
+                      or extract_body_line(body, r"^中文[：:]\s*(.+)$")
+                  )
+                  if not zh_text:
+                      if re.search(r"[\u4e00-\u9fff]", subj):
+                          zh_text = subj
+                      else:
+                          zh_text = f"中文说明待补充：{subj}"
+                  en_lines.append(f"- {en_text} (`{short}`)")
+                  zh_lines.append(f"- {zh_text} (`{short}`)")
+
+              return "\n".join(zh_lines), "\n".join(en_lines)
 
 
           def normalize_newlines(text: str) -> str:
@@ -647,6 +671,11 @@ jobs:
               changed_total_raw = os.environ.get("RELEASE_CHANGED_TOTAL", "0").strip()
               changed_total = int(changed_total_raw) if changed_total_raw.isdigit() else 0
 
+              commit_list_zh, commit_list_en = load_bilingual_commits(
+                  os.environ.get("RELEASE_RANGE", ""),
+                  os.environ.get("RELEASE_SHA", ""),
+              )
+
               result = merge_release_notes(
                   existing_body=read_text(os.environ.get("EXISTING_NOTES_FILE", "")),
                   title=os.environ["RELEASE_TITLE"],
@@ -660,8 +689,8 @@ jobs:
                   run_url=os.environ["RELEASE_RUN_URL"],
                   run_id=os.environ.get("RELEASE_RUN_ID", ""),
                   compare_url=os.environ.get("RELEASE_COMPARE_URL", ""),
-                  commit_list_zh=read_text(os.environ.get("COMMIT_LIST_ZH_FILE", "")),
-                  commit_list_en=read_text(os.environ.get("COMMIT_LIST_EN_FILE", "")),
+                  commit_list_zh=commit_list_zh,
+                  commit_list_en=commit_list_en,
                   changed_files=read_text(os.environ.get("CHANGED_FILES_FILE", "")),
                   changed_total=changed_total,
               )
