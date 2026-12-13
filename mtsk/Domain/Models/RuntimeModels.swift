@@ -661,7 +661,7 @@ struct MultipartFileDescriptor: Codable, Hashable {
 struct RequestDescriptor: Codable, Hashable {
     let url: String
     let method: HTTPMethod
-    let headers: [String: String]
+    private(set) var headers: [String: String]
     let queryItems: [String: String]
     let bodyParams: [String: String]
     let bodyData: Data?
@@ -726,12 +726,12 @@ struct RequestDescriptor: Codable, Hashable {
     /// ResponseLoader reads it as the AnalyzeURL marker and derives default
     /// headers and response-cookie persistence from it. The resolved owner
     /// also partitions response caching and in-flight request reuse.
-    let cookieOwnerKey: String?
+    private(set) var cookieOwnerKey: String?
     let concurrentRate: String?
     let debugStage: String?
     let proxy: ProxyConfig?
     /// 请求读取超时（秒），由 URL option `timeout`（毫秒）解析得来，为 nil 时沿用环境默认超时
-    let timeout: TimeInterval?
+    private(set) var timeout: TimeInterval?
     /// 是否跟随重定向，由 URL option `followRedirects` 解析得来，为 nil 时沿用默认跟随策略
     let followRedirects: Bool?
     /// 响应体二次处理 JS 脚本，由 URL option `bodyJs` 解析得来（对标 Android UrlOption.bodyJs）
@@ -755,93 +755,15 @@ struct RequestDescriptor: Codable, Hashable {
     /// The same request with another cookie owner key; every other field is
     /// copied (`CookieOwnerKernelBuilderTests` checks that with `Mirror`).
     func withCookieOwnerKey(_ cookieOwnerKey: String?) -> RequestDescriptor {
-        RequestDescriptor(
-            url: url,
-            method: method,
-            headers: headers,
-            queryItems: queryItems,
-            bodyParams: bodyParams,
-            bodyData: bodyData,
-            uploadType: uploadType,
-            uploadServerID: uploadServerID,
-            uploadOrigin: uploadOrigin,
-            binaryResponseMode: binaryResponseMode,
-            omitsBinaryResponseText: omitsBinaryResponseText,
-            fileUploadContext: fileUploadContext,
-            multipartBodyParams: multipartBodyParams,
-            multipartFileFields: multipartFileFields,
-            multipartFileRequestFields: multipartFileRequestFields,
-            charset: charset,
-            retryCount: retryCount,
-            forbidCookie: forbidCookie,
-            verifiesAnonymousHTTP: verifiesAnonymousHTTP,
-            forbidCache: forbidCache,
-            allowsInsecureSSL: allowsInsecureSSL,
-            cacheTime: cacheTime,
-            sourceRegex: sourceRegex,
-            useWebView: useWebView,
-            webViewHTML: webViewHTML,
-            webViewJs: webViewJs,
-            webViewJsDelay: webViewJsDelay,
-            webViewSkipUrls: webViewSkipUrls,
-            webViewSkipUrlsUnless: webViewSkipUrlsUnless,
-            webViewFinishOnCommit: webViewFinishOnCommit,
-            overrideURLRegex: overrideURLRegex,
-            sourceConcurrencyKey: sourceConcurrencyKey,
-            cookieOwnerKey: cookieOwnerKey,
-            concurrentRate: concurrentRate,
-            debugStage: debugStage,
-            proxy: proxy,
-            timeout: timeout,
-            followRedirects: followRedirects,
-            bodyJs: bodyJs,
-            dnsIp: dnsIp
-        )
+        var copy = self
+        copy.cookieOwnerKey = cookieOwnerKey
+        return copy
     }
 
     func withTimeout(_ timeout: TimeInterval?) -> RequestDescriptor {
-        RequestDescriptor(
-            url: url,
-            method: method,
-            headers: headers,
-            queryItems: queryItems,
-            bodyParams: bodyParams,
-            bodyData: bodyData,
-            uploadType: uploadType,
-            uploadServerID: uploadServerID,
-            uploadOrigin: uploadOrigin,
-            binaryResponseMode: binaryResponseMode,
-            omitsBinaryResponseText: omitsBinaryResponseText,
-            fileUploadContext: fileUploadContext,
-            multipartBodyParams: multipartBodyParams,
-            multipartFileFields: multipartFileFields,
-            multipartFileRequestFields: multipartFileRequestFields,
-            charset: charset,
-            retryCount: retryCount,
-            forbidCookie: forbidCookie,
-            verifiesAnonymousHTTP: verifiesAnonymousHTTP,
-            forbidCache: forbidCache,
-            allowsInsecureSSL: allowsInsecureSSL,
-            cacheTime: cacheTime,
-            sourceRegex: sourceRegex,
-            useWebView: useWebView,
-            webViewHTML: webViewHTML,
-            webViewJs: webViewJs,
-            webViewJsDelay: webViewJsDelay,
-            webViewSkipUrls: webViewSkipUrls,
-            webViewSkipUrlsUnless: webViewSkipUrlsUnless,
-            webViewFinishOnCommit: webViewFinishOnCommit,
-            overrideURLRegex: overrideURLRegex,
-            sourceConcurrencyKey: sourceConcurrencyKey,
-            cookieOwnerKey: cookieOwnerKey,
-            concurrentRate: concurrentRate,
-            debugStage: debugStage,
-            proxy: proxy,
-            timeout: timeout,
-            followRedirects: followRedirects,
-            bodyJs: bodyJs,
-            dnsIp: dnsIp
-        )
+        var copy = self
+        copy.timeout = timeout
+        return copy
     }
 
     /// 合并补充请求头（不区分大小写覆盖已有同名头），其余请求属性保持不变。
@@ -856,48 +778,9 @@ struct RequestDescriptor: Codable, Hashable {
             }
             merged[trimmedKey] = value
         }
-        return RequestDescriptor(
-            url: url,
-            method: method,
-            headers: merged,
-            queryItems: queryItems,
-            bodyParams: bodyParams,
-            bodyData: bodyData,
-            uploadType: uploadType,
-            uploadServerID: uploadServerID,
-            uploadOrigin: uploadOrigin,
-            binaryResponseMode: binaryResponseMode,
-            omitsBinaryResponseText: omitsBinaryResponseText,
-            fileUploadContext: fileUploadContext,
-            multipartBodyParams: multipartBodyParams,
-            multipartFileFields: multipartFileFields,
-            multipartFileRequestFields: multipartFileRequestFields,
-            charset: charset,
-            retryCount: retryCount,
-            forbidCookie: forbidCookie,
-            verifiesAnonymousHTTP: verifiesAnonymousHTTP,
-            forbidCache: forbidCache,
-            allowsInsecureSSL: allowsInsecureSSL,
-            cacheTime: cacheTime,
-            sourceRegex: sourceRegex,
-            useWebView: useWebView,
-            webViewHTML: webViewHTML,
-            webViewJs: webViewJs,
-            webViewJsDelay: webViewJsDelay,
-            webViewSkipUrls: webViewSkipUrls,
-            webViewSkipUrlsUnless: webViewSkipUrlsUnless,
-            webViewFinishOnCommit: webViewFinishOnCommit,
-            overrideURLRegex: overrideURLRegex,
-            sourceConcurrencyKey: sourceConcurrencyKey,
-            cookieOwnerKey: cookieOwnerKey,
-            concurrentRate: concurrentRate,
-            debugStage: debugStage,
-            proxy: proxy,
-            timeout: timeout,
-            followRedirects: followRedirects,
-            bodyJs: bodyJs,
-            dnsIp: dnsIp
-        )
+        var copy = self
+        copy.headers = merged
+        return copy
     }
 
     init(
