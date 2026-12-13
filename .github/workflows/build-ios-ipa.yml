@@ -25,11 +25,17 @@ on:
         required: false
         default: false
         type: boolean
+      skip_tests:
+        description: Skip mtskTests unit tests before archiving IPA (emergency builds only)
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
       - main
     paths:
       - "mtsk/**"
+      - "mtskTests/**"
       - "mtskWidgets/**"
       - "WidgetShared/**"
       - "Config/**"
@@ -66,6 +72,7 @@ jobs:
           echo "SPM_DIR=$RUNNER_TEMP/SourcePackages" >> "$GITHUB_ENV"
           echo "ARCHIVE_PATH=$RUNNER_TEMP/mtsk.xcarchive" >> "$GITHUB_ENV"
           echo "IPA_DIR=$RUNNER_TEMP/ipa" >> "$GITHUB_ENV"
+          echo "TEST_RESULT_BUNDLE=$RUNNER_TEMP/TestResults.xcresult" >> "$GITHUB_ENV"
 
           BASE_BUILD_NUM=$(sed -n 's/^[[:space:]]*CURRENT_PROJECT_VERSION[[:space:]]*=[[:space:]]*//p' Config/Version.xcconfig | tr -d '\r' | tail -n 1 | xargs)
           VER_COMMIT=$(git log -n 1 --format=%H -- Config/Version.xcconfig 2>/dev/null || true)
@@ -99,6 +106,88 @@ jobs:
             -project mtsk.xcodeproj \
             -scheme "$SCHEME" \
             -clonedSourcePackagesDirPath "$SPM_DIR"
+
+      - name: Run unit tests (iOS Simulator)
+        if: ${{ !inputs.skip_tests }}
+        run: |
+          set -o pipefail
+          SIM_UDID_FILE="$RUNNER_TEMP/sim-udid.txt"
+          SIM_UDID_FILE="$SIM_UDID_FILE" python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          data = json.loads(
+              subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
+          )
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "SimRuntime.iOS-" not in runtime:
+                  continue
+              ver_nums = tuple(int(x) for x in re.findall(r"\d+", runtime.split("SimRuntime.iOS-", 1)[1]))
+              for dev in devices:
+                  if not dev.get("isAvailable", False):
+                      continue
+                  name = dev.get("name", "")
+                  if "iPhone" not in name:
+                      continue
+                  is_se = 1 if "SE" in name else 0
+                  candidates.append((ver_nums, -is_se, name, dev["udid"]))
+          if not candidates:
+              raise SystemExit("No available iOS iPhone Simulator found")
+          candidates.sort(reverse=True)
+          best = candidates[0]
+          print(f"Selected simulator: {best[2]} ({best[3]})")
+          Path(os.environ["SIM_UDID_FILE"]).write_text(best[3], encoding="utf-8")
+          PY
+          SIM_UDID=$(cat "$SIM_UDID_FILE")
+          rm -rf "$TEST_RESULT_BUNDLE"
+          xcodebuild test \
+            -project mtsk.xcodeproj \
+            -scheme "$SCHEME" \
+            -destination "id=$SIM_UDID" \
+            -only-testing:mtskTests \
+            -clonedSourcePackagesDirPath "$SPM_DIR" \
+            -resultBundlePath "$TEST_RESULT_BUNDLE" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+          SUMMARY_FILE="$RUNNER_TEMP/test-summary.json"
+          if xcrun xcresulttool get test-results summary --path "$TEST_RESULT_BUNDLE" > "$SUMMARY_FILE" 2>/dev/null; then
+            SUMMARY_FILE="$SUMMARY_FILE" python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import os
+          from pathlib import Path
+
+          s = json.loads(Path(os.environ["SUMMARY_FILE"]).read_text(encoding="utf-8"))
+          print("### iOS Unit Tests (`mtskTests`)\n")
+          print(
+              f"- Result: `{s.get('result', 'unknown')}` "
+              f"(passed: {s.get('passedTests', 0)}, failed: {s.get('failedTests', 0)}, "
+              f"skipped: {s.get('skippedTests', 0)}, total: {s.get('totalTestCount', 0)})\n"
+          )
+          PY
+          else
+            {
+              echo "### iOS Unit Tests (\`mtskTests\`)"
+              echo ""
+              echo "- Result: passed (\`$SCHEME\` / \`mtskTests\`)"
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload unit test results on failure
+        if: ${{ failure() && !inputs.skip_tests }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mtskTests-xcresult
+          path: ${{ env.TEST_RESULT_BUNDLE }}
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Build and archive iOS app (unsigned)
         run: |
