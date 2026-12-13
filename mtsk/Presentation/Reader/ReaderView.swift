@@ -1329,8 +1329,30 @@ private struct ReaderScreen: View {
                         .tint(readerTextColor)
                 }
             } else if viewModel.isLoading {
-                ProgressView("加载正文中…")
-                    .tint(readerTextColor)
+                VStack(spacing: AppSpacing.large) {
+                    ProgressView("加载正文中…")
+                        .tint(readerTextColor)
+                    Button {
+                        presentSourceSwitchPanel()
+                    } label: {
+                        Text("换源")
+                            .appChromeFont(size: 14, weight: .medium)
+                            .foregroundStyle(readerTextColor)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 8)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(readerTextColor.opacity(0.08))
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .stroke(readerTextColor.opacity(0.18), lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(AppPressableButtonStyle())
+                    .disabled(viewModel.isSwitchingSource)
+                    .accessibilityIdentifier("reader.loading.switch_source.button")
+                }
             } else {
                 Text("暂无正文")
                     .foregroundStyle(readerSubTextColor)
