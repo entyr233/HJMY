@@ -143,7 +143,11 @@ jobs:
           Path(os.environ["SIM_UDID_FILE"]).write_text(best[3], encoding="utf-8")
           PY
           SIM_UDID=$(cat "$SIM_UDID_FILE")
-          rm -rf "$TEST_RESULT_BUNDLE"
+          REPORT_DIR="$RUNNER_TEMP/test-report"
+          rm -rf "$TEST_RESULT_BUNDLE" "$REPORT_DIR"
+          mkdir -p "$REPORT_DIR"
+
+          set +e
           xcodebuild test \
             -project mtsk.xcodeproj \
             -scheme "$SCHEME" \
@@ -154,9 +158,11 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM=""
+            DEVELOPMENT_TEAM="" 2>&1 | tee "$REPORT_DIR/xcodebuild-test.log"
+          TEST_EXIT_CODE=$?
+          set -e
 
-          SUMMARY_FILE="$RUNNER_TEMP/test-summary.json"
+          SUMMARY_FILE="$REPORT_DIR/test-summary.json"
           if xcrun xcresulttool get test-results summary --path "$TEST_RESULT_BUNDLE" > "$SUMMARY_FILE" 2>/dev/null; then
             SUMMARY_FILE="$SUMMARY_FILE" python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json
@@ -175,17 +181,23 @@ jobs:
             {
               echo "### iOS Unit Tests (\`mtskTests\`)"
               echo ""
-              echo "- Result: passed (\`$SCHEME\` / \`mtskTests\`)"
+              if [ "$TEST_EXIT_CODE" -eq 0 ]; then
+                echo "- Result: passed (\`$SCHEME\` / \`mtskTests\`)"
+              else
+                echo "- Result: failed with exit code \`$TEST_EXIT_CODE\` (\`$SCHEME\` / \`mtskTests\`)"
+              fi
               echo ""
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload unit test results on failure
+          exit "$TEST_EXIT_CODE"
+
+      - name: Upload unit test failure logs
         if: ${{ failure() && !inputs.skip_tests }}
         uses: actions/upload-artifact@v7
         with:
-          name: mtskTests-xcresult
-          path: ${{ env.TEST_RESULT_BUNDLE }}
+          name: mtskTests-failure-logs
+          path: ${{ runner.temp }}/test-report
           retention-days: 7
           if-no-files-found: ignore
 

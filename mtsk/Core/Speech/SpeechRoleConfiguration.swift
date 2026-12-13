@@ -250,12 +250,12 @@ struct SpeechRoleConfiguration: Codable, Equatable, Sendable {
         let localized = catalog.catalog.voices.filter { $0.language.hasPrefix("zh") }
         let pool = (localized.isEmpty ? catalog.catalog.voices : localized).sorted { $0.id < $1.id }
         var usage: [String: Int] = [:]
-        if let narratorProfile = narrator.profile(in: [fallback], fallback: fallback), narratorProfile.isOfficial,
+        if let narratorProfile = narrator.profile(in: [fallback], fallback: fallback, officialServiceConfigured: true), narratorProfile.isOfficial,
            let voice = try? catalog.voiceID(for: narratorProfile.voice) { usage[voice, default: 0] += 1 }
         for role in roles {
             if role.followsOfficialCast, let assigned = role.officialVoice, let id = try? catalog.voiceID(for: assigned) {
                 usage[id, default: 0] += 1
-            } else if !role.followsOfficialCast, let profile = role.profile(in: [fallback], fallback: fallback), profile.isOfficial,
+            } else if !role.followsOfficialCast, let profile = role.profile(in: [fallback], fallback: fallback, officialServiceConfigured: true), profile.isOfficial,
                       let id = try? catalog.voiceID(for: profile.voice) {
                 usage[id, default: 0] += 1
             }

@@ -145,8 +145,8 @@ struct OfficialReaderSpeechGatewayTests {
         book = saved
         book.roles.append(SpeechRole(name: "新角色", automaticKey: "新角色"))
         book.assignOfficialVoices(config, fallback: base)
-        #expect(book.profile(for: fan.id, profiles: [base], fallback: base)?.voice == "白桦")
-        #expect(book.profile(for: manual.id, profiles: [base], fallback: base)?.kind == .system)
+        #expect(book.profile(for: fan.id, profiles: [base], fallback: base, officialServiceConfigured: true)?.voice == "白桦")
+        #expect(book.profile(for: manual.id, profiles: [base], fallback: base, officialServiceConfigured: true)?.kind == .system)
         #expect(book.annotations.map(\.roleID) == [fan.id, book.narrator.id])
     }
 
