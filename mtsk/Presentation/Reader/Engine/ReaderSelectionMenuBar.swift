@@ -9,6 +9,8 @@ public enum ReaderSelectionMenuAction: Equatable {
     case writeNote
     case configureRole
     case lookupDictionary
+    case filterContent
+    case searchInBook
     case updateAnnotationStyle(id: String, style: BookHighlightStyle, color: BookHighlightColor)
     case deleteAnnotation(id: String)
 }
@@ -136,6 +138,7 @@ public final class ReaderSelectionMenuBar: UIView {
 
     private var mode: Mode = .newSelection
     private var configuration: ReaderSelectionMenuConfiguration = .default
+    private var supportedItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases)
     private var currentStyle: BookHighlightStyle = .wave
     private var currentColor: BookHighlightColor = .terracotta
     private var lastAnchorRect: CGRect = .zero
@@ -217,10 +220,12 @@ public final class ReaderSelectionMenuBar: UIView {
         around selectionRect: CGRect,
         in containerView: UIView,
         safeAreaInsets: UIEdgeInsets,
-        configuration: ReaderSelectionMenuConfiguration? = nil
+        configuration: ReaderSelectionMenuConfiguration? = nil,
+        supportedItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases)
     ) {
         self.mode = mode
         self.configuration = configuration ?? ReaderSelectionMenuConfiguration.current()
+        self.supportedItems = supportedItems
         self.lastAnchorRect = selectionRect
         if case .existingAnnotation(let item) = mode {
             self.currentStyle = item.style
@@ -350,7 +355,7 @@ public final class ReaderSelectionMenuBar: UIView {
         actionsRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
         styleRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
-        let configuredItems = configuration.resolvedItems(for: mode)
+        let configuredItems = configuration.resolvedItems(for: mode, supportedItems: supportedItems)
         for menuItem in configuredItems {
             actionsRow.addArrangedSubview(makeActionButton(
                 title: menuItem.title(for: mode),

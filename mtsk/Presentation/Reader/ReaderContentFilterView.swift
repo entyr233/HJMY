@@ -546,7 +546,7 @@ private struct ReaderFilterURLImportView: View {
     }
 }
 
-private struct ReaderFilterRuleEditorSheet: View {
+struct ReaderFilterRuleEditorSheet: View {
     let initialRule: ReaderFilterRule?
     let currentBook: ReaderFilterBookScope?
     let onSave: (ReaderFilterRule) -> Void
@@ -562,19 +562,29 @@ private struct ReaderFilterRuleEditorSheet: View {
     @State private var scopeContent: Bool
     @State private var errorMessage: String?
 
-    init(initialRule: ReaderFilterRule?, currentBook: ReaderFilterBookScope?, onSave: @escaping (ReaderFilterRule) -> Void) {
+    init(
+        initialRule: ReaderFilterRule?,
+        currentBook: ReaderFilterBookScope?,
+        prefilledPattern: String? = nil,
+        defaultToCurrentBook: Bool = false,
+        onSave: @escaping (ReaderFilterRule) -> Void
+    ) {
         self.initialRule = initialRule
         self.currentBook = currentBook
         self.onSave = onSave
         _name = State(initialValue: initialRule?.name ?? "")
-        _pattern = State(initialValue: initialRule?.pattern ?? "")
+        _pattern = State(initialValue: initialRule?.pattern ?? prefilledPattern ?? "")
         _replacement = State(initialValue: initialRule?.replacement ?? "")
         _isRegex = State(initialValue: initialRule?.isRegex ?? false)
         _isEnabled = State(initialValue: initialRule?.isEnabled ?? true)
         _scopeTitle = State(initialValue: initialRule?.scopeTitle ?? false)
         _scopeContent = State(initialValue: initialRule?.scopeContent ?? true)
         let savedScope = initialRule?.bookScope
-        _bookScope = State(initialValue: savedScope?.key == currentBook?.key ? currentBook : savedScope)
+        if let savedScope {
+            _bookScope = State(initialValue: savedScope.key == currentBook?.key ? currentBook : savedScope)
+        } else {
+            _bookScope = State(initialValue: defaultToCurrentBook ? currentBook : nil)
+        }
     }
 
     private var canSave: Bool {

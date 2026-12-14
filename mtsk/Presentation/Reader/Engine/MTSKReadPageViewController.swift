@@ -190,6 +190,11 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
 
     // 选词交互组件
     private var selectionOverlay: ReaderSelectionOverlayController?
+    public var supportedSelectionMenuItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases) {
+        didSet {
+            selectionOverlay?.supportedItems = supportedSelectionMenuItems
+        }
+    }
     private var editingAnnotation: ReaderTextAnnotationItem?
 
     /// 最近一次选词手势（长按/拖光标）结束的时间。九宫格点按已上移到容器，
@@ -273,6 +278,7 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
 
         // 选区浮层（左右水滴光标 + 放大镜 + 深色胶囊菜单）
         let overlay = ReaderSelectionOverlayController(hostView: view)
+        overlay.supportedItems = supportedSelectionMenuItems
         overlay.onAction = { [weak self] action in
             self?.handleMenuAction(action)
         }
@@ -928,7 +934,7 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
             }
             delegate?.pageViewController(self, didPerformAction: context)
 
-        case .readFromHere, .share, .writeNote, .deleteAnnotation:
+        case .readFromHere, .share, .writeNote, .deleteAnnotation, .filterContent, .searchInBook:
             clearSelection()
             delegate?.pageViewController(self, didPerformAction: context)
         }

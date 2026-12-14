@@ -282,6 +282,12 @@ private struct ReaderScreen: View {
     @State private var catalogJumpTask: Task<Void, Never>?
     @State private var catalogJumpTitle: String?
     @State private var showsBookSearch = false
+    @State private var bookSearchInitialQuery = ""
+    private struct SelectionFilterDraft: Identifiable {
+        let id = UUID()
+        let pattern: String
+    }
+    @State private var selectionFilterDraft: SelectionFilterDraft?
     @State private var lastPageTurnAcceleration: (page: Int, at: Date)?
     @State private var visibleChapterContext: ReaderVisibleChapterContext?
     @State private var pageWindowRecenterTask: Task<Void, Never>?
@@ -695,14 +701,34 @@ private struct ReaderScreen: View {
         AnyView(readerCanvas)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .readerSafeAreaObservation(insets: $viewportSafeAreaInsets, hasMeasured: $hasMeasuredViewport, stabilizesChanges: AppSkinBehavior.active.readerStabilizesSafeArea)
-        .sheet(isPresented: $showsBookSearch) {
+        .sheet(isPresented: $showsBookSearch, onDismiss: { bookSearchInitialQuery = "" }) {
             ReaderBookSearchSheet(requests: { try await viewModel.completeBookRequests() }, fetch: { request in
                 try await fetchReaderChapter(request).readerDisplayableText
             }, onSelect: { chapter in
                 showsBookSearch = false
                 jumpFromCatalogOverlay(chapter)
-            })
-            .id(viewModel.bookID)
+            }, initialQuery: bookSearchInitialQuery)
+            .id("\(viewModel.bookID)|\(bookSearchInitialQuery)")
+        }
+        .sheet(item: $selectionFilterDraft) { draft in
+            ReaderFilterRuleEditorSheet(
+                initialRule: nil,
+                currentBook: viewModel.readerFilterBookScope,
+                prefilledPattern: draft.pattern,
+                defaultToCurrentBook: true
+            ) { rule in
+                let saved = ReaderContentFilterStore.shared.update { config in
+                    config.rules.insert(rule, at: 0)
+                }
+                if saved {
+                    Task {
+                        _ = await viewModel.applyContentFilterChange()
+                        await showToast("已添加净化规则")
+                    }
+                } else {
+                    Task { await showToast("规则数量已达上限") }
+                }
+            }
         }
         .sheet(item: $exportPrompt, onDismiss: continueExportAfterPrompt) { prompt in
             switch prompt {
@@ -3345,6 +3371,21 @@ private struct ReaderScreen: View {
     }
 
     private func handleReaderSelectionAction(_ context: ReaderSelectionActionContext, chapterText: String) {
+        switch context.action {
+        case .filterContent:
+            let trimmed = context.selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            selectionFilterDraft = SelectionFilterDraft(pattern: trimmed)
+            return
+        case .searchInBook:
+            let trimmed = context.selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            bookSearchInitialQuery = trimmed
+            showsBookSearch = true
+            return
+        default:
+            break
+        }
         annotationController.handleSelectionAction(
             context,
             chapterText: chapterText,

@@ -17,9 +17,10 @@ struct ReaderBookSearchSheet: View {
     let requests: () async throws -> [BookExportChapterRequest]
     let fetch: (BookExportChapterRequest) async throws -> String
     let onSelect: (ChapterItem) -> Void
+    let initialQuery: String
 
     @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
+    @State private var text: String
     @State private var matches: [ReaderBookSearchMatch] = []
     @State private var task: Task<Void, Never>?
     @State private var searched = false
@@ -28,6 +29,20 @@ struct ReaderBookSearchSheet: View {
     @State private var total = 0
     @State private var failed = 0
     @State private var errorMessage: String?
+
+    init(
+        requests: @escaping () async throws -> [BookExportChapterRequest],
+        fetch: @escaping (BookExportChapterRequest) async throws -> String,
+        onSelect: @escaping (ChapterItem) -> Void,
+        initialQuery: String = ""
+    ) {
+        self.requests = requests
+        self.fetch = fetch
+        self.onSelect = onSelect
+        let trimmed = initialQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.initialQuery = trimmed
+        _text = State(initialValue: trimmed)
+    }
 
     var body: some View {
         CompatibleNavigationRoot {
@@ -69,6 +84,11 @@ struct ReaderBookSearchSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { stop(); dismiss() } }
+            }
+        }
+        .onAppear {
+            if !initialQuery.isEmpty && !searched {
+                start()
             }
         }
         .onDisappear { stop() }

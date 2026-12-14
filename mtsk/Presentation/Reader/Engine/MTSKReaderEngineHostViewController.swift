@@ -598,6 +598,12 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
     }
     /// 当前阅读器支持执行的四向自定义动作集合（本地书籍可排除换源/书签等在线专属动作）。
     public var supportedCustomSwipeActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
+    public var supportedSelectionMenuItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases) {
+        didSet {
+            pageContainer?.supportedSelectionMenuItems = supportedSelectionMenuItems
+            scrollContainer?.supportedSelectionMenuItems = supportedSelectionMenuItems
+        }
+    }
     private var customSwipeGesture: UIPanGestureRecognizer?
     private var activeCustomSwipeDirection: ReaderSwipeDirection?
 
@@ -802,6 +808,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             scroll.themeTextColor = themeTextColor
             scroll.themeSubTextColor = backgroundTheme.map { UIColor($0.subTextColor) }
             scroll.speakingColor = speakingColor
+            scroll.supportedSelectionMenuItems = supportedSelectionMenuItems
             scroll.fontSize = fontSize
             scroll.fontName = fontName
             scroll.fontWeight = fontWeight
@@ -833,6 +840,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             page.themeSubTextColor = backgroundTheme.map { UIColor($0.subTextColor) }
             page.themeTextColor = themeTextColor
             page.speakingColor = speakingColor
+            page.supportedSelectionMenuItems = supportedSelectionMenuItems
             page.topMargin = topMargin
             page.bottomMargin = bottomMargin
             page.leftMargin = horizontalPadding

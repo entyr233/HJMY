@@ -136,6 +136,11 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     }
 
     private var selectionOverlay: ReaderSelectionOverlayController?
+    public var supportedSelectionMenuItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases) {
+        didSet {
+            selectionOverlay?.supportedItems = supportedSelectionMenuItems
+        }
+    }
     private var activeSelection: ScrollSelectionState?
     private var longPressGesture: UILongPressGestureRecognizer?
     private var cursorPanGesture: UIPanGestureRecognizer?
@@ -377,6 +382,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
 
     private func setupSelectionOverlay() {
         let overlay = ReaderSelectionOverlayController(hostView: view)
+        overlay.supportedItems = supportedSelectionMenuItems
         overlay.onAction = { [weak self] action in
             self?.handleMenuAction(action)
         }
@@ -664,7 +670,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
             }
             scrollDelegate?.scrollContainer(self, didPerformAction: context)
 
-        case .readFromHere, .share, .writeNote, .deleteAnnotation:
+        case .readFromHere, .share, .writeNote, .deleteAnnotation, .filterContent, .searchInBook:
             clearSelection()
             scrollDelegate?.scrollContainer(self, didPerformAction: context)
         }

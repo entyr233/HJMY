@@ -77,7 +77,15 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         }
     }
 
-    public var speakingColor: UIColor = UIColor.systemOrange.withAlphaComponent(0.18) {
+    public var speakingColor: UIColor = UIColor.systemOrange.withAlphaComponent(0.18)
+    public var supportedSelectionMenuItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases) {
+        didSet {
+            currentVisiblePageVC?.supportedSelectionMenuItems = supportedSelectionMenuItems
+            for vc in idlePageVCPool {
+                vc.supportedSelectionMenuItems = supportedSelectionMenuItems
+            }
+        }
+    } {
         didSet {
             guard oldValue != speakingColor else { return }
             currentVisiblePageVC?.speakingColor = speakingColor
@@ -1018,6 +1026,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
 
         let newVC = MTSKReadPageViewController()
         newVC.delegate = self
+        newVC.supportedSelectionMenuItems = supportedSelectionMenuItems
         idlePageVCPool.append(newVC)
         return newVC
     }

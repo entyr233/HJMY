@@ -54,6 +54,7 @@ final class ReaderSelectionOverlayController {
     let leftCursor = MTSKCursorView()
     let rightCursor = MTSKCursorView()
     let menuBar = ReaderSelectionMenuBar()
+    var supportedItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases)
     private var magnifierView: MTSKMagnifierView?
 
     var onAction: ((ReaderSelectionMenuAction) -> Void)? {
@@ -140,7 +141,8 @@ final class ReaderSelectionOverlayController {
             mode: mode,
             around: boundingRect,
             in: hostView,
-            safeAreaInsets: hostView.safeAreaInsets
+            safeAreaInsets: hostView.safeAreaInsets,
+            supportedItems: supportedItems
         )
         hostView.bringSubviewToFront(menuBar)
     }

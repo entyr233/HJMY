@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-/// 长按选字悬浮工具栏的七项内置功能（定义默认顺序、图标、标题与可用范围）。
+/// 长按选字悬浮工具栏的内置功能（定义默认顺序、图标、标题与可用范围）。
 public enum ReaderSelectionMenuItem: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
     case readFromHere
     case copy
@@ -10,6 +10,8 @@ public enum ReaderSelectionMenuItem: String, CaseIterable, Codable, Identifiable
     case writeNote
     case configureRole
     case lookupDictionary
+    case filterContent
+    case searchInBook
 
     public var id: String { rawValue }
 
@@ -22,6 +24,8 @@ public enum ReaderSelectionMenuItem: String, CaseIterable, Codable, Identifiable
         case .writeNote: return "写笔记"
         case .configureRole: return "角色"
         case .lookupDictionary: return "词典"
+        case .filterContent: return "净化"
+        case .searchInBook: return "搜索"
         }
     }
 
@@ -41,6 +45,8 @@ public enum ReaderSelectionMenuItem: String, CaseIterable, Codable, Identifiable
         case .writeNote: return "square.and.pencil"
         case .configureRole: return "person.wave.2"
         case .lookupDictionary: return "book"
+        case .filterContent: return "line.3.horizontal.decrease.circle"
+        case .searchInBook: return "magnifyingglass"
         }
     }
 
@@ -53,6 +59,8 @@ public enum ReaderSelectionMenuItem: String, CaseIterable, Codable, Identifiable
         case .writeNote: return "reader.selection.note"
         case .configureRole: return "reader.selection.role"
         case .lookupDictionary: return "reader.selection.dict"
+        case .filterContent: return "reader.selection.filter"
+        case .searchInBook: return "reader.selection.search"
         }
     }
 
@@ -65,6 +73,8 @@ public enum ReaderSelectionMenuItem: String, CaseIterable, Codable, Identifiable
         case .writeNote: return .writeNote
         case .configureRole: return .configureRole
         case .lookupDictionary: return .lookupDictionary
+        case .filterContent: return .filterContent
+        case .searchInBook: return .searchInBook
         }
     }
 
@@ -178,9 +188,12 @@ public struct ReaderSelectionMenuConfiguration: Codable, Equatable, Sendable {
         self = .default
     }
 
-    /// 按模式过滤实际可用项（新选区直接取启用项；已有划线排除「划线」，固定由菜单栏追加「删划线」）。
-    public func resolvedItems(for mode: ReaderSelectionMenuBar.Mode) -> [ReaderSelectionMenuItem] {
-        enabledItems.filter { $0.isAvailable(in: mode) }
+    /// 按模式及当前阅读器支持集合过滤实际可用项（新选区直接取启用项；已有划线排除「划线」，固定由菜单栏追加「删划线」）。
+    public func resolvedItems(
+        for mode: ReaderSelectionMenuBar.Mode,
+        supportedItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases)
+    ) -> [ReaderSelectionMenuItem] {
+        enabledItems.filter { supportedItems.contains($0) && $0.isAvailable(in: mode) }
     }
 
     public var summaryText: String {
@@ -371,6 +384,7 @@ private struct ReaderSelectionMenuPreviewBar: View {
     let configuration: ReaderSelectionMenuConfiguration
     let showsExistingAnnotation: Bool
 
+    @State private var containerWidth: CGFloat = 0
     @State private var actionsContentWidth: CGFloat = 0
     @State private var styleContentWidth: CGFloat = 0
 
@@ -393,30 +407,64 @@ private struct ReaderSelectionMenuPreviewBar: View {
 
     var body: some View {
         let items = configuration.resolvedItems(for: previewMode)
+        let itemsSignature = items.map(\.rawValue).joined(separator: ",") + (showsExistingAnnotation ? "|ann" : "|new")
         let naturalWidth = max(
             64,
             max(actionsContentWidth, showsExistingAnnotation ? styleContentWidth : 0)
         )
+        let resolvedWidth: CGFloat? = {
+            guard actionsContentWidth > 0 else { return nil }
+            if containerWidth > 0 {
+                return min(containerWidth, naturalWidth)
+            }
+            return naturalWidth
+        }()
+
         VStack(spacing: 0) {
             VStack(spacing: 6) {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 2) {
-                        ForEach(items) { item in
-                            previewActionButton(
-                                title: item.title(for: previewMode),
-                                systemImage: item.systemImage,
-                                tint: .white
-                            )
-                        }
-                        if showsExistingAnnotation {
-                            previewActionButton(
-                                title: "删划线",
-                                systemImage: "trash",
-                                tint: Color(red: 1.0, green: 0.48, blue: 0.44)
-                            )
-                        }
+                    actionsStrip(items: items)
+                        .frame(minWidth: resolvedWidth, alignment: .center)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+
+                if showsExistingAnnotation {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        styleStrip
+                            .frame(minWidth: resolvedWidth, alignment: .center)
                     }
-                    .padding(.horizontal, 10)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 8)
+            .frame(width: resolvedWidth)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color(white: 0.16, opacity: 0.96))
+            )
+            .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 4)
+            .animation(.easeInOut(duration: 0.18), value: resolvedWidth)
+
+            // 向下小三角箭头，模拟真实选字浮窗气泡指向。
+            TriangleDownShape()
+                .fill(Color(white: 0.16, opacity: 0.96))
+                .frame(width: 14, height: 7)
+        }
+        .frame(maxWidth: .infinity)
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: SelectionPreviewContainerWidthKey.self,
+                    value: floor(geo.size.width)
+                )
+            }
+        )
+        // 在 ScrollView 之外用固定自然尺寸测量按钮条与样式条的真实宽度，确保关闭任意项时宽度立即回缩。
+        .background(
+            ZStack {
+                actionsStrip(items: items)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .id(itemsSignature)
                     .background(
                         GeometryReader { geo in
                             Color.clear.preference(
@@ -425,44 +473,9 @@ private struct ReaderSelectionMenuPreviewBar: View {
                             )
                         }
                     )
-                }
-                .fixedSize(horizontal: false, vertical: true)
-
                 if showsExistingAnnotation {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            HStack(spacing: 7) {
-                                ForEach(BookHighlightColor.allCases, id: \.self) { color in
-                                    Circle()
-                                        .fill(color.swiftUIColor)
-                                        .frame(width: 20, height: 20)
-                                        .overlay(
-                                            Circle()
-                                                .strokeBorder(
-                                                    color == .terracotta ? Color.white : Color.white.opacity(0.3),
-                                                    lineWidth: color == .terracotta ? 2.2 : 1.0
-                                                )
-                                        )
-                                }
-                            }
-                            Rectangle()
-                                .fill(Color.white.opacity(0.22))
-                                .frame(width: 0.5, height: 16)
-                            HStack(spacing: 4) {
-                                ForEach(BookHighlightStyle.allCases, id: \.self) { style in
-                                    Text(style.title)
-                                        .font(.system(size: 11, weight: style == .wave ? .semibold : .regular))
-                                        .foregroundStyle(style == .wave ? Color.white : Color.white.opacity(0.68))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 4)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(style == .wave ? Color.white.opacity(0.18) : Color.clear)
-                                        )
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 10)
+                    styleStrip
+                        .fixedSize(horizontal: true, vertical: true)
                         .background(
                             GeometryReader { geo in
                                 Color.clear.preference(
@@ -471,22 +484,15 @@ private struct ReaderSelectionMenuPreviewBar: View {
                                 )
                             }
                         )
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(.vertical, 8)
-            .frame(maxWidth: naturalWidth > 64 ? naturalWidth : nil)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(white: 0.16, opacity: 0.96))
-            )
-            .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 4)
-
-            // 向下小三角箭头，模拟真实选字浮窗气泡指向。
-            TriangleDownShape()
-                .fill(Color(white: 0.16, opacity: 0.96))
-                .frame(width: 14, height: 7)
+            .hidden()
+            .allowsHitTesting(false)
+        )
+        .onPreferenceChange(SelectionPreviewContainerWidthKey.self) { width in
+            if width > 0, abs(containerWidth - width) > 0.5 {
+                containerWidth = width
+            }
         }
         .onPreferenceChange(SelectionPreviewActionsWidthKey.self) { width in
             if abs(actionsContentWidth - width) > 0.5 {
@@ -499,6 +505,62 @@ private struct ReaderSelectionMenuPreviewBar: View {
             }
         }
         .accessibilityIdentifier("reader.selectionMenu.previewBar")
+    }
+
+    private func actionsStrip(items: [ReaderSelectionMenuItem]) -> some View {
+        HStack(spacing: 2) {
+            ForEach(items) { item in
+                previewActionButton(
+                    title: item.title(for: previewMode),
+                    systemImage: item.systemImage,
+                    tint: .white
+                )
+            }
+            if showsExistingAnnotation {
+                previewActionButton(
+                    title: "删划线",
+                    systemImage: "trash",
+                    tint: Color(red: 1.0, green: 0.48, blue: 0.44)
+                )
+            }
+        }
+        .padding(.horizontal, 10)
+    }
+
+    private var styleStrip: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 7) {
+                ForEach(BookHighlightColor.allCases, id: \.self) { color in
+                    Circle()
+                        .fill(color.swiftUIColor)
+                        .frame(width: 20, height: 20)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    color == .terracotta ? Color.white : Color.white.opacity(0.3),
+                                    lineWidth: color == .terracotta ? 2.2 : 1.0
+                                )
+                        )
+                }
+            }
+            Rectangle()
+                .fill(Color.white.opacity(0.22))
+                .frame(width: 0.5, height: 16)
+            HStack(spacing: 4) {
+                ForEach(BookHighlightStyle.allCases, id: \.self) { style in
+                    Text(style.title)
+                        .font(.system(size: 11, weight: style == .wave ? .semibold : .regular))
+                        .foregroundStyle(style == .wave ? Color.white : Color.white.opacity(0.68))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(style == .wave ? Color.white.opacity(0.18) : Color.clear)
+                        )
+                }
+            }
+        }
+        .padding(.horizontal, 10)
     }
 
     private func previewActionButton(title: String, systemImage: String, tint: Color) -> some View {
@@ -526,6 +588,13 @@ private struct TriangleDownShape: Shape {
         path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
         path.closeSubpath()
         return path
+    }
+}
+
+private struct SelectionPreviewContainerWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
     }
 }
 

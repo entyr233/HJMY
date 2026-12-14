@@ -73,6 +73,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
     var onSwipeUpExit: () -> Void = {}
     var allowsCustomSwipeGestures: Bool = false
     var supportedCustomSwipeActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
+    var supportedSelectionMenuItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases)
     var onCustomSwipeGesture: (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void = { _, _ in }
     var onSwipeHintChange: (ReaderSwipeGestureHintState?) -> Void = { _ in }
     var onReadFromSelection: ((ReaderRoleSelection, String) -> Void)? = nil
@@ -143,6 +144,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         onSwipeUpExit: @escaping () -> Void = {},
         allowsCustomSwipeGestures: Bool = false,
         supportedCustomSwipeActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases),
+        supportedSelectionMenuItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases),
         onCustomSwipeGesture: @escaping (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void = { _, _ in },
         onSwipeHintChange: @escaping (ReaderSwipeGestureHintState?) -> Void = { _ in },
         onReadFromSelection: ((ReaderRoleSelection, String) -> Void)? = nil,
@@ -212,6 +214,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         self.onSwipeUpExit = onSwipeUpExit
         self.allowsCustomSwipeGestures = allowsCustomSwipeGestures
         self.supportedCustomSwipeActions = supportedCustomSwipeActions
+        self.supportedSelectionMenuItems = supportedSelectionMenuItems
         self.onCustomSwipeGesture = onCustomSwipeGesture
         self.onSwipeHintChange = onSwipeHintChange
         self.onReadFromSelection = onReadFromSelection
@@ -465,6 +468,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         host.allowsSwipeUpExit = allowsSwipeUpExit
         host.allowsCustomSwipeGestures = allowsCustomSwipeGestures
         host.supportedCustomSwipeActions = supportedCustomSwipeActions
+        host.supportedSelectionMenuItems = supportedSelectionMenuItems
         host.pageInfoVisibility = pageInfoVisibility
         host.widgetInsets = widgetInsets
         host.pageInfoSnapshot = pageInfoSnapshot

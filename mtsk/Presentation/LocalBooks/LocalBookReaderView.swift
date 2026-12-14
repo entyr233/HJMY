@@ -53,6 +53,14 @@ struct LocalBookReaderView: View {
     @State private var catalogSegment = 0
     @State private var catalogSearch = ""
     @State private var catalogChapters: [ChapterItem] = []
+    @State private var bookmarks: [BookmarkEntry] = []
+    @State private var isBookmarked = false
+    @State private var contentFilterRevision = ReaderContentFilterSnapshot.shared.currentRevision
+    private struct LocalSelectionFilterDraft: Identifiable {
+        let id = UUID()
+        let pattern: String
+    }
+    @State private var selectionFilterDraft: LocalSelectionFilterDraft?
     @State private var brightness = Double(UIScreen.main.brightness)
     @State private var navigationRevision = 0
     @State private var visiblePage = 0
@@ -227,7 +235,7 @@ struct LocalBookReaderView: View {
                 }
                 if barsVisible && panel == nil {
                     TextReaderChromeSurface(
-                        supportedActions: Self.supportedCustomSwipeActions,
+                        supportedActions: supportedLocalCustomSwipeActions,
                         onHideChrome: { setBars(false) },
                         onSwipeHintChange: updateSwipeGestureHint
                     ) { direction, action in
@@ -374,6 +382,15 @@ struct LocalBookReaderView: View {
         .onAppear { catalogChapters = makeCatalogChapters() }
         .task(id: book.id) {
             await annotationController.load(bookID: annotationBookID, repository: container.bookAnnotationRepository)
+            await loadLocalBookmarks()
+        }
+        .onChangeCompat(of: chapter) { _ in
+            syncLocalBookmarkStatus()
+        }
+        .onChangeCompat(of: panel == .contents) { isCatalogOpen in
+            if isCatalogOpen && book.format != .pdf {
+                Task { await loadLocalBookmarks() }
+            }
         }
         .onChangeCompat(of: pdf != nil) { _ in catalogChapters = makeCatalogChapters() }
         .task(id: retryRevision) {
@@ -561,7 +578,7 @@ struct LocalBookReaderView: View {
                 ReaderSwipeGestureEditor(
                     showsDoneButton: true,
                     allowsSourceSwitch: false,
-                    allowsBookmark: false,
+                    allowsBookmark: book.format != .pdf,
                     onBackToInteraction: {
                         showsSwipeGestureEditor = false
                         open(.interaction)
@@ -571,6 +588,24 @@ struct LocalBookReaderView: View {
                         tutorialPresented = true
                     }
                 )
+            }
+        }
+        .sheet(item: $selectionFilterDraft) { draft in
+            ReaderFilterRuleEditorSheet(
+                initialRule: nil,
+                currentBook: localFilterBookScope,
+                prefilledPattern: draft.pattern,
+                defaultToCurrentBook: true
+            ) { rule in
+                let saved = ReaderContentFilterStore.shared.update { config in
+                    config.rules.insert(rule, at: 0)
+                }
+                if saved {
+                    contentFilterRevision = ReaderContentFilterSnapshot.shared.currentRevision
+                    annotationController.notify("已添加净化规则")
+                } else {
+                    annotationController.notify("规则数量已达上限")
+                }
             }
         }
         .sheet(isPresented: $showsTapZoneEditor) {
@@ -940,7 +975,8 @@ struct LocalBookReaderView: View {
             bookID: LocalBookReadAloudSource.bookID(for: book), chapterID: localChapterID(chapter),
             chapterIndex: chapter, chapterURL: content.path, chapterSourceID: "local",
             bookTitle: book.title, chapterTitle: title,
-            text: content.text, contentRevision: content.contentRevision(bookID: book.id, textTransform: preferences.fanjianMode, retry: retryRevision),
+            text: filteredLocalText(content.text),
+            contentRevision: localChapterContentRevision(content),
             attributedText: nil, adjacentPageCandidates: adjacentCandidates,
             initialPage: visiblePage, initialTextOffset: restoredNativeOffset(in: content), jumpToLastPage: jumpToLastPage,
             gesturesEnabled: panel == nil, fontName: preferences.fontName,
@@ -1031,7 +1067,8 @@ struct LocalBookReaderView: View {
             isViewportReady: hasMeasuredViewport,
             defersAdjacentPagination: preferences.isAdjustingTypography,
             allowsCustomSwipeGestures: allowsCustomLocalSwipeGestures,
-            supportedCustomSwipeActions: Self.supportedCustomSwipeActions,
+            supportedCustomSwipeActions: supportedLocalCustomSwipeActions,
+            supportedSelectionMenuItems: supportedLocalSelectionMenuItems,
             onCustomSwipeGesture: { direction, action in
                 guard allowsCustomLocalSwipeGestures else { return }
                 handleCustomSwipeGesture(direction, action: action)
@@ -1047,6 +1084,12 @@ struct LocalBookReaderView: View {
             },
             annotations: annotationController.annotations,
             onSelectionAction: { context, chapterText in
+                if context.action == .filterContent {
+                    let trimmed = context.selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, book.format != .pdf else { return }
+                    selectionFilterDraft = LocalSelectionFilterDraft(pattern: trimmed)
+                    return
+                }
                 annotationController.handleSelectionAction(
                     context,
                     chapterText: chapterText,
@@ -1087,8 +1130,8 @@ struct LocalBookReaderView: View {
             let item = ChapterItem(sourceID: "local", title: book.format == .pdf ? "第 \(index + 1) 页" : book.chapters[index].title,
                 url: content.path, bookUrl: book.id, index: index)
             return .init(id: localChapterID(index), bookID: LocalBookReadAloudSource.bookID(for: book), chapter: item,
-                chapterIndex: index, contentRevision: content.contentRevision(bookID: book.id, textTransform: preferences.fanjianMode, retry: retryRevision),
-                sourceID: "local", finalURL: nil, cleanContent: content.mediaHTML, nativeDisplayText: content.text, nativeChapterID: localChapterID(index))
+                chapterIndex: index, contentRevision: localChapterContentRevision(content),
+                sourceID: "local", finalURL: nil, cleanContent: content.mediaHTML, nativeDisplayText: filteredLocalText(content.text), nativeChapterID: localChapterID(index))
         }
     }
     private func receivePage(_ selection: ReaderVisiblePageSelection) {
@@ -1556,10 +1599,10 @@ struct LocalBookReaderView: View {
                 visibleChapterID: currentCatalogChapterID, bookID: LocalBookReadAloudSource.bookID(for: book),
                 sourceID: "", speech: speechSession.activeChapterPosition, followsSpeech: followsSpeech,
                 chapters: catalogChapters), cachedChapterIDs: Set(catalogChapters.map(\.id)),
-            bookmarks: [], showsBookmarks: false, isLoading: book.format == .pdf && pdf == nil,
+            bookmarks: bookmarks, showsBookmarks: book.format != .pdf, isLoading: book.format == .pdf && pdf == nil,
             errorMessage: loadingError, continuationTitle: nil,
             isReversed: $catalogReversed, selectedSegment: $catalogSegment, searchText: $catalogSearch,
-            onClose: closeCatalogToReading, onSelectChapter: selectCatalogChapter, onSelectBookmark: { _ in },
+            onClose: closeCatalogToReading, onSelectChapter: selectCatalogChapter, onSelectBookmark: jumpToLocalBookmark,
             onRefresh: nil, onSwitchSource: nil,
             conversionMode: preferences.fanjianMode,
             annotations: annotationController.annotations,
@@ -1574,6 +1617,9 @@ struct LocalBookReaderView: View {
                         onToast: { _ in }
                     )
                 }
+            },
+            onDeleteBookmark: { bookmark in
+                deleteLocalBookmark(bookmark)
             },
             onExportAnnotations: exportAnnotations)
         }
@@ -1825,9 +1871,161 @@ struct LocalBookReaderView: View {
             finishBackgroundTask()
         }
     }
-    private static let supportedCustomSwipeActions: Set<ReaderSwipeGestureAction> = [
-        .exitReader, .openCatalog, .toggleNightMode, .toggleReadAloud, .toggleMenu
-    ]
+    private var localFilterBookScope: ReaderFilterBookScope? {
+        guard book.format != .pdf else { return nil }
+        return ReaderFilterBookScope(
+            sourceID: "local",
+            context: [
+                "bookName": book.title,
+                "author": book.author ?? "",
+                "bookUrl": book.id
+            ]
+        )
+    }
+
+    private func filteredLocalText(_ raw: String) -> String {
+        guard book.format != .pdf, !raw.isEmpty else { return raw }
+        let filter = ReaderContentFilterSnapshot.shared.snapshot.filter.forBook(localFilterBookScope)
+        guard filter.isActive else { return raw }
+        return filter.apply(to: raw)
+    }
+
+    private func localChapterContentRevision(_ content: LocalBookPublicationChapter) -> String {
+        let base = content.contentRevision(
+            bookID: book.id,
+            textTransform: preferences.fanjianMode,
+            retry: retryRevision
+        )
+        guard book.format != .pdf else { return base }
+        return "\(base)-f\(contentFilterRevision)"
+    }
+
+    private var supportedLocalSelectionMenuItems: Set<ReaderSelectionMenuItem> {
+        var items = Set(ReaderSelectionMenuItem.allCases)
+        items.remove(.searchInBook)
+        if book.format == .pdf {
+            items.remove(.filterContent)
+        }
+        return items
+    }
+
+    private var supportedLocalCustomSwipeActions: Set<ReaderSwipeGestureAction> {
+        var actions: Set<ReaderSwipeGestureAction> = [
+            .exitReader, .openCatalog, .toggleNightMode, .toggleReadAloud, .toggleMenu
+        ]
+        if book.format != .pdf {
+            actions.insert(.toggleBookmark)
+        }
+        return actions
+    }
+
+    private var currentLocalBookmarkChapterURL: String {
+        paging.chapters[chapter]?.path
+            ?? book.chapters[safeLocal: chapter]?.path
+            ?? "local-chapter-\(chapter)"
+    }
+
+    private func loadLocalBookmarks() async {
+        guard book.format != .pdf else { return }
+        let entries = (try? await container.bookmarkRepository.fetch(bookID: annotationBookID)) ?? []
+        await MainActor.run {
+            bookmarks = entries
+            syncLocalBookmarkStatus()
+        }
+    }
+
+    private func syncLocalBookmarkStatus() {
+        guard book.format != .pdf else {
+            isBookmarked = false
+            return
+        }
+        let currentURL = currentLocalBookmarkChapterURL
+        isBookmarked = bookmarks.contains { $0.chapterURL == currentURL }
+    }
+
+    private func toggleLocalBookmark() {
+        guard book.format != .pdf else { return }
+        let chapterURL = currentLocalBookmarkChapterURL
+        let chapterTitle = title
+        let pageIndex = max(visiblePage, 0)
+        let wasBookmarked = isBookmarked
+        isBookmarked.toggle()
+        Task {
+            do {
+                if wasBookmarked {
+                    try await container.bookmarkRepository.remove(
+                        bookID: annotationBookID,
+                        chapterURL: chapterURL
+                    )
+                    await loadLocalBookmarks()
+                    await MainActor.run { annotationController.notify("已移除书签") }
+                } else {
+                    try await container.bookmarkRepository.save(
+                        ReaderBookmarkController.makeEntry(
+                            bookID: annotationBookID,
+                            bookTitle: book.title,
+                            chapterURL: chapterURL,
+                            chapterTitle: chapterTitle,
+                            pageIndex: pageIndex
+                        )
+                    )
+                    await loadLocalBookmarks()
+                    await MainActor.run { annotationController.notify("已添加书签") }
+                }
+            } catch {
+                await MainActor.run {
+                    isBookmarked = wasBookmarked
+                    annotationController.notify("书签保存失败：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func deleteLocalBookmark(_ bookmark: BookmarkEntry) {
+        Task {
+            do {
+                try await container.bookmarkRepository.remove(
+                    bookID: annotationBookID,
+                    chapterURL: bookmark.chapterURL
+                )
+                await loadLocalBookmarks()
+                await MainActor.run { annotationController.notify("已移除书签") }
+            } catch {
+                await MainActor.run {
+                    annotationController.notify("书签删除失败：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func jumpToLocalBookmark(_ bookmark: BookmarkEntry) {
+        followsSpeech = false
+        let targetIndex: Int? = {
+            if let idx = book.chapters.firstIndex(where: { $0.path == bookmark.chapterURL }) {
+                return idx
+            }
+            if bookmark.chapterURL.hasPrefix("local-chapter-"),
+               let parsed = Int(bookmark.chapterURL.dropFirst("local-chapter-".count)),
+               (0..<chapterCount).contains(parsed) {
+                return parsed
+            }
+            if let item = catalogChapters.first(where: { $0.url == bookmark.chapterURL }),
+               (0..<chapterCount).contains(item.index) {
+                return item.index
+            }
+            return nil
+        }()
+        guard let targetIndex else {
+            annotationController.notify("书签章节不存在")
+            return
+        }
+        goToChapter(targetIndex)
+        if !usesOriginalEPUB {
+            visiblePage = max(bookmark.pageIndex, 0)
+        }
+        catalogSearch = ""
+        closeCatalogToReading()
+    }
 
     private var allowsCustomLocalSwipeGestures: Bool {
         !barsVisible && panel == nil && !usesOriginalEPUB && !isClosingEPUB
@@ -1837,7 +2035,7 @@ struct LocalBookReaderView: View {
         let isPlayingCurrentBook = speechSession.readAloudBookID == LocalBookReadAloudSource.bookID(for: book)
             && speechSession.isPlaying
         return ReaderSwipeActionContext(
-            isBookmarked: false,
+            isBookmarked: isBookmarked,
             isDarkMode: theme.isDark,
             isMenuVisible: barsVisible,
             willPauseReadAloud: isPlayingCurrentBook,
@@ -1855,7 +2053,7 @@ struct LocalBookReaderView: View {
     }
 
     private func handleCustomSwipeGesture(_ direction: ReaderSwipeDirection, action: ReaderSwipeGestureAction) {
-        guard Self.supportedCustomSwipeActions.contains(action) else { return }
+        guard supportedLocalCustomSwipeActions.contains(action) else { return }
         let alreadyBuzzed = didFireSwipeThresholdHaptic
         didFireSwipeThresholdHaptic = false
         if !alreadyBuzzed {
@@ -1864,6 +2062,8 @@ struct LocalBookReaderView: View {
         switch action {
         case .exitReader:
             finish()
+        case .toggleBookmark:
+            toggleLocalBookmark()
         case .openCatalog:
             open(.contents)
         case .toggleNightMode:
@@ -1876,7 +2076,7 @@ struct LocalBookReaderView: View {
             }
         case .toggleMenu:
             setBars(!barsVisible)
-        case .none, .toggleBookmark, .openSourceSwitch:
+        case .none, .openSourceSwitch:
             break
         }
     }

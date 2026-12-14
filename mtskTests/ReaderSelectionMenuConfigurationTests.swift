@@ -3,7 +3,7 @@ import XCTest
 @testable import mtsk
 
 final class ReaderSelectionMenuConfigurationTests: XCTestCase {
-    func testDefaultConfigurationEnablesAllSevenItemsInOriginalOrder() {
+    func testDefaultConfigurationEnablesAllNineItemsInOriginalOrder() {
         let config = ReaderSelectionMenuConfiguration.default
         XCTAssertEqual(config.enabledItems, [
             .readFromHere,
@@ -12,7 +12,9 @@ final class ReaderSelectionMenuConfigurationTests: XCTestCase {
             .share,
             .writeNote,
             .configureRole,
-            .lookupDictionary
+            .lookupDictionary,
+            .filterContent,
+            .searchInBook
         ])
         XCTAssertTrue(config.isDefault)
     }
@@ -70,7 +72,7 @@ final class ReaderSelectionMenuConfigurationTests: XCTestCase {
         XCTAssertFalse(decoded.isEnabled(.underline))
         XCTAssertTrue(decoded.isEnabled(.readFromHere))
 
-        // 显式全部 7 项均为 false 时，自动兜底保留第 1 项为启用
+        // 显式全部 9 项均为 false 时，自动兜底保留第 1 项为启用
         let allFalseJSON = """
         {
           "entries": [
@@ -80,7 +82,9 @@ final class ReaderSelectionMenuConfigurationTests: XCTestCase {
             { "item": "share", "isEnabled": false },
             { "item": "writeNote", "isEnabled": false },
             { "item": "configureRole", "isEnabled": false },
-            { "item": "lookupDictionary", "isEnabled": false }
+            { "item": "lookupDictionary", "isEnabled": false },
+            { "item": "filterContent", "isEnabled": false },
+            { "item": "searchInBook", "isEnabled": false }
           ]
         }
         """
@@ -108,19 +112,28 @@ final class ReaderSelectionMenuConfigurationTests: XCTestCase {
             .readFromHere,
             .copy,
             .writeNote,
-            .configureRole
+            .configureRole,
+            .filterContent,
+            .searchInBook
         ])
         XCTAssertFalse(resolved.contains(.underline))
         XCTAssertEqual(ReaderSelectionMenuItem.writeNote.title(for: .existingAnnotation(annotation)), "改笔记")
+
+        // 本地书过滤掉不支持的「搜索」，保留「净化」
+        var localSupported = Set(ReaderSelectionMenuItem.allCases)
+        localSupported.remove(.searchInBook)
+        let localResolved = config.resolvedItems(for: .newSelection, supportedItems: localSupported)
+        XCTAssertTrue(localResolved.contains(.filterContent))
+        XCTAssertFalse(localResolved.contains(.searchInBook))
     }
 
     @MainActor
     func testSelectionMenuBarRendersSingleScrollableRowAndAdaptiveWidth() {
-        let container = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         let anchor = CGRect(x: 80, y: 260, width: 160, height: 24)
         let bar = ReaderSelectionMenuBar()
 
-        // 1. 全部 7 项在 320pt 窄屏上一次性单行渲染（无翻页箭头），超出容器时允许横向滚动
+        // 1. 全部 9 项在 390pt 标准屏上一次性单行渲染（无翻页箭头），超出容器时允许横向滚动
         bar.present(
             mode: .newSelection,
             around: anchor,
@@ -135,7 +148,9 @@ final class ReaderSelectionMenuConfigurationTests: XCTestCase {
             "reader.selection.share",
             "reader.selection.note",
             "reader.selection.role",
-            "reader.selection.dict"
+            "reader.selection.dict",
+            "reader.selection.filter",
+            "reader.selection.search"
         ])
         XCTAssertTrue(bar.isActionRowScrollable)
         XCTAssertTrue(bar.isStyleRowHidden)
