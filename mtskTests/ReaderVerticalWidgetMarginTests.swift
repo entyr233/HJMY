@@ -238,6 +238,7 @@ final class ReaderVerticalWidgetMarginTests: XCTestCase {
             bodyText: Array(repeating: "晨雾漫过青石板路，远山轮廓渐明，窗前茶香微浮。", count: 25).joined(separator: "\n\n"),
             mediaHTML: nil,
             textOffset: 0,
+            isSampleContent: false,
             referenceViewportSize: referenceSize,
             referenceSafeAreaInsets: dynamicIslandSafeArea,
             theme: theme,
