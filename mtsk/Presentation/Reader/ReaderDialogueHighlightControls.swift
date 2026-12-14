@@ -23,14 +23,16 @@ struct ReaderDialogueHighlightControls: View {
         let hasOverride = preferences.hasDialogueHighlightOverride(for: bookID)
         let swatches = settings.mode == .solid ? settings.colors.prefix(1) : settings.colors[...]
         return VStack(spacing: 4) {
-            Picker(selection: $scope) {
-                Text("全局默认", tableName: "DialogueHighlight").tag(Scope.global)
-                Text("本书", tableName: "DialogueHighlight").tag(Scope.book)
-            } label: {
-                Text("对话高亮范围", tableName: "DialogueHighlight")
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("reader.dialogueHighlight.scope")
+            AppSegmentedControl(
+                options: [
+                    (Scope.global, String(localized: "全局默认", table: "DialogueHighlight")),
+                    (Scope.book, String(localized: "本书", table: "DialogueHighlight"))
+                ],
+                selection: $scope,
+                style: .readerChrome,
+                height: 34,
+                accessibilityIdentifier: "reader.dialogueHighlight.scope"
+            )
 
             if editingScope == .global {
                 scopeHint(Text("未单独设置的书籍使用此设置", tableName: "DialogueHighlight"))
@@ -73,19 +75,21 @@ struct ReaderDialogueHighlightControls: View {
                 .tint(ReaderSettingsStyle.accent)
                 .accessibilityIdentifier("reader.dialogueHighlight.includesQuotationMarks")
 
-                Picker(selection: Binding(
-                    get: { settings.mode },
-                    set: { mode in update(in: editingScope) { $0.mode = mode } }
-                )) {
-                    Text("单色", tableName: "DialogueHighlight").tag(ReaderDialogueHighlightSettings.Mode.solid)
-                    Text("逐句换色", tableName: "DialogueHighlight").tag(ReaderDialogueHighlightSettings.Mode.alternating)
-                    Text("混合色", tableName: "DialogueHighlight").tag(ReaderDialogueHighlightSettings.Mode.mixed)
-                    Text("渐变色", tableName: "DialogueHighlight").tag(ReaderDialogueHighlightSettings.Mode.gradient)
-                } label: {
-                    Text("配色方式", tableName: "DialogueHighlight")
-                }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("reader.dialogueHighlight.mode")
+                AppSegmentedControl(
+                    options: [
+                        (ReaderDialogueHighlightSettings.Mode.solid, String(localized: "单色", table: "DialogueHighlight")),
+                        (ReaderDialogueHighlightSettings.Mode.alternating, String(localized: "逐句换色", table: "DialogueHighlight")),
+                        (ReaderDialogueHighlightSettings.Mode.mixed, String(localized: "混合色", table: "DialogueHighlight")),
+                        (ReaderDialogueHighlightSettings.Mode.gradient, String(localized: "渐变色", table: "DialogueHighlight"))
+                    ],
+                    selection: Binding(
+                        get: { settings.mode },
+                        set: { mode in update(in: editingScope) { $0.mode = mode } }
+                    ),
+                    style: .readerChrome,
+                    height: 34,
+                    accessibilityIdentifier: "reader.dialogueHighlight.mode"
+                )
 
                 preview(for: settings)
                     .padding(.horizontal, 10)

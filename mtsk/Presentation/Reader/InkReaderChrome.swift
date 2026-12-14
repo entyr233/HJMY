@@ -100,44 +100,19 @@ struct InkReaderSection<Content: View>: View {
     }
 }
 
-/// 新版分段控件（深色）：一条圆角轨道，选中段浮起一枚浅色滑块。
+/// 新版分段控件（深色）：统一复用 `AppSegmentedControl(.readerChrome)`。
 struct InkReaderSegmented<Value: Hashable>: View {
     let options: [(value: Value, title: String)]
     let selection: Value
     let onSelect: (Value) -> Void
 
-    @Namespace private var thumb
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(options, id: \.value) { option in
-                let isSelected = option.value == selection
-                Button {
-                    guard !isSelected else { return }
-                    AppHaptics.selection()
-                    withAnimation(reduceMotion ? nil : InkReader.selectSpring) { onSelect(option.value) }
-                } label: {
-                    Text(option.title)
-                        .appChromeFont(size: 14.5, weight: isSelected ? .semibold : .regular)
-                        .foregroundStyle(isSelected ? InkReader.text : InkReader.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background {
-                            if isSelected {
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .fill(InkReader.fillStrong)
-                                    .padding(3)
-                                    .matchedGeometryEffect(id: "thumb", in: thumb)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
-        }
-        .frame(height: 40)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(InkReader.fill))
+        AppSegmentedControl(
+            options: options,
+            selection: Binding(get: { selection }, set: { onSelect($0) }),
+            style: .readerChrome,
+            height: 40
+        )
     }
 }
 

@@ -643,28 +643,14 @@ struct ReaderUnifiedTypographyEditorView: View {
         HStack(spacing: 8) {
             Spacer(minLength: 0)
 
-            ForEach(ReaderLivePreviewMode.allCases) { mode in
-                let isSelected = previewMode == mode
-                Button {
-                    AppHaptics.light()
-                    previewMode = mode
-                } label: {
-                    Text(mode.title)
-                        .appChromeFont(size: 13, weight: isSelected ? .semibold : .regular)
-                        .foregroundStyle(isSelected ? chromeAccent : chromeTextSecondary)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 32)
-                        .background(
-                            Capsule()
-                                .fill(isSelected ? chromeAccent.opacity(0.16) : Color.clear)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityIdentifier("reader.typographyEditor.mode.\(mode.rawValue)")
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
+            AppSegmentedControl(
+                options: ReaderLivePreviewMode.allCases.map { ($0, $0.title) },
+                selection: $previewMode,
+                style: .readerChrome,
+                height: 32,
+                segmentAccessibilityIdentifier: { "reader.typographyEditor.mode.\($0.rawValue)" }
+            )
+            .frame(width: 132)
 
             Button {
                 guard inputCoordinator.commitActiveField() else {

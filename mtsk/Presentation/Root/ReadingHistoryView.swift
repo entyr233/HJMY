@@ -72,15 +72,15 @@ struct ReadingHistoryView: View {
                     }
 
                     Section {
-                        Picker("足迹筛选", selection: $viewModel.filter) {
-                            ForEach(ReadingHistoryFilter.allCases) { option in
-                                Text(option.title).tag(option)
-                            }
-                        }
-                        .pickerStyle(.segmented)
+                        AppSegmentedControl(
+                            options: ReadingHistoryFilter.allCases.map { ($0, $0.title) },
+                            selection: $viewModel.filter,
+                            style: .surface,
+                            height: 34,
+                            accessibilityIdentifier: "readingHistory.filter"
+                        )
                         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                         .listRowBackground(Color.clear)
-                        .accessibilityIdentifier("readingHistory.filter")
                     }
 
                     if viewModel.sections.isEmpty {

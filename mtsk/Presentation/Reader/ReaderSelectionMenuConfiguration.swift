@@ -257,13 +257,13 @@ struct ReaderSelectionMenuEditorView: View {
         List {
             Section {
                 VStack(spacing: 12) {
-                    Picker("预览模式", selection: $previewMode) {
-                        ForEach(PreviewMode.allCases, id: \.self) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("reader.selectionMenu.previewMode")
+                    AppSegmentedControl(
+                        options: PreviewMode.allCases.map { ($0, $0.title) },
+                        selection: $previewMode,
+                        style: .surface,
+                        height: 32,
+                        accessibilityIdentifier: "reader.selectionMenu.previewMode"
+                    )
 
                     ReaderSelectionMenuPreviewBar(
                         configuration: configuration,

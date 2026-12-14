@@ -14,11 +14,11 @@ struct ReaderContentFilterView: View {
     private enum RulePurpose: CaseIterable {
         case all, cleaning, replacement
 
-        var title: LocalizedStringKey {
+        var title: String {
             switch self {
-            case .all: "全部"
-            case .cleaning: "净化"
-            case .replacement: "文字替换"
+            case .all: String(localized: "全部")
+            case .cleaning: String(localized: "净化")
+            case .replacement: String(localized: "文字替换")
             }
         }
     }
@@ -221,13 +221,13 @@ struct ReaderContentFilterView: View {
             }
         }
         return Section {
-            Picker("规则用途", selection: $rulePurpose) {
-                ForEach(RulePurpose.allCases, id: \.self) { purpose in
-                    Text(purpose.title).tag(purpose)
-                }
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("reader.filter.purpose")
+            AppSegmentedControl(
+                options: RulePurpose.allCases.map { ($0, $0.title) },
+                selection: $rulePurpose,
+                style: .surface,
+                height: 34,
+                accessibilityIdentifier: "reader.filter.purpose"
+            )
 
             if rules.isEmpty {
                 Text("没有符合当前用途的规则。")

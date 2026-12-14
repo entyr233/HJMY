@@ -1265,8 +1265,9 @@ private struct ReaderScreen: View {
                         alignment: readerAlignment,
                         typography: readerTypography,
                         typesetStyle: readerPreferences.typesetStyle,
-                        dialogueHighlight: readerPreferences.effectiveDialogueHighlight(
-                            for: viewModel.bookID, allowed: allowsDialogueHighlight),
+                        dialogueHighlight: typographyEditorSession?.context.dialogueHighlight
+                            ?? readerPreferences.effectiveDialogueHighlight(
+                                for: viewModel.bookID, allowed: allowsDialogueHighlight),
                         pageTurnAnimationEnabled: readerPreferences.pageTurnAnimationEnabled,
                         pageInfoVisibility: pageInfoVisibility,
                         pageInfoSnapshot: pageInfoSnapshot,

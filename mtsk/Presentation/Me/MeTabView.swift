@@ -2073,18 +2073,15 @@ struct CloudBackupPage: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-            Picker(
-                "恢复决策",
+            AppSegmentedControl(
+                options: WebDAVRestoreRecordDecision.allCases.map { ($0, $0.title) },
                 selection: Binding(
                     get: { viewModel.webDAVRestoreDecisions[detail.id] ?? .useGlobal },
                     set: { viewModel.setWebDAVRestoreDecision(recordKey: detail.id, decision: $0) }
-                )
-            ) {
-                ForEach(WebDAVRestoreRecordDecision.allCases) { decision in
-                    Text(decision.title).tag(decision)
-                }
-            }
-            .pickerStyle(.segmented)
+                ),
+                style: .surface,
+                height: 32
+            )
         }
         .padding(.vertical, AppSpacing.xSmall)
     }

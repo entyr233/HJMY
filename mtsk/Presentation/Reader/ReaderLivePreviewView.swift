@@ -431,13 +431,11 @@ struct ReaderLivePreviewView: View {
     @State private var inFlightRenderState: ReaderLivePreviewRenderState?
     @State private var latestOverlayLayout: ReaderViewportLayout?
     @State private var latestRequestID: UInt64 = 0
-    @State private var lastBackgroundScheduleNs: UInt64 = 0
     @State private var renderTask: Task<Void, Never>?
     @State private var userPanOffset: CGSize = .zero
     @GestureState private var activeDragTranslation: CGSize = .zero
 
-    private static let burstWindowNs: UInt64 = 120_000_000
-    private static let coalesceDebounceNs: UInt64 = 40_000_000
+    private static let coalesceDebounceNs: UInt64 = 50_000_000
 
     private var referenceSize: CGSize {
         ReaderLivePreviewContext.resolvedReferenceSize(
@@ -677,11 +675,7 @@ struct ReaderLivePreviewView: View {
         latestOverlayLayout = overlayLayout
         inFlightRenderState = nextState
 
-        let nowNs = DispatchTime.now().uptimeNanoseconds
-        let elapsedNs = nowNs >= lastBackgroundScheduleNs ? (nowNs - lastBackgroundScheduleNs) : UInt64.max
-        let shouldDebounce = renderedOutput != nil && elapsedNs <= Self.burstWindowNs
-        let debounceNs: UInt64 = shouldDebounce ? Self.coalesceDebounceNs : 0
-        lastBackgroundScheduleNs = nowNs
+        let debounceNs: UInt64 = renderedOutput != nil ? Self.coalesceDebounceNs : 0
 
         let config = makeTypesettingConfig()
         let text = context.bodyText

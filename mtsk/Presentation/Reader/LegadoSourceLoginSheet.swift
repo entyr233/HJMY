@@ -132,11 +132,15 @@ struct LegadoSourceLoginSheet: View {
                     emptyState
                 } else {
                     if rows.isEmpty == false && webRequest != nil {
-                        Picker("登录方式", selection: $mode) {
-                            Text("表单").tag(LoginMode.form)
-                            Text("网页").tag(LoginMode.web)
-                        }
-                        .pickerStyle(.segmented)
+                        AppSegmentedControl(
+                            options: [
+                                (LoginMode.form, String(localized: "表单")),
+                                (LoginMode.web, String(localized: "网页"))
+                            ],
+                            selection: $mode,
+                            style: .surface,
+                            height: 34
+                        )
                         .padding([.horizontal, .top], AppSpacing.standard)
                     }
 

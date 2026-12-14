@@ -1457,8 +1457,16 @@ final class ReaderPreferencesStore: ObservableObject {
         let freshDefaultProfile = ReaderBookAppearanceProfile(
             enabled: false,
             mode: defaultMode,
-            day: .init(themeIndex: day.storageIndex, layout: latestLayout),
-            night: .init(themeIndex: night.storageIndex, layout: latestLayout)
+            day: .init(
+                themeIndex: day.storageIndex,
+                customThemeID: appearance.customThemeID(for: day.storageIndex),
+                layout: latestLayout
+            ),
+            night: .init(
+                themeIndex: night.storageIndex,
+                customThemeID: appearance.customThemeID(for: night.storageIndex),
+                layout: latestLayout
+            )
         )
 
         let storedGlobal = loadGlobalAppearance()
@@ -1485,7 +1493,10 @@ final class ReaderPreferencesStore: ObservableObject {
         )
     }
 
-    func saveBookAppearance(_ draft: ReaderBookAppearanceDraft) async throws {
+    func saveBookAppearance(
+        _ draft: ReaderBookAppearanceDraft,
+        using appearance: ReaderAppearanceLibrary? = nil
+    ) async throws {
         try await bookAppearanceGate?.requireResolved(.readerBookAppearance)
         try Task.checkCancellation()
         if let bookID = draft.bookID {
@@ -1498,17 +1509,20 @@ final class ReaderPreferencesStore: ObservableObject {
             throw ReaderAppearanceError.invalid("全局阅读方案已更新，请关闭后重新打开。")
         }
 
+        let resolvedAppearance = appearance ?? (defaults === UserDefaults.standard ? .shared : nil)
         var didMutate = false
         if draft.globalProfile != draft.globalProfileAtOpen,
            (draft.globalProfileAtOpen != nil || draft.globalProfile.enabled) {
-            try storeGlobalAppearance(draft.globalProfile)
+            let stampedGlobal = Self.stampingCustomThemeIDs(on: draft.globalProfile, using: resolvedAppearance)
+            try storeGlobalAppearance(stampedGlobal)
             didMutate = true
         }
 
         if let bookID = draft.bookID,
            draft.bookProfile != draft.bookProfileAtOpen,
            (draft.bookProfileAtOpen != nil || draft.bookProfile.enabled) {
-            try storeBookAppearance(draft.bookProfile, for: bookID)
+            let stampedBook = Self.stampingCustomThemeIDs(on: draft.bookProfile, using: resolvedAppearance)
+            try storeBookAppearance(stampedBook, for: bookID)
             didMutate = true
         }
 
@@ -1522,9 +1536,58 @@ final class ReaderPreferencesStore: ObservableObject {
         guard let isDark = bookAppearanceIsDark else { return false }
         updateBookAppearance {
             $0[selected.isDark].themeIndex = selected.storageIndex
+            $0[selected.isDark].customThemeID = selected.isCustom ? selected.id : nil
             if selected.isDark != isDark { $0.mode = selected.isDark ? .night : .day }
         }
         return true
+    }
+
+    static func stampingCustomThemeIDs(
+        on profile: ReaderBookAppearanceProfile,
+        using appearance: ReaderAppearanceLibrary?
+    ) -> ReaderBookAppearanceProfile {
+        var resolved = profile
+        func stamp(_ variant: inout ReaderBookAppearanceProfile.Variant) {
+            if variant.themeIndex >= 0 {
+                variant.customThemeID = nil
+            } else if let matchedID = appearance?.customThemeID(for: variant.themeIndex) {
+                variant.customThemeID = matchedID
+            }
+        }
+        stamp(&resolved.day)
+        stamp(&resolved.night)
+        return resolved
+    }
+
+    static func reconcileGlobalAppearanceForRestore(
+        _ profile: ReaderBookAppearanceProfile,
+        using appearance: ReaderAppearanceLibrary?
+    ) -> (profile: ReaderBookAppearanceProfile, fallback: BackupGlobalAppearanceRestoreFallback) {
+        var resolved = profile
+        var fallback = BackupGlobalAppearanceRestoreFallback()
+
+        func reconcile(_ variant: inout ReaderBookAppearanceProfile.Variant, isDark: Bool) -> Bool {
+            if variant.themeIndex >= 0 {
+                variant.customThemeID = nil
+                return false
+            }
+            if let customID = variant.customThemeID,
+               let matched = appearance?.importedTheme(matchingCustomThemeID: customID),
+               matched.option.isDark == isDark {
+                variant.themeIndex = matched.storageIndex
+                variant.customThemeID = matched.id.uuidString
+                return false
+            }
+            variant.themeIndex = isDark
+                ? ReaderAppearanceLibrary.defaultNightFallbackThemeIndex
+                : ReaderAppearanceLibrary.defaultDayFallbackThemeIndex
+            variant.customThemeID = nil
+            return true
+        }
+
+        fallback.dayFellBack = reconcile(&resolved.day, isDark: false)
+        fallback.nightFellBack = reconcile(&resolved.night, isDark: true)
+        return (resolved, fallback)
     }
 
     func toggleBookAppearance() -> Bool {

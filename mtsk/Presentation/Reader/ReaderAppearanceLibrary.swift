@@ -277,6 +277,17 @@ final class ReaderAppearanceLibrary: ObservableObject {
         themes.first(where: { $0.storageIndex == index })?.option ?? .option(forStorageIndex: index)
     }
 
+    func customThemeID(for index: Int) -> String? {
+        guard index < 0 else { return nil }
+        return themes.first(where: { $0.storageIndex == index })?.id.uuidString
+    }
+
+    func importedTheme(matchingCustomThemeID rawID: String) -> ReaderImportedTheme? {
+        let normalized = rawID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return nil }
+        return themes.first(where: { $0.id.uuidString.lowercased() == normalized })
+    }
+
     private var wallpaperGate: PremiumGate? { premiumGateOverride ?? PremiumGate.current }
 
     func requireWallpaperAccess() async throws {
@@ -806,10 +817,12 @@ final class ReaderAppearanceLibrary: ObservableObject {
             var changed = false
             if global.day.themeIndex == target {
                 global.day.themeIndex = Self.defaultDayFallbackThemeIndex
+                global.day.customThemeID = nil
                 changed = true
             }
             if global.night.themeIndex == target {
                 global.night.themeIndex = Self.defaultNightFallbackThemeIndex
+                global.night.customThemeID = nil
                 changed = true
             }
             if changed {
@@ -830,10 +843,12 @@ final class ReaderAppearanceLibrary: ObservableObject {
             var changed = false
             if profile.day.themeIndex == target {
                 profile.day.themeIndex = Self.defaultDayFallbackThemeIndex
+                profile.day.customThemeID = nil
                 changed = true
             }
             if profile.night.themeIndex == target {
                 profile.night.themeIndex = Self.defaultNightFallbackThemeIndex
+                profile.night.customThemeID = nil
                 changed = true
             }
             if changed {

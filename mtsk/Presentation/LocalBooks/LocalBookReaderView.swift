@@ -987,7 +987,8 @@ struct LocalBookReaderView: View {
                 titleParagraphSpacing: preferences.titleParagraphSpacing, titleFontWeight: preferences.titleFontWeight,
                 titleFontSizeOffset: preferences.titleFontSizeOffset, titleAlignmentRaw: preferences.titleAlignmentRaw),
             typesetStyle: preferences.typesetStyle,
-            dialogueHighlight: preferences.effectiveDialogueHighlight(for: annotationBookID, allowed: allowsDialogueHighlight),
+            dialogueHighlight: typographyEditorSession?.context.dialogueHighlight
+                ?? preferences.effectiveDialogueHighlight(for: annotationBookID, allowed: allowsDialogueHighlight),
             pageTurnAnimationEnabled: preferences.pageTurnAnimationEnabled && !reduceMotion,
             pageInfoVisibility: preferences.pageInfoVisibility,
             pageInfoSnapshot: .init(clockText: ReaderPageInfoText.clock(date),
@@ -1313,13 +1314,13 @@ struct LocalBookReaderView: View {
                         Text("PDF 阅读模式")
                             .appChromeFont(size: 13, weight: .medium)
                             .foregroundStyle(ReadingChromeStyle.iconTint.opacity(0.8))
-                        Picker("PDF 阅读模式", selection: $pdfDisplayModeRaw) {
-                            ForEach(LocalPDFDisplayMode.allCases) { mode in
-                                Text(mode.title).tag(mode.rawValue)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .accessibilityIdentifier("local.pdf.displayMode")
+                        AppSegmentedControl(
+                            options: LocalPDFDisplayMode.allCases.map { ($0.rawValue, $0.title) },
+                            selection: $pdfDisplayModeRaw,
+                            style: .readerChrome,
+                            height: 34,
+                            accessibilityIdentifier: "local.pdf.displayMode"
+                        )
                     }
                     .padding(.horizontal, AppSpacing.large)
                     .padding(.vertical, 10)

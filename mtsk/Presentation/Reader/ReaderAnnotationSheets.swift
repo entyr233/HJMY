@@ -425,12 +425,12 @@ struct ReaderNoteEditorSheet: View {
                     .accessibilityLabel(color.title)
                 }
                 Spacer(minLength: 8)
-                Picker("线型", selection: $draft.style) {
-                    ForEach(BookHighlightStyle.allCases, id: \.self) { style in
-                        Text(style.title).tag(style)
-                    }
-                }
-                .pickerStyle(.segmented)
+                AppSegmentedControl(
+                    options: BookHighlightStyle.allCases.map { ($0, $0.title) },
+                    selection: $draft.style,
+                    style: .surface,
+                    height: 32
+                )
                 .frame(maxWidth: 185)
             }
         }

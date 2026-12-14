@@ -462,4 +462,258 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         )
         XCTAssertGreaterThanOrEqual(ipadLayout.columnCount, 6)
     }
+
+    func testCrossDeviceGlobalAppearanceBackupFallsBackWhenCustomBackgroundIndexCollides() async throws {
+        // Device A: custom light theme at -1 and custom dark theme at -2.
+        let deviceADayTheme = try await library.addTheme(
+            title: "设备A宣纸",
+            imageData: nil,
+            background: "F4EFE4",
+            text: "222222",
+            secondary: "666666"
+        )
+        let deviceANightTheme = try await library.addTheme(
+            title: "设备A墨夜",
+            imageData: nil,
+            background: "181B20",
+            text: "D8DCE2",
+            secondary: "8A92A0"
+        )
+        XCTAssertEqual(deviceADayTheme.storageIndex, -1)
+        XCTAssertEqual(deviceANightTheme.storageIndex, -2)
+
+        let storeA = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        storeA.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-a", systemIsDark: false))
+        let rawDraft = try await storeA.editBookAppearance(using: library)
+        var draft = try XCTUnwrap(rawDraft)
+        draft.globalProfile.enabled = true
+        draft.globalProfile.mode = .system
+        draft.globalProfile.day.themeIndex = deviceADayTheme.storageIndex
+        draft.globalProfile.night.themeIndex = deviceANightTheme.storageIndex
+        try await storeA.saveBookAppearance(draft, using: library)
+
+        let records = try MeViewModel.collectBackupSettings(userDefaults: defaults, appearanceLibrary: library)
+        let encoded = try JSONEncoder().encode(records)
+        let decoded = try JSONDecoder().decode([BackupSettingRecord].self, from: encoded)
+        let validated = try BackupPackage.validatedSettings(decoded)
+
+        // Device B: completely separate defaults & library with DIFFERENT custom themes occupying -1 and -2.
+        let suiteB = "ReaderGlobalAppearanceTests.deviceB.\(UUID().uuidString)"
+        let defaultsB = UserDefaults(suiteName: suiteB)!
+        let libraryDirB = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ReaderGlobalAppearanceTests-deviceB-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            defaultsB.removePersistentDomain(forName: suiteB)
+            try? FileManager.default.removeItem(at: libraryDirB)
+        }
+        let libraryB = ReaderAppearanceLibrary(directory: libraryDirB, defaults: defaultsB)
+        let deviceBDayTheme = try await libraryB.addTheme(
+            title: "设备B青瓷",
+            imageData: nil,
+            background: "E8F2EC",
+            text: "1E2B24",
+            secondary: "5B6D62"
+        )
+        let deviceBNightTheme = try await libraryB.addTheme(
+            title: "设备B深蓝",
+            imageData: nil,
+            background: "121926",
+            text: "D5DFEE",
+            secondary: "7B8EA8"
+        )
+        XCTAssertEqual(deviceBDayTheme.storageIndex, -1)
+        XCTAssertEqual(deviceBNightTheme.storageIndex, -2)
+        XCTAssertNotEqual(deviceADayTheme.id, deviceBDayTheme.id)
+        XCTAssertNotEqual(deviceANightTheme.id, deviceBNightTheme.id)
+
+        let fallback = try MeViewModel.applyBackupSettings(
+            validated,
+            userDefaults: defaultsB,
+            appearanceLibrary: libraryB
+        )
+        XCTAssertTrue(fallback.dayFellBack)
+        XCTAssertTrue(fallback.nightFellBack)
+        XCTAssertTrue(fallback.hasFallback)
+        let notice = try XCTUnwrap(fallback.noticeMessage)
+        XCTAssertTrue(notice.contains("回退"))
+
+        let restoredProfile = try XCTUnwrap(
+            ReaderPreferencesStore.decodeAppearanceProfile(
+                defaults: defaultsB,
+                key: ReaderPreferencesStore.globalAppearanceStorageKey
+            )
+        )
+        XCTAssertEqual(restoredProfile.day.themeIndex, ReaderAppearanceLibrary.defaultDayFallbackThemeIndex)
+        XCTAssertNil(restoredProfile.day.customThemeID)
+        XCTAssertEqual(restoredProfile.night.themeIndex, ReaderAppearanceLibrary.defaultNightFallbackThemeIndex)
+        XCTAssertNil(restoredProfile.night.customThemeID)
+
+        let storeBDay = ReaderPreferencesStore(defaults: defaultsB, premiumGate: nil)
+        storeBDay.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-b", systemIsDark: false))
+        XCTAssertEqual(storeBDay.themeIndex, ReaderAppearanceLibrary.defaultDayFallbackThemeIndex)
+        XCTAssertNotEqual(storeBDay.themeIndex, deviceBDayTheme.storageIndex)
+
+        let storeBNight = ReaderPreferencesStore(defaults: defaultsB, premiumGate: nil)
+        storeBNight.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-b", systemIsDark: true))
+        XCTAssertEqual(storeBNight.themeIndex, ReaderAppearanceLibrary.defaultNightFallbackThemeIndex)
+        XCTAssertNotEqual(storeBNight.themeIndex, deviceBNightTheme.storageIndex)
+    }
+
+    func testCrossDeviceGlobalAppearanceBackupRemapsMatchingCustomBackgroundIDToLocalIndex() async throws {
+        // Device A has custom theme A at -1.
+        let deviceADayTheme = try await library.addTheme(
+            title: "跨设备同名米纸",
+            imageData: nil,
+            background: "F4EFE4",
+            text: "222222",
+            secondary: "666666"
+        )
+        XCTAssertEqual(deviceADayTheme.storageIndex, -1)
+
+        let storeA = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        storeA.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-a", systemIsDark: false))
+        let rawDraft = try await storeA.editBookAppearance(using: library)
+        var draft = try XCTUnwrap(rawDraft)
+        draft.globalProfile.enabled = true
+        draft.globalProfile.mode = .system
+        draft.globalProfile.day.themeIndex = deviceADayTheme.storageIndex
+        draft.globalProfile.night.themeIndex = 11
+        try await storeA.saveBookAppearance(draft, using: library)
+
+        let records = try MeViewModel.collectBackupSettings(userDefaults: defaults, appearanceLibrary: library)
+        let validated = try BackupPackage.validatedSettings(
+            try JSONDecoder().decode([BackupSettingRecord].self, from: try JSONEncoder().encode(records))
+        )
+
+        // Device B has a different custom theme at -1, and the SAME custom theme ID as Device A at -2.
+        let suiteB = "ReaderGlobalAppearanceTests.deviceBRemap.\(UUID().uuidString)"
+        let defaultsB = UserDefaults(suiteName: suiteB)!
+        let libraryDirB = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ReaderGlobalAppearanceTests-deviceBRemap-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            defaultsB.removePersistentDomain(forName: suiteB)
+            try? FileManager.default.removeItem(at: libraryDirB)
+        }
+        try FileManager.default.createDirectory(at: libraryDirB, withIntermediateDirectories: true)
+
+        struct TestManifest: Encodable {
+            let fonts: [ReaderImportedFont]
+            let themes: [ReaderImportedTheme]
+            let nextThemeIndex: Int
+        }
+        let unrelatedB = ReaderImportedTheme(
+            id: UUID(),
+            storageIndex: -1,
+            title: "设备B占坑主题",
+            imageFileName: nil,
+            bundledImageName: nil,
+            style: .fill,
+            backgroundHex: "E8F2EC",
+            textHex: "1E2B24",
+            secondaryHex: "5B6D62",
+            imageOpacity: nil
+        )
+        let matchingOnB = ReaderImportedTheme(
+            id: deviceADayTheme.id,
+            storageIndex: -2,
+            title: deviceADayTheme.title,
+            imageFileName: nil,
+            bundledImageName: nil,
+            style: .fill,
+            backgroundHex: deviceADayTheme.backgroundHex,
+            textHex: deviceADayTheme.textHex,
+            secondaryHex: deviceADayTheme.secondaryHex,
+            imageOpacity: nil
+        )
+        let manifestData = try JSONEncoder().encode(
+            TestManifest(fonts: [], themes: [unrelatedB, matchingOnB], nextThemeIndex: -3)
+        )
+        try manifestData.write(to: libraryDirB.appendingPathComponent("manifest.json"), options: .atomic)
+
+        let libraryB = ReaderAppearanceLibrary(directory: libraryDirB, defaults: defaultsB)
+        XCTAssertNil(libraryB.loadError)
+        XCTAssertEqual(libraryB.themes.count, 2)
+
+        let fallback = try MeViewModel.applyBackupSettings(
+            validated,
+            userDefaults: defaultsB,
+            appearanceLibrary: libraryB
+        )
+        XCTAssertFalse(fallback.hasFallback)
+        XCTAssertNil(fallback.noticeMessage)
+
+        let restoredProfile = try XCTUnwrap(
+            ReaderPreferencesStore.decodeAppearanceProfile(
+                defaults: defaultsB,
+                key: ReaderPreferencesStore.globalAppearanceStorageKey
+            )
+        )
+        XCTAssertEqual(restoredProfile.day.themeIndex, -2)
+        XCTAssertEqual(restoredProfile.day.customThemeID, deviceADayTheme.id.uuidString)
+        XCTAssertEqual(restoredProfile.night.themeIndex, 11)
+        XCTAssertNil(restoredProfile.night.customThemeID)
+
+        let storeB = ReaderPreferencesStore(defaults: defaultsB, premiumGate: nil)
+        storeB.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-b", systemIsDark: false))
+        XCTAssertEqual(storeB.themeIndex, -2)
+        let resolvedOption = libraryB.readingTheme(for: storeB, systemScheme: .light)
+        XCTAssertEqual(resolvedOption.id, deviceADayTheme.id.uuidString)
+        XCTAssertEqual(resolvedOption.storageIndex, -2)
+    }
+
+    func testLegacyGlobalAppearanceBackupWithoutCustomThemeIDFallsBackSafelyInsteadOfColliding() async throws {
+        // Simulate a backup created before customThemeID existed, referencing local index -1.
+        let storeA = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        let rawDraft = try await storeA.editGlobalAppearance(using: library, systemIsDark: false)
+        var legacyProfile = rawDraft.globalProfile
+        legacyProfile.enabled = true
+        legacyProfile.mode = .day
+        legacyProfile.day.themeIndex = -1
+        legacyProfile.day.customThemeID = nil
+        let legacyJSON = try XCTUnwrap(String(data: try JSONEncoder().encode(legacyProfile), encoding: .utf8))
+        let validated = try BackupPackage.validatedSettings([
+            BackupSettingRecord(
+                key: ReaderPreferencesStore.globalAppearanceStorageKey,
+                kind: .string,
+                value: legacyJSON
+            )
+        ])
+
+        // Device B has its own custom light theme at -1.
+        let suiteB = "ReaderGlobalAppearanceTests.deviceBLegacy.\(UUID().uuidString)"
+        let defaultsB = UserDefaults(suiteName: suiteB)!
+        let libraryDirB = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ReaderGlobalAppearanceTests-deviceBLegacy-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            defaultsB.removePersistentDomain(forName: suiteB)
+            try? FileManager.default.removeItem(at: libraryDirB)
+        }
+        let libraryB = ReaderAppearanceLibrary(directory: libraryDirB, defaults: defaultsB)
+        let deviceBTheme = try await libraryB.addTheme(
+            title: "设备B自定义背景",
+            imageData: nil,
+            background: "EFECE6",
+            text: "222222",
+            secondary: "666666"
+        )
+        XCTAssertEqual(deviceBTheme.storageIndex, -1)
+
+        let fallback = try MeViewModel.applyBackupSettings(
+            validated,
+            userDefaults: defaultsB,
+            appearanceLibrary: libraryB
+        )
+        XCTAssertTrue(fallback.dayFellBack)
+        XCTAssertFalse(fallback.nightFellBack)
+        XCTAssertNotNil(fallback.noticeMessage)
+
+        let restoredProfile = try XCTUnwrap(
+            ReaderPreferencesStore.decodeAppearanceProfile(
+                defaults: defaultsB,
+                key: ReaderPreferencesStore.globalAppearanceStorageKey
+            )
+        )
+        XCTAssertEqual(restoredProfile.day.themeIndex, ReaderAppearanceLibrary.defaultDayFallbackThemeIndex)
+        XCTAssertNil(restoredProfile.day.customThemeID)
+    }
 }

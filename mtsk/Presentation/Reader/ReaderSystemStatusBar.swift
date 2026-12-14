@@ -39,36 +39,41 @@ enum ReaderStatusBarVisibility: Int, CaseIterable, Identifiable {
 }
 
 struct ReaderStatusBarSettings: View {
+    var segmentedStyle: AppSegmentedStyle = .surface
     @AppStorage("r_statusBarStatus") private var storedMode = 0
     @AppStorage(ReaderStatusBarVisibility.defaultsKey) private var storedVisibility = -1
 
     var body: some View {
-        Picker("状态栏显示", selection: Binding(
-            get: { ReaderStatusBarVisibility.stored(storedVisibility, legacyMode: .stored(storedMode)) },
-            set: { storedVisibility = $0.rawValue }
-        )) {
-            ForEach(ReaderStatusBarVisibility.allCases) { visibility in
-                Text(visibility.title).tag(visibility)
-            }
-        }
-        .pickerStyle(.segmented)
-        .accessibilityIdentifier("reader.systemStatusBar.visibility")
-        Picker("状态栏颜色", selection: Binding(
-            get: { storedMode == 1 || storedMode == 3 ? storedMode : ReaderStatusBarMode.automatic.rawValue },
-            set: { value in
-                // Materialize legacy visibility before changing the old color/visibility value.
-                if ReaderStatusBarVisibility(rawValue: storedVisibility) == nil {
-                    storedVisibility = ReaderStatusBarVisibility.stored(storedVisibility, legacyMode: .stored(storedMode)).rawValue
+        AppSegmentedControl(
+            options: ReaderStatusBarVisibility.allCases.map { ($0, $0.title) },
+            selection: Binding(
+                get: { ReaderStatusBarVisibility.stored(storedVisibility, legacyMode: .stored(storedMode)) },
+                set: { storedVisibility = $0.rawValue }
+            ),
+            style: segmentedStyle,
+            height: 32,
+            accessibilityIdentifier: "reader.systemStatusBar.visibility"
+        )
+        AppSegmentedControl(
+            options: [
+                (ReaderStatusBarMode.automatic.rawValue, String(localized: "随背景")),
+                (ReaderStatusBarMode.light.rawValue, String(localized: "白色")),
+                (ReaderStatusBarMode.dark.rawValue, String(localized: "黑色"))
+            ],
+            selection: Binding(
+                get: { storedMode == 1 || storedMode == 3 ? storedMode : ReaderStatusBarMode.automatic.rawValue },
+                set: { value in
+                    // Materialize legacy visibility before changing the old color/visibility value.
+                    if ReaderStatusBarVisibility(rawValue: storedVisibility) == nil {
+                        storedVisibility = ReaderStatusBarVisibility.stored(storedVisibility, legacyMode: .stored(storedMode)).rawValue
+                    }
+                    storedMode = value
                 }
-                storedMode = value
-            }
-        )) {
-            Text("随背景").tag(ReaderStatusBarMode.automatic.rawValue)
-            Text("白色").tag(ReaderStatusBarMode.light.rawValue)
-            Text("黑色").tag(ReaderStatusBarMode.dark.rawValue)
-        }
-        .pickerStyle(.segmented)
-        .accessibilityIdentifier("reader.systemStatusBar.mode")
+            ),
+            style: segmentedStyle,
+            height: 32,
+            accessibilityIdentifier: "reader.systemStatusBar.mode"
+        )
     }
 }
 

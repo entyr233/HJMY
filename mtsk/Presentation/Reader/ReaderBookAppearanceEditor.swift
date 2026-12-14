@@ -54,13 +54,13 @@ struct ReaderBookAppearanceEditor: View {
                 Form {
                     if draft.bookID != nil {
                         Section {
-                            Picker("作用范围", selection: $scopeTab) {
-                                ForEach(ReaderBookAppearanceDraft.ScopeTab.allCases) { tab in
-                                    Text(tab.title).tag(tab)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            .accessibilityIdentifier("reader.bookAppearance.scope")
+                            AppSegmentedControl(
+                                options: ReaderBookAppearanceDraft.ScopeTab.allCases.map { ($0, $0.title) },
+                                selection: $scopeTab,
+                                style: .surface,
+                                height: 34,
+                                accessibilityIdentifier: "reader.bookAppearance.scope"
+                            )
                         }
                     }
 
@@ -90,12 +90,16 @@ struct ReaderBookAppearanceEditor: View {
 
                     if activeProfile.enabled {
                         Section {
-                            Picker("编辑模式", selection: $previewIsDark) {
-                                Text("白天").tag(false)
-                                Text("夜间").tag(true)
-                            }
-                            .pickerStyle(.segmented)
-                            .accessibilityIdentifier("reader.bookAppearance.previewMode")
+                            AppSegmentedControl(
+                                options: [
+                                    (false, String(localized: "白天")),
+                                    (true, String(localized: "夜间"))
+                                ],
+                                selection: $previewIsDark,
+                                style: .surface,
+                                height: 34,
+                                accessibilityIdentifier: "reader.bookAppearance.previewMode"
+                            )
                             preview
                             variantControls
                         }
@@ -158,7 +162,10 @@ struct ReaderBookAppearanceEditor: View {
         let themeOptions = appearance.themeOptions.filter { $0.isDark == previewIsDark }
         let themeSelection = Binding(
             get: { previewTheme.storageIndex },
-            set: { activeProfileBinding.wrappedValue[previewIsDark].themeIndex = $0 }
+            set: { newIndex in
+                activeProfileBinding.wrappedValue[previewIsDark].themeIndex = newIndex
+                activeProfileBinding.wrappedValue[previewIsDark].customThemeID = appearance.customThemeID(for: newIndex)
+            }
         )
         let fontSelection = Binding(
             get: { fontOptions.contains(where: { $0.fontName == variant.layout.fontName }) ? variant.layout.fontName : "" },
@@ -215,7 +222,7 @@ struct ReaderBookAppearanceEditor: View {
         saveTask = Task {
             defer { saveTask = nil }
             do {
-                try await preferences.saveBookAppearance(draft)
+                try await preferences.saveBookAppearance(draft, using: appearance)
                 dismiss()
             } catch is CancellationError {
             } catch let required as PremiumRequiredError {

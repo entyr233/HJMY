@@ -279,12 +279,12 @@ struct SiteCheckSheet: View {
         CompatibleNavigationRoot {
             Form {
                 Section(header: Text("检测配置")) {
-                    Picker("检测模式", selection: $viewModel.checkMode) {
-                        ForEach(SourceCheckMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+                    AppSegmentedControl(
+                        options: SourceCheckMode.allCases.map { ($0, $0.title) },
+                        selection: $viewModel.checkMode,
+                        style: .surface,
+                        height: 34
+                    )
                     Text("快速检测适合先筛选可用站点；阅读和完整检测还会请求详情、目录和正文，耗时更长。单站等待上限分别为 25、45、60 秒，超时不代表书源失效。低电量、设备发热或需要网页处理时会降低并发；可随时暂停或取消。")
                         .appFont(size: 12)
                         .foregroundStyle(.secondary)

@@ -1237,27 +1237,15 @@ struct RootView: View {
             discoverHomeHeader(metrics: metrics)
         } else {
             ZStack {
-                if HomeHeaderAppearanceKind.active.usesInkControls {
-                    InkSegmentedControl(
-                        options: visibleHomeModes.map { (value: $0, title: $0.title) },
-                        selection: $homeMode,
-                        accessibilityIdentifier: "home.mode.picker",
-                        providesSelectionFeedback: false
-                    )
-                    .frame(width: metrics.modePickerWidth(count: visibleHomeModes.count))
-                } else {
-                    Picker("", selection: $homeMode) {
-                        ForEach(visibleHomeModes) { mode in
-                            Text(mode.title)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.82)
-                                .tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: metrics.modePickerWidth(count: visibleHomeModes.count))
-                    .accessibilityIdentifier("home.mode.picker")
-                }
+                AppSegmentedControl(
+                    options: visibleHomeModes.map { (value: $0, title: $0.title) },
+                    selection: $homeMode,
+                    style: .surface,
+                    height: 34,
+                    accessibilityIdentifier: "home.mode.picker",
+                    providesSelectionFeedback: false
+                )
+                .frame(width: metrics.modePickerWidth(count: visibleHomeModes.count))
 
                 HStack(spacing: metrics.iconSpacing) {
                     homeHeaderLeading(metrics: metrics, menuWidth: menuWidth)

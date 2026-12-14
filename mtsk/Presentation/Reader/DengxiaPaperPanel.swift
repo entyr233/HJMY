@@ -45,24 +45,13 @@ struct DengxiaPaperPanel: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            HStack(spacing: 0) {
-                ForEach(Tab.allCases) { item in
-                    let on = item == currentTab
-                    Button { tab = item } label: {
-                        Text(item.rawValue)
-                            .appChromeFont(size: 13, weight: on ? .medium : .regular)
-                            .foregroundStyle(ReadingChromeStyle.onChrome(on ? 1 : 0.55))
-                            .frame(maxWidth: .infinity, minHeight: 30)
-                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(on ? ReadingChromeStyle.onChrome(0.1) : .clear))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(on ? .isSelected : [])
-                }
-            }
-            .padding(3)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(ReadingChromeStyle.onChrome(0.05)))
+            AppSegmentedControl(
+                options: Tab.allCases.map { ($0, $0.rawValue) },
+                selection: Binding(get: { currentTab }, set: { tab = $0 }),
+                style: .readerChrome,
+                height: 34,
+                accessibilityIdentifier: "reader.dengxia.paperPanel.tabs"
+            )
 
             if let scopeNotice, !scopeNotice.isEmpty {
                 Text(scopeNotice)

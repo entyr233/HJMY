@@ -492,4 +492,79 @@ final class BackupImportCompatibilityTests: XCTestCase {
         XCTAssertTrue(mixedMsg.contains("已恢复本地书籍笔记 1 条"))
         XCTAssertTrue(mixedMsg.contains("跳过 1 条本地笔记"))
     }
+
+    @MainActor
+    func testWhitespaceOnlySearchHistoryWithValidSourcesDoesNotClearLocalSearchHistory() async throws {
+        let suiteName = "BackupImportCompatibilityTests.whitespace.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let seedDB = "backup-seed-\(UUID().uuidString).sqlite"
+        let targetDB = "backup-target-\(UUID().uuidString).sqlite"
+        let appSupportDir = try XCTUnwrap(
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        ).appendingPathComponent("mtsk")
+        defer {
+            for db in [seedDB, targetDB] {
+                for suffix in ["", "-wal", "-shm"] {
+                    try? FileManager.default.removeItem(at: appSupportDir.appendingPathComponent(db + suffix))
+                }
+            }
+        }
+
+        // Seed a valid book source in a separate container to build a realistic backup payload.
+        let seedContainer = DependencyContainer(databaseFilename: seedDB)
+        let report = try await seedContainer.importSourcesUseCase.execute(rawJSON: C15ReadingFlowFixture.sourceJSON)
+        XCTAssertGreaterThan(report.importedCount, 0)
+        let seededSources = try await seedContainer.sourceRepository.fetchAll()
+        XCTAssertFalse(seededSources.isEmpty)
+
+        let targetContainer = DependencyContainer(databaseFilename: targetDB)
+        let fetchSearchHistory = FetchSearchHistoryUseCase(defaults: defaults)
+        let saveSearchHistory = SaveSearchHistoryUseCase(defaults: defaults)
+        saveSearchHistory.save(keyword: "本机旧词2")
+        saveSearchHistory.save(keyword: "本机旧词1")
+        XCTAssertEqual(fetchSearchHistory.execute().map(\.keyword), ["本机旧词1", "本机旧词2"])
+
+        let viewModel = MeViewModel(
+            sourceRepository: targetContainer.sourceRepository,
+            cacheRepository: targetContainer.cacheRepository,
+            progressRepository: targetContainer.progressRepository,
+            coverStore: targetContainer.coverStore,
+            fetchSearchHistoryUseCase: fetchSearchHistory,
+            saveSearchHistoryUseCase: saveSearchHistory,
+            fetchBookDetailUseCase: targetContainer.fetchBookDetailUseCase,
+            fetchChapterListUseCase: targetContainer.fetchChapterListUseCase,
+            fetchChapterContentUseCase: targetContainer.fetchChapterContentUseCase,
+            userDefaults: defaults
+        )
+
+        // Backup contains valid sources + non-empty searchHistory whose entries are ALL whitespace.
+        // Unlike an explicit empty `[]`, sanitized-to-empty legacy entries must NOT wipe local search history.
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let rawPackage = BackupPackage(
+            version: BackupConstants.version,
+            exportedAt: Date(timeIntervalSince1970: 1_775_000_000),
+            sources: seededSources,
+            readingProgress: [],
+            searchHistory: ["   ", "\n\t", ""],
+            settings: [],
+            includesSearchHistory: true
+        )
+        let data = try encoder.encode(rawPackage)
+
+        let inspected = try MeViewModel.inspectBackup(from: data)
+        XCTAssertEqual(inspected.package.sources.count, seededSources.count)
+        XCTAssertTrue(inspected.package.searchHistory.isEmpty)
+        XCTAssertFalse(inspected.package.includesSearchHistory)
+        XCTAssertFalse(inspected.summary.includesSearchHistory)
+        XCTAssertTrue(inspected.summary.scopeDescription.contains("未包含"))
+        XCTAssertFalse(inspected.summary.scopeDescription.contains("清空"))
+
+        await viewModel.restoreValidatedBackup(inspected.package)
+        let restoredSources = try await targetContainer.sourceRepository.fetchAll()
+        XCTAssertEqual(restoredSources.count, seededSources.count)
+        XCTAssertEqual(fetchSearchHistory.execute().map(\.keyword), ["本机旧词1", "本机旧词2"])
+    }
 }
