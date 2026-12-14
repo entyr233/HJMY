@@ -1285,3 +1285,115 @@ private struct ReaderTapZonePreview: View {
             }
     }
 }
+
+struct ReaderActionChoiceOption: Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String?
+    let systemImage: String?
+    let role: ButtonRole?
+    let isSelected: Bool
+    let isDisabled: Bool
+    let accessibilityIdentifier: String?
+    let action: () -> Void
+
+    init(
+        id: String,
+        title: String,
+        subtitle: String? = nil,
+        systemImage: String? = nil,
+        role: ButtonRole? = nil,
+        isSelected: Bool = false,
+        isDisabled: Bool = false,
+        accessibilityIdentifier: String? = nil,
+        action: @escaping () -> Void
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.systemImage = systemImage
+        self.role = role
+        self.isSelected = isSelected
+        self.isDisabled = isDisabled
+        self.accessibilityIdentifier = accessibilityIdentifier
+        self.action = action
+    }
+}
+
+/// 替代原生 `.confirmationDialog` 的阅读器动作选择表：
+/// 规避 UIKit `UIAlertController` 在阅读器夜间模式（系统浅色）下回退为白天样式的问题，
+/// 并统一使用纸墨背景与选中态标记。
+struct ReaderActionChoiceSheet: View {
+    let title: String
+    var message: String? = nil
+    let options: [ReaderActionChoiceOption]
+    let onCancel: () -> Void
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            sheetContent
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        } else {
+            sheetContent
+        }
+    }
+
+    private var sheetContent: some View {
+        CompatibleNavigationRoot {
+            List {
+                if let message, !message.isEmpty {
+                    Section {
+                        Text(message)
+                            .appFont(size: 14)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Section {
+                    ForEach(options) { option in
+                        Button(role: option.role) {
+                            option.action()
+                        } label: {
+                            HStack(spacing: 12) {
+                                if let systemImage = option.systemImage {
+                                    Image(systemName: systemImage)
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(option.role == .destructive ? .red : InkPaper.accent)
+                                        .frame(width: 22)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(option.title)
+                                        .appFont(size: 16, weight: option.isSelected ? .semibold : .regular)
+                                        .foregroundStyle(option.role == .destructive ? .red : .primary)
+                                    if let subtitle = option.subtitle, !subtitle.isEmpty {
+                                        Text(subtitle)
+                                            .appFont(size: 12.5)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                if option.isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(InkPaper.accent)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .disabled(option.isDisabled)
+                        .accessibilityIdentifier(option.accessibilityIdentifier ?? "reader.actionChoice.\(option.id)")
+                    }
+                }
+            }
+            .inkScrollBackground()
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消", action: onCancel)
+                }
+            }
+        }
+    }
+}

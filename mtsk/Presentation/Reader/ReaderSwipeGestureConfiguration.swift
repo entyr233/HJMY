@@ -239,6 +239,25 @@ public struct ReaderSwipeGestureConfiguration: Equatable, Sendable {
         )
     }
 
+    /// 工具栏展开态下的有效手势配置：未自定义「右拉」（或在当前阅读器不支持该动作）时，默认右滑退出阅读。
+    public func resolvedForVisibleChrome(
+        supportedActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
+    ) -> Self {
+        let filtered = filtering(supportedActions: supportedActions)
+        let effectiveRight: ReaderSwipeGestureAction
+        if filtered.right == .none && supportedActions.contains(.exitReader) {
+            effectiveRight = .exitReader
+        } else {
+            effectiveRight = filtered.right
+        }
+        return Self(
+            up: filtered.up,
+            down: filtered.down,
+            left: filtered.left,
+            right: effectiveRight
+        )
+    }
+
     public func action(for direction: ReaderSwipeDirection) -> ReaderSwipeGestureAction {
         switch direction {
         case .up: return up
@@ -469,7 +488,7 @@ struct ReaderSwipeGestureHintOverlay: View {
     }
 }
 
-/// 工具栏展开时正文被遮罩覆盖，拖动仍使用正文的方向、阈值和动作。
+/// 工具栏展开时正文被遮罩覆盖，拖动仍使用正文的方向、阈值和动作；未自定义「右拉」时默认支持右滑退出阅读。
 struct TextReaderChromeSurface: View {
     var supportedActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
     let onHideChrome: () -> Void
@@ -486,7 +505,7 @@ struct TextReaderChromeSurface: View {
                 DragGesture(minimumDistance: 12)
                     .onChanged { value in
                         let translation = CGPoint(x: value.translation.width, y: value.translation.height)
-                        let config = ReaderSwipeGestureConfiguration.current().filtering(supportedActions: supportedActions)
+                        let config = ReaderSwipeGestureConfiguration.current().resolvedForVisibleChrome(supportedActions: supportedActions)
                         guard config.hasAnyAction else {
                             if lockedDirection != nil {
                                 lockedDirection = nil
@@ -519,7 +538,7 @@ struct TextReaderChromeSurface: View {
                         } else {
                             velocity = .zero
                         }
-                        let config = ReaderSwipeGestureConfiguration.current().filtering(supportedActions: supportedActions)
+                        let config = ReaderSwipeGestureConfiguration.current().resolvedForVisibleChrome(supportedActions: supportedActions)
                         if let (direction, action) = ReaderSwipeGesturePolicy.resolvedAction(
                             translation: translation, velocity: velocity, configuration: config
                         ) {

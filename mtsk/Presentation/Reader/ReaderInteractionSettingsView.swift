@@ -155,6 +155,11 @@ struct ReaderInteractionPanelView: View {
         )
     }
 
+    private var usesDefaultChromeRightSwipeExit: Bool {
+        currentConfiguration.filtering(supportedActions: supportedActionSet).right == .none
+            && supportedActionSet.contains(.exitReader)
+    }
+
     private var tapZoneStatusText: String {
         let normalized = ReaderTapZoneConfiguration(rawValue: storedTapZones).rawValue
         return normalized == ReaderTapZoneConfiguration.standard ? "默认" : "自定义"
@@ -316,6 +321,14 @@ struct ReaderInteractionPanelView: View {
                     .foregroundStyle(secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("reader.swipeGesture.conflictNotice")
+            }
+
+            if usesDefaultChromeRightSwipeExit {
+                Text("工具栏展开时，右滑默认退出阅读。")
+                    .appChromeFont(size: 12)
+                    .foregroundStyle(secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("reader.swipeGesture.chromeDefaultExitNotice")
             }
 
             Toggle(isOn: $showSwipeHint) {
@@ -559,7 +572,7 @@ struct ReaderInteractionSettingsPage: View {
     @AppStorage(ReaderPreferencesStore.readerTutorialNeverShowKey) private var hidesReaderTutorial = false
 
     private static let tutorialSteps: [(title: String, message: String)] = [
-        ("轻点左右翻页，中间呼出菜单", "默认轻点屏幕左侧翻上一页、右侧翻下一页，点击中间区域可展开或收起工具栏。"),
+        ("轻点左右翻页，中间呼出菜单", "默认轻点屏幕左侧翻上一页、右侧翻下一页，点击中间区域可展开或收起工具栏；工具栏展开时右滑默认退出阅读。"),
         ("四向滑动可自定义动作", "在「滑动」四格中点选即可绑定退出阅读、切换书签、打开目录等动作，立即生效。"),
         ("长按正文选字与划线", "开启「长按选字」后，长按正文可划线、写笔记、净化或搜索，工具栏项支持自定义开关与排序。")
     ]

@@ -52,6 +52,44 @@ final class ReaderGestureSettingsTests: XCTestCase {
         )?.1, .exitReader)
     }
 
+    func testVisibleChromeDefaultsRightSwipeToExitWithoutAffectingOtherDirections() {
+        let defaultChrome = ReaderSwipeGestureConfiguration().resolvedForVisibleChrome()
+        XCTAssertEqual(defaultChrome.right, .exitReader)
+        XCTAssertEqual(defaultChrome.up, .none)
+        XCTAssertEqual(defaultChrome.down, .none)
+        XCTAssertEqual(defaultChrome.left, .none)
+
+        let rightResult = ReaderSwipeGesturePolicy.resolvedAction(
+            translation: CGPoint(x: 100, y: 0),
+            velocity: .zero,
+            configuration: defaultChrome
+        )
+        XCTAssertEqual(rightResult?.0, .right)
+        XCTAssertEqual(rightResult?.1, .exitReader)
+
+        for translation in [CGPoint(x: -100, y: 0), CGPoint(x: 0, y: -100), CGPoint(x: 0, y: 100)] {
+            XCTAssertNil(ReaderSwipeGesturePolicy.resolvedAction(
+                translation: translation, velocity: .zero, configuration: defaultChrome
+            ))
+        }
+
+        let explicit = ReaderSwipeGestureConfiguration(down: .toggleBookmark, right: .openCatalog)
+            .resolvedForVisibleChrome()
+        XCTAssertEqual(explicit.right, .openCatalog)
+        XCTAssertEqual(explicit.down, .toggleBookmark)
+
+        let localSupported: Set<ReaderSwipeGestureAction> = [
+            .exitReader, .toggleBookmark, .openCatalog, .toggleNightMode, .toggleReadAloud, .toggleMenu
+        ]
+        let unsupportedRightFallback = ReaderSwipeGestureConfiguration(right: .openSourceSwitch)
+            .resolvedForVisibleChrome(supportedActions: localSupported)
+        XCTAssertEqual(unsupportedRightFallback.right, .exitReader)
+
+        let withoutExitSupport = ReaderSwipeGestureConfiguration()
+            .resolvedForVisibleChrome(supportedActions: [.openCatalog])
+        XCTAssertEqual(withoutExitSupport.right, .none)
+    }
+
     @MainActor
     func testBackupRestoresReaderGestures() throws {
         let name = "settings-\(UUID().uuidString)"

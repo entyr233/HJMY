@@ -53,6 +53,7 @@ struct ReaderUnifiedTypographyEditorView: View {
         case savePreset(ReaderLayoutPresetSaveMode)
         case importDocumentPicker
         case importPreview(ReaderLayoutPresetTransferFile)
+        case confirmPresetSwitch(PendingPresetSwitch)
 
         var id: String {
             switch self {
@@ -61,6 +62,7 @@ struct ReaderUnifiedTypographyEditorView: View {
             case .savePreset(let mode): return "savePreset.\(mode.id)"
             case .importDocumentPicker: return "importDocumentPicker"
             case .importPreview(let file): return "importPreview.\(file.name)"
+            case .confirmPresetSwitch(let target): return "confirmPresetSwitch.\(target.entry.id).\(target.isImportTry)"
             }
         }
     }
@@ -78,8 +80,6 @@ struct ReaderUnifiedTypographyEditorView: View {
     @State private var activeSheet: ActiveSheet?
     @State private var pendingSheet: ActiveSheet?
     @State private var pendingSwitchAfterSave: ReaderLayoutPresetEntry?
-    @State private var pendingPresetSwitch: PendingPresetSwitch?
-    @State private var queuedPresetSwitchAfterDismiss: PendingPresetSwitch?
     @State private var exportPayload: ExportPayload?
     @State private var isExporting = false
     @State private var pendingExportEntry: ReaderLayoutPresetEntry?
@@ -349,40 +349,7 @@ struct ReaderUnifiedTypographyEditorView: View {
         )
         .sheet(item: $activeSheet, onDismiss: handleSheetDismiss) { sheet in
             sheetContent(for: sheet)
-        }
-        .confirmationDialog(
-            "当前排版有未保存的微调",
-            isPresented: Binding(
-                get: { pendingPresetSwitch != nil },
-                set: { if !$0 { pendingPresetSwitch = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let target = pendingPresetSwitch {
-                Button(
-                    target.isImportTry ? "放弃未保存修改并试用" : "放弃未保存修改并切换",
-                    role: .destructive
-                ) {
-                    pendingPresetSwitch = nil
-                    applyPresetEntryToDraft(target.entry)
-                }
-                Button("先另存为新方案") {
-                    pendingPresetSwitch = nil
-                    pendingSwitchAfterSave = target.entry
-                    presentSheet(.savePreset(.saveAs))
-                }
-            }
-            Button("取消", role: .cancel) {
-                pendingPresetSwitch = nil
-            }
-        } message: {
-            if let target = pendingPresetSwitch {
-                if target.isImportTry {
-                    Text("已将「\(target.entry.name)」保存到方案库。立即试用将覆盖当前编辑草稿中的微调参数。")
-                } else {
-                    Text("切换到「\(target.entry.name)」将覆盖当前编辑草稿中的微调参数。")
-                }
-            }
+                .preferredColorScheme(effectiveColorScheme)
         }
         .alert(
             alertTitle,
@@ -885,6 +852,35 @@ struct ReaderUnifiedTypographyEditorView: View {
                     }
                 }
             )
+
+        case .confirmPresetSwitch(let target):
+            ReaderActionChoiceSheet(
+                title: "当前排版有未保存的微调",
+                message: target.isImportTry
+                    ? "已将「\(target.entry.name)」保存到方案库。立即试用将覆盖当前编辑草稿中的微调参数。"
+                    : "切换到「\(target.entry.name)」将覆盖当前编辑草稿中的微调参数。",
+                options: [
+                    ReaderActionChoiceOption(
+                        id: "discardAndApply",
+                        title: target.isImportTry ? "放弃未保存修改并试用" : "放弃未保存修改并切换",
+                        role: .destructive,
+                        action: {
+                            activeSheet = nil
+                            applyPresetEntryToDraft(target.entry)
+                        }
+                    ),
+                    ReaderActionChoiceOption(
+                        id: "saveAsFirst",
+                        title: "先另存为新方案",
+                        systemImage: "square.and.arrow.down",
+                        action: {
+                            pendingSwitchAfterSave = target.entry
+                            presentSheet(.savePreset(.saveAs))
+                        }
+                    )
+                ],
+                onCancel: { activeSheet = nil }
+            )
         }
     }
 
@@ -924,11 +920,6 @@ struct ReaderUnifiedTypographyEditorView: View {
                 return
             }
             pendingSwitchAfterSave = nil
-            if let pendingSwitch = queuedPresetSwitchAfterDismiss {
-                queuedPresetSwitchAfterDismiss = nil
-                pendingPresetSwitch = pendingSwitch
-                return
-            }
             if let entry = pendingExportEntry {
                 pendingExportEntry = nil
                 beginExport(entry)
@@ -952,11 +943,7 @@ struct ReaderUnifiedTypographyEditorView: View {
         }
         if hasUnsavedTweaksForSwitch {
             let request = PendingPresetSwitch(entry: entry, isImportTry: isImportTry)
-            if activeSheet != nil {
-                queuedPresetSwitchAfterDismiss = request
-            } else {
-                pendingPresetSwitch = request
-            }
+            enqueueSheet(.confirmPresetSwitch(request))
         } else {
             applyPresetEntryToDraft(entry)
         }

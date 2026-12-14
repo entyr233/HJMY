@@ -142,4 +142,42 @@ final class ReaderSwipeGestureHintTests: XCTestCase {
             .bool
         )
     }
+
+    func testVisibleChromeDefaultRightSwipeExitLiveHint() {
+        let chromeConfig = ReaderSwipeGestureConfiguration().resolvedForVisibleChrome()
+        let context = ReaderSwipeActionContext(isMenuVisible: true)
+
+        let partialRight = ReaderSwipeGesturePolicy.liveHintState(
+            lockedDirection: .right,
+            translation: CGPoint(x: 28, y: 2),
+            configuration: chromeConfig
+        )
+        XCTAssertNotNil(partialRight)
+        XCTAssertEqual(partialRight?.direction, .right)
+        XCTAssertEqual(partialRight?.action, .exitReader)
+        XCTAssertEqual(partialRight?.isArmed, false)
+        XCTAssertEqual(partialRight?.displayText(in: context), "右滑『退出阅读』")
+
+        let armedRight = ReaderSwipeGesturePolicy.liveHintState(
+            lockedDirection: .right,
+            translation: CGPoint(x: 64, y: 4),
+            configuration: chromeConfig
+        )
+        XCTAssertEqual(armedRight?.isArmed, true)
+        XCTAssertEqual(armedRight?.displayText(in: context), "松手『退出阅读』")
+
+        XCTAssertNil(ReaderSwipeGesturePolicy.liveHintState(
+            lockedDirection: .right,
+            translation: CGPoint(x: 1, y: 0),
+            configuration: chromeConfig
+        ))
+
+        for direction in [ReaderSwipeDirection.left, .up, .down] {
+            XCTAssertNil(ReaderSwipeGesturePolicy.liveHintState(
+                lockedDirection: direction,
+                translation: CGPoint(x: -64, y: -64),
+                configuration: chromeConfig
+            ))
+        }
+    }
 }
