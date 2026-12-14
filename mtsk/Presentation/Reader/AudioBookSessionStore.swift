@@ -88,7 +88,7 @@ final class AudioBookSessionStore: ObservableObject {
         }
 
         if let existing = activeViewModel, existing !== candidate {
-            Task { await existing.saveProgress(notifyBookshelf: true) }
+            Task { await existing.saveProgress(notifyBookshelf: true, readingUpdateSource: .inactiveSessionFlush) }
             existing.leave()
         }
 
@@ -99,7 +99,7 @@ final class AudioBookSessionStore: ObservableObject {
     func playerDidAppear(_ viewModel: AudioBookPlayerViewModel) {
         if activeViewModel !== viewModel, !viewModel.hasLeftSession {
             if let existing = activeViewModel {
-                Task { await existing.saveProgress(notifyBookshelf: true) }
+                Task { await existing.saveProgress(notifyBookshelf: true, readingUpdateSource: .inactiveSessionFlush) }
                 existing.leave()
             }
             attach(viewModel)
@@ -107,7 +107,8 @@ final class AudioBookSessionStore: ObservableObject {
             miniPillActivationSequence = MiniPillActivationClock.next()
         }
         visiblePlayerCount += 1
-        if !viewModel.currentChapter.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if activeViewModel === viewModel, !viewModel.hasLeftSession,
+           !viewModel.currentChapter.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             LastActualReadingStore.shared.record(
                 bookID: viewModel.bookID,
                 sourceID: viewModel.currentChapter.sourceID,
@@ -128,7 +129,7 @@ final class AudioBookSessionStore: ObservableObject {
     func playerDidDisappear(_ viewModel: AudioBookPlayerViewModel) {
         visiblePlayerCount = max(0, visiblePlayerCount - 1)
         guard activeViewModel === viewModel, visiblePlayerCount == 0 else { return }
-        Task { await viewModel.saveProgress(notifyBookshelf: true) }
+        Task { await viewModel.saveProgress(notifyBookshelf: true, readingUpdateSource: .inactiveSessionFlush) }
     }
 
     /// 有声书统一呈现：书架、详情页、目录都从这里打开播放器，由根视图以全屏方式呈现，
@@ -170,7 +171,7 @@ final class AudioBookSessionStore: ObservableObject {
         viewModelCancellable = nil
         Task {
             if savingProgress {
-                await vm.saveProgress(notifyBookshelf: true)
+                await vm.saveProgress(notifyBookshelf: true, readingUpdateSource: .inactiveSessionFlush)
             }
             vm.leave()
         }

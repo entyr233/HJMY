@@ -162,6 +162,27 @@ final class AutoResumeLastReadingPolicyTests: XCTestCase {
         XCTAssertNil(restarted.latest)
     }
 
+    @MainActor
+    func testInactiveAudioSessionFlushDoesNotReplaceNewlyOpenedBook() throws {
+        let suiteName = "audio-resume-order-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = LastActualReadingStore(defaults: defaults)
+        let previousActivity = Date(timeIntervalSince1970: 1_700_000_000)
+        let openedAt = previousActivity.addingTimeInterval(1)
+        XCTAssertTrue(store.record(
+            bookID: "second", sourceID: "source", mediaKind: "audio", isLocal: false, lastReadAt: openedAt
+        ))
+        XCTAssertFalse(store.record(
+            bookID: "first", sourceID: "source", mediaKind: "audio", isLocal: false, lastReadAt: previousActivity
+        ))
+        XCTAssertFalse(store.record(
+            bookID: "first", sourceID: "source", mediaKind: "audio", isLocal: false,
+            lastReadAt: openedAt.addingTimeInterval(1), source: .inactiveSessionFlush
+        ))
+        XCTAssertEqual(LastActualReadingStore(defaults: defaults).latest?.bookID, "second")
+    }
+
     func testSelectTargetFromLastActualReadingIgnoresUnreadAndRemovedBooks() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let unreadOnline = Self.makeOnlineEntry(bookID: "src::unread", updatedAt: now)

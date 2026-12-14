@@ -40,6 +40,7 @@ enum LastActualReadingUpdateSource: Equatable, Sendable {
     case backupImportOrRestore
     case backgroundChapterUpdate
     case editBookInfo
+    case inactiveSessionFlush
 
     var allowsRecording: Bool {
         self == .actualReading

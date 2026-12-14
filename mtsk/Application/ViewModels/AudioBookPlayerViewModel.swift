@@ -716,20 +716,30 @@ final class AudioBookPlayerViewModel: ObservableObject {
         !currentChapter.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    func saveProgress(notifyBookshelf: Bool = false) async {
+    func saveProgress(
+        notifyBookshelf: Bool = false,
+        readingUpdateSource: LastActualReadingUpdateSource = .actualReading
+    ) async {
         guard hasPlayableChapter else { return }
         // 开书后马上退出时，目录/进度仍可能在读取，不能用初始的零秒覆盖旧记录。
         if progressRepository != nil, !hasReadResumeProgress || (isStarting && player == nil) { return }
         let wasInBookshelf = isPersistedBookshelfEntry
         let belongsToShelf = wasInBookshelf || defaults.bool(forKey: "bs_autoAddOnRead")
+        // Capture the event before waiting for a queued database write.
+        let readingEventTime = Date()
+        let readingSourceID = currentChapter.sourceID
         do {
             try await persistProgress(isInBookshelf: belongsToShelf, shouldCacheCover: false)
-            LastActualReadingStore.shared.record(
-                bookID: bookID,
-                sourceID: currentChapter.sourceID,
-                mediaKind: "audio",
-                isLocal: false
-            )
+            if !hasLeftPlayer {
+                LastActualReadingStore.shared.record(
+                    bookID: bookID,
+                    sourceID: readingSourceID,
+                    mediaKind: "audio",
+                    isLocal: false,
+                    lastReadAt: readingEventTime,
+                    source: readingUpdateSource
+                )
+            }
             // 数据库对书架标记只升不降，这里也只升不降：并发的加入书架不会被旧保存冲掉。
             if belongsToShelf {
                 isPersistedBookshelfEntry = true
