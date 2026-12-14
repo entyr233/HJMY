@@ -77,18 +77,17 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         }
     }
 
-    public var speakingColor: UIColor = UIColor.systemOrange.withAlphaComponent(0.18)
-    public var supportedSelectionMenuItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases) {
-        didSet {
-            currentVisiblePageVC?.supportedSelectionMenuItems = supportedSelectionMenuItems
-            for vc in idlePageVCPool {
-                vc.supportedSelectionMenuItems = supportedSelectionMenuItems
-            }
-        }
-    } {
+    public var speakingColor: UIColor = UIColor.systemOrange.withAlphaComponent(0.18) {
         didSet {
             guard oldValue != speakingColor else { return }
             currentVisiblePageVC?.speakingColor = speakingColor
+        }
+    }
+
+    public var supportedSelectionMenuItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases) {
+        didSet {
+            guard oldValue != supportedSelectionMenuItems else { return }
+            forEachKnownPageVC { $0.supportedSelectionMenuItems = supportedSelectionMenuItems }
         }
     }
 
