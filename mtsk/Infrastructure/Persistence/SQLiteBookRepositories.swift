@@ -263,13 +263,24 @@ actor SQLiteBookmarkRepository: BookmarkRepositoryProtocol {
 
     private func makeBookmarkEntry(from row: [String: SQLiteValue]) -> BookmarkEntry {
         let updatedAt = Date(timeIntervalSince1970: row.double("updated_at"))
+        let textOffset: Int?
+        switch row["text_offset"] {
+        case .integer(let value):
+            textOffset = max(Int(value), 0)
+        case .double(let value):
+            textOffset = value.isFinite ? max(Int(value), 0) : nil
+        case .text(let value):
+            textOffset = Int(value).map { max($0, 0) }
+        case .none, .null, .blob:
+            textOffset = nil
+        }
         return BookmarkEntry(
             bookID: row.string("book_id"),
             bookTitle: row.optionalString("book_title") ?? "",
             chapterURL: row.string("chapter_url"),
             chapterTitle: row.optionalString("chapter_title") ?? "",
             pageIndex: Int(row.optionalInteger("page_index") ?? 0),
-            textOffset: row.optionalInteger("text_offset").map { max(Int($0), 0) },
+            textOffset: textOffset,
             createdAt: row.optionalDouble("created_at").map(Date.init(timeIntervalSince1970:)) ?? updatedAt,
             updatedAt: updatedAt
         )
