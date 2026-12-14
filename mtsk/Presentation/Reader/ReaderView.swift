@@ -709,6 +709,7 @@ private struct ReaderScreen: View {
                 jumpFromCatalogOverlay(chapter)
             }, initialQuery: bookSearchInitialQuery)
             .id("\(viewModel.bookID)|\(bookSearchInitialQuery)")
+            .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(item: $selectionFilterDraft) { draft in
             ReaderFilterRuleEditorSheet(
@@ -729,22 +730,26 @@ private struct ReaderScreen: View {
                     Task { await showToast("规则数量已达上限") }
                 }
             }
+            .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(item: $exportPrompt, onDismiss: continueExportAfterPrompt) { prompt in
-            switch prompt {
-            case .scope(let format):
-                ReaderExportScopeSheet(
-                    onSelect: { chooseExportAction(.start(format, currentOnly: $0)) },
-                    onCancel: { exportPrompt = nil }
-                )
-            case .recovery(let recovery):
-                ReaderExportRecoverySheet(
-                    batch: recovery.batch,
-                    onRetry: { chooseExportAction(.retry(recovery)) },
-                    onExportPartial: { chooseExportAction(.partial(recovery)) },
-                    onCancel: { exportPrompt = nil }
-                )
+            Group {
+                switch prompt {
+                case .scope(let format):
+                    ReaderExportScopeSheet(
+                        onSelect: { chooseExportAction(.start(format, currentOnly: $0)) },
+                        onCancel: { exportPrompt = nil }
+                    )
+                case .recovery(let recovery):
+                    ReaderExportRecoverySheet(
+                        batch: recovery.batch,
+                        onRetry: { chooseExportAction(.retry(recovery)) },
+                        onExportPartial: { chooseExportAction(.partial(recovery)) },
+                        onCancel: { exportPrompt = nil }
+                    )
+                }
             }
+            .preferredColorScheme(readerPreferredColorScheme)
         }
         .confirmationDialog("缓存剩余章节", isPresented: $confirmsRemainingCache, titleVisibility: .visible) {
             Button("开始缓存") { cacheUpcomingChapters(limit: nil) }
@@ -755,14 +760,17 @@ private struct ReaderScreen: View {
         .sheet(isPresented: $showsCacheFailures) {
             if let failures = chapterCacheReport?.failures {
                 ReaderChapterCacheFailuresSheet(failures: failures)
+                    .preferredColorScheme(readerPreferredColorScheme)
             }
         }
         .sheet(item: $appearanceManagerMode) { mode in
             ReaderAppearanceManager(fontName: preferenceBinding(\.fontName), themeIndex: preferenceBinding(\.themeIndex),
                                     mode: mode)
+                .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(item: $bookAppearanceDraft) { draft in
             ReaderBookAppearanceEditor(draft: draft, preferences: readerPreferences, appearance: appearance)
+                .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(isPresented: $showsReviewSources) {
             ReaderReviewSourcesSheet(viewModel: viewModel) {
@@ -770,11 +778,13 @@ private struct ReaderScreen: View {
                 openReviewsPanel()
             }
                 .id(viewModel.currentChapter.id)
+                .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(isPresented: $showsBookReviews) {
             if let bookReviewContext {
                 XBSBookReviewSheet(context: bookReviewContext, detailURL: viewModel.readerActionBookURL,
                                    book: viewModel.readerBookReviewMetadata, title: viewModel.bookTitle)
+                    .preferredColorScheme(readerPreferredColorScheme)
             }
         }
         .listeningSetup($listeningRequest)
@@ -782,6 +792,7 @@ private struct ReaderScreen: View {
             CompatibleNavigationRoot {
                 TTSConfigSettingsView()
             }
+            .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(item: $pendingCloudConsent, onDismiss: {
             let action = afterCloudConsent
@@ -794,9 +805,11 @@ private struct ReaderScreen: View {
                 ttsProfileStore.selectProfile(profile)
                 cloudConsentApproved = true
             }
+            .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(isPresented: $showsContentFilter, onDismiss: reloadContentAfterFilterEdit) {
             ReaderContentFilterView(bookScope: viewModel.readerFilterBookScope)
+                .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(isPresented: $showsSwipeGestureEditor) {
             CompatibleNavigationRoot {
@@ -812,6 +825,7 @@ private struct ReaderScreen: View {
                     }
                 )
             }
+            .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(isPresented: $showsTapZoneEditor) {
             ReaderTapZoneEditor(
@@ -820,6 +834,7 @@ private struct ReaderScreen: View {
                     openPanel(.interaction)
                 }
             )
+            .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(isPresented: $showsSelectionMenuEditor) {
             CompatibleNavigationRoot {
@@ -831,6 +846,7 @@ private struct ReaderScreen: View {
                     }
                 )
             }
+            .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(item: $annotationController.activeNoteDraft) { draft in
             ReaderNoteEditorSheet(

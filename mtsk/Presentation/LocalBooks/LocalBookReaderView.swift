@@ -589,6 +589,7 @@ struct LocalBookReaderView: View {
                     }
                 )
             }
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(item: $selectionFilterDraft) { draft in
             ReaderFilterRuleEditorSheet(
@@ -607,6 +608,7 @@ struct LocalBookReaderView: View {
                     annotationController.notify("规则数量已达上限")
                 }
             }
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showsTapZoneEditor) {
             ReaderTapZoneEditor(
@@ -615,6 +617,7 @@ struct LocalBookReaderView: View {
                     open(.interaction)
                 }
             )
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showsSelectionMenuEditor) {
             CompatibleNavigationRoot {
@@ -626,6 +629,7 @@ struct LocalBookReaderView: View {
                     }
                 )
             }
+            .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .task(id: locationKey) {
             guard !catalogWasRebuilt else { return }
