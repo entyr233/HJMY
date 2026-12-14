@@ -300,11 +300,16 @@ struct LocalBookReaderView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 }
                 if panel == .contents {
-                    catalog
-                        .environment(\.colorScheme, theme.isDark ? .dark : .light)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .ignoresSafeArea(edges: .bottom)
-                        .transition(.appMove(edge: .leading))
+                    ReaderCatalogSwipeDismissContainer(
+                        isEnabled: panel == .contents,
+                        onDismissCompleted: finishInteractiveCatalogDismissToReading
+                    ) {
+                        catalog
+                            .environment(\.colorScheme, theme.isDark ? .dark : .light)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .ignoresSafeArea(edges: .bottom)
+                    .transition(.appMove(edge: .leading))
                 } else if let panel {
                     Color.black.opacity(0.25).ignoresSafeArea().onTapGesture { closePanel() }
                     VStack(spacing: 0) {
@@ -813,6 +818,22 @@ struct LocalBookReaderView: View {
         autoReadSession.pause()
         brightness = Double(UIScreen.main.brightness)
         withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) { panel = target; barsVisible = true }
+    }
+    private func closeCatalogToReading() {
+        originalImageInToolbar = nil
+        withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) {
+            panel = nil
+            barsVisible = false
+        }
+    }
+    private func finishInteractiveCatalogDismissToReading() {
+        originalImageInToolbar = nil
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            panel = nil
+            barsVisible = false
+        }
     }
     private func closePanel() {
         withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) { panel = nil }
@@ -1495,7 +1516,7 @@ struct LocalBookReaderView: View {
             bookmarks: [], showsBookmarks: false, isLoading: book.format == .pdf && pdf == nil,
             errorMessage: loadingError, continuationTitle: nil,
             isReversed: $catalogReversed, selectedSegment: $catalogSegment, searchText: $catalogSearch,
-            onClose: closePanel, onSelectChapter: selectCatalogChapter, onSelectBookmark: { _ in },
+            onClose: closeCatalogToReading, onSelectChapter: selectCatalogChapter, onSelectBookmark: { _ in },
             onRefresh: nil, onSwitchSource: nil,
             conversionMode: preferences.fanjianMode,
             annotations: annotationController.annotations,

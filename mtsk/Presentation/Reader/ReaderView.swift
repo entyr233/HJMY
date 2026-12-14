@@ -2022,8 +2022,13 @@ private struct ReaderScreen: View {
             switch renderedPanel {
             case .catalog:
                 if isRenderedPanelVisible {
-                    catalogFullScreenOverlay
-                        .transition(AppSkinBehavior.active.readerCatalogSlidesUp ? .appMove(edge: .bottom) : .appMove(edge: .leading))
+                    ReaderCatalogSwipeDismissContainer(
+                        isEnabled: activePanel == .catalog,
+                        onDismissCompleted: finishInteractiveCatalogDismissToReading
+                    ) {
+                        catalogFullScreenOverlay
+                    }
+                    .transition(AppSkinBehavior.active.readerCatalogSlidesUp ? .appMove(edge: .bottom) : .appMove(edge: .leading))
                 }
             case .tutorial:
                 tutorialPanelOverlay
@@ -3167,8 +3172,7 @@ private struct ReaderScreen: View {
             selectedSegment: $catalogSegmentSelection,
             searchText: $catalogSearchText,
             onClose: {
-                cancelCatalogJump()
-                closeActivePanel()
+                closeCatalogToReading()
             },
             onSelectChapter: { chapter in
                 jumpFromCatalogOverlay(chapter)
@@ -5237,6 +5241,29 @@ private struct ReaderScreen: View {
         guard activePanel == nil else { return }
         AppHaptics.light()
         withAnimation(readerChromeAnimation) {
+            barsHidden = true
+        }
+    }
+
+    private func closeCatalogToReading() {
+        cancelCatalogJump()
+        ReaderPerformance.event("PanelClose")
+        readerPreferences.setTypographyEditing(false)
+        closeChrome()
+    }
+
+    private func finishInteractiveCatalogDismissToReading() {
+        cancelCatalogJump()
+        ReaderPerformance.event("PanelClose")
+        readerPreferences.setTypographyEditing(false)
+        panelTransitionID += 1
+        panelNavigation.clear()
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            isRenderedPanelVisible = false
+            activePanel = nil
+            renderedPanel = nil
             barsHidden = true
         }
     }
