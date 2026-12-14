@@ -399,8 +399,8 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                 }
             }
         }
-        .frame(width: viewportWidth)
         .ignoresSafeArea(.container, edges: .bottom)
+        .frame(width: viewportWidth)
         .modifier(BookshelfBackdrop(
             sceneHeight: showsBlackHoleBackdrop ? sceneHeight : nil,
             animationEnabled: themeAnimationEnabled && readingItem == nil && pendingRoute == nil

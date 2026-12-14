@@ -64,6 +64,7 @@ struct ReadingStatsPage: View {
             .padding(.top, embedsInHome ? 14 : 12)
             .padding(.bottom, max(24, bottomSafeAreaInset + 20))
         }
+        .ignoresSafeArea(.container, edges: embedsInHome ? .bottom : [])
         .appReadableListWidth()
         .inkScrollBackground()
         .refreshable {
