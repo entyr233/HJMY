@@ -419,6 +419,10 @@ private struct ReaderSettingsPage: View {
 
             Section("交互") {
                 Toggle("长按选择文字", isOn: $longPressSelectText)
+                NavigationLink("选字工具栏") {
+                    ReaderSelectionMenuEditorView()
+                }
+                .accessibilityIdentifier("reader.settings.selectionMenu")
                 Button("点击区域设置") {
                     showsTapZoneEditor = true
                 }

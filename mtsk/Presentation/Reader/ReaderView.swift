@@ -179,6 +179,7 @@ private struct ReaderScreen: View {
     @State private var showsContentFilter = false
     @State private var showsSwipeGestureEditor = false
     @State private var showsTapZoneEditor = false
+    @State private var showsSelectionMenuEditor = false
     @State private var swipeGestureHint: ReaderSwipeGestureHintState?
     @State private var didFireSwipeThresholdHaptic = false
     private struct TypographyEditorSession: Identifiable {
@@ -784,6 +785,11 @@ private struct ReaderScreen: View {
         }
         .sheet(isPresented: $showsTapZoneEditor) {
             ReaderTapZoneEditor()
+        }
+        .sheet(isPresented: $showsSelectionMenuEditor) {
+            CompatibleNavigationRoot {
+                ReaderSelectionMenuEditorView(showsDoneButton: true)
+            }
         }
         .sheet(item: $annotationController.activeNoteDraft) { draft in
             ReaderNoteEditorSheet(
@@ -2751,6 +2757,37 @@ private struct ReaderScreen: View {
             }
             .padding(.horizontal, AppSpacing.large)
             .padding(.vertical, 10)
+
+            ReaderSettingsDivider()
+
+            Button {
+                closeActivePanel()
+                showsSelectionMenuEditor = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "slider.horizontal.3")
+                        .appChromeFont(size: 16, weight: .medium)
+                        .foregroundStyle(ReaderSettingsStyle.accent)
+                        .frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("选字工具栏")
+                            .appChromeFont(size: 15, weight: .medium)
+                            .foregroundStyle(ReadingChromeStyle.onChrome(0.9))
+                        Text("自定义长按选字菜单开关与排序")
+                            .appChromeFont(size: 11)
+                            .foregroundStyle(ReadingChromeStyle.onChrome(0.5))
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .appChromeFont(size: 12, weight: .semibold)
+                        .foregroundStyle(ReadingChromeStyle.onChrome(0.4))
+                }
+                .padding(.horizontal, AppSpacing.large)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("reader.interaction.selectionMenu")
 
             ReaderSettingsDivider()
 

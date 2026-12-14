@@ -117,7 +117,15 @@ public enum ReaderUnderlineMenuPlanner {
     }
 }
 
+/// 支持从按钮上直接起手横向滑动的工具栏滚动容器。
+private final class SelectionMenuScrollView: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        true
+    }
+}
+
 /// 仿番茄/起点/微信读书样式的深色悬浮操作条（图标在上 + 文案在下 + 带箭头胶囊背景）。
+/// 按钮排布为单行自适应宽度，超出屏幕宽度时支持横向连续滑动，无需箭头翻页。
 public final class ReaderSelectionMenuBar: UIView {
     public enum Mode: Equatable {
         case newSelection
@@ -127,15 +135,29 @@ public final class ReaderSelectionMenuBar: UIView {
     public var onAction: ((ReaderSelectionMenuAction) -> Void)?
 
     private var mode: Mode = .newSelection
-    private var showingSecondaryPage = false
+    private var configuration: ReaderSelectionMenuConfiguration = .default
     private var currentStyle: BookHighlightStyle = .wave
     private var currentColor: BookHighlightColor = .terracotta
     private var lastAnchorRect: CGRect = .zero
 
     private let bubbleLayer = CAShapeLayer()
-    private let contentStack = UIStackView()
+    private let actionsScrollView = SelectionMenuScrollView()
     private let actionsRow = UIStackView()
+    private let styleScrollView = SelectionMenuScrollView()
     private let styleRow = UIStackView()
+
+    /// 供单元测试核验当前渲染按钮标识与滚动能力。
+    public var renderedActionIdentifiers: [String] {
+        actionsRow.arrangedSubviews.compactMap(\.accessibilityIdentifier)
+    }
+
+    public var isActionRowScrollable: Bool {
+        actionsScrollView.isScrollEnabled
+    }
+
+    public var isStyleRowHidden: Bool {
+        styleScrollView.isHidden
+    }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -158,33 +180,47 @@ public final class ReaderSelectionMenuBar: UIView {
         bubbleLayer.shadowOffset = CGSize(width: 0, height: 4)
         layer.insertSublayer(bubbleLayer, at: 0)
 
-        contentStack.axis = .vertical
-        contentStack.spacing = 6
-        contentStack.alignment = .fill
-        addSubview(contentStack)
+        configureScrollView(actionsScrollView)
+        addSubview(actionsScrollView)
 
         actionsRow.axis = .horizontal
         actionsRow.spacing = 2
         actionsRow.alignment = .center
         actionsRow.distribution = .fill
-        contentStack.addArrangedSubview(actionsRow)
+        actionsScrollView.addSubview(actionsRow)
+
+        configureScrollView(styleScrollView)
+        styleScrollView.isHidden = true
+        addSubview(styleScrollView)
 
         styleRow.axis = .horizontal
         styleRow.spacing = 6
         styleRow.alignment = .center
         styleRow.distribution = .fill
-        styleRow.isHidden = true
-        contentStack.addArrangedSubview(styleRow)
+        styleScrollView.addSubview(styleRow)
+    }
+
+    private func configureScrollView(_ scrollView: UIScrollView) {
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.alwaysBounceHorizontal = false
+        scrollView.alwaysBounceVertical = false
+        scrollView.bounces = true
+        scrollView.delaysContentTouches = false
+        scrollView.canCancelContentTouches = true
+        scrollView.clipsToBounds = true
+        scrollView.backgroundColor = .clear
     }
 
     public func present(
         mode: Mode,
         around selectionRect: CGRect,
         in containerView: UIView,
-        safeAreaInsets: UIEdgeInsets
+        safeAreaInsets: UIEdgeInsets,
+        configuration: ReaderSelectionMenuConfiguration? = nil
     ) {
         self.mode = mode
-        self.showingSecondaryPage = false
+        self.configuration = configuration ?? ReaderSelectionMenuConfiguration.current()
         self.lastAnchorRect = selectionRect
         if case .existingAnnotation(let item) = mode {
             self.currentStyle = item.style
@@ -196,6 +232,8 @@ public final class ReaderSelectionMenuBar: UIView {
             containerView.addSubview(self)
         }
         isHidden = false
+        actionsScrollView.setContentOffset(.zero, animated: false)
+        styleScrollView.setContentOffset(.zero, animated: false)
         relayout(around: selectionRect, in: containerView, safeAreaInsets: safeAreaInsets)
     }
 
@@ -210,17 +248,28 @@ public final class ReaderSelectionMenuBar: UIView {
         safeAreaInsets: UIEdgeInsets
     ) {
         let maxWidth = max(200, containerView.bounds.width - ReaderSelectionMenuLayout.horizontalMargin * 2)
-        let fitting = contentStack.systemLayoutSizeFitting(
-            CGSize(width: maxWidth, height: UIView.layoutFittingCompressedSize.height),
-            withHorizontalFittingPriority: .fittingSizeLevel,
-            verticalFittingPriority: .fittingSizeLevel
-        )
         let horizontalPad: CGFloat = 10
         let verticalPad: CGFloat = 8
+        let rowSpacing: CGFloat = 6
+
+        let actionsFitting = actionsRow.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        let actionsWidth = ceil(actionsFitting.width)
+        let actionsHeight = max(44, ceil(actionsFitting.height))
+
+        let showsStyleRow = !styleScrollView.isHidden
+        let styleFitting = showsStyleRow ? styleRow.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize) : .zero
+        let styleWidth = showsStyleRow ? ceil(styleFitting.width) : 0
+        let styleHeight = showsStyleRow ? max(24, ceil(styleFitting.height)) : 0
+
+        let naturalContentWidth = max(actionsWidth, styleWidth)
+        let bubbleWidth = min(maxWidth, max(64, naturalContentWidth + horizontalPad * 2))
+        let innerWidth = max(0, bubbleWidth - horizontalPad * 2)
+        let contentHeight = actionsHeight + (showsStyleRow ? (rowSpacing + styleHeight) : 0)
         let bubbleSize = CGSize(
-            width: min(maxWidth, ceil(fitting.width) + horizontalPad * 2),
-            height: ceil(fitting.height) + verticalPad * 2
+            width: bubbleWidth,
+            height: contentHeight + verticalPad * 2
         )
+
         let layout = ReaderSelectionMenuLayout.compute(
             selectionRect: selectionRect,
             menuSize: bubbleSize,
@@ -229,12 +278,26 @@ public final class ReaderSelectionMenuBar: UIView {
         )
         frame = layout.frame
         let topOffset = layout.arrowPointsDown ? verticalPad : (ReaderSelectionMenuLayout.arrowHeight + verticalPad)
-        contentStack.frame = CGRect(
-            x: horizontalPad,
-            y: topOffset,
-            width: max(0, layout.frame.width - horizontalPad * 2),
-            height: max(0, bubbleSize.height - verticalPad * 2)
-        )
+
+        let actionsCanScroll = actionsWidth > innerWidth + 0.5
+        actionsScrollView.frame = CGRect(x: horizontalPad, y: topOffset, width: innerWidth, height: actionsHeight)
+        let actionsOriginX = actionsCanScroll ? 0 : max(0, floor((innerWidth - actionsWidth) / 2))
+        actionsRow.frame = CGRect(x: actionsOriginX, y: 0, width: actionsWidth, height: actionsHeight)
+        actionsScrollView.contentSize = CGSize(width: max(innerWidth, actionsWidth), height: actionsHeight)
+        actionsScrollView.isScrollEnabled = actionsCanScroll
+        actionsScrollView.alwaysBounceHorizontal = actionsCanScroll
+
+        if showsStyleRow {
+            let styleY = topOffset + actionsHeight + rowSpacing
+            let styleCanScroll = styleWidth > innerWidth + 0.5
+            styleScrollView.frame = CGRect(x: horizontalPad, y: styleY, width: innerWidth, height: styleHeight)
+            let styleOriginX = styleCanScroll ? 0 : max(0, floor((innerWidth - styleWidth) / 2))
+            styleRow.frame = CGRect(x: styleOriginX, y: 0, width: styleWidth, height: styleHeight)
+            styleScrollView.contentSize = CGSize(width: max(innerWidth, styleWidth), height: styleHeight)
+            styleScrollView.isScrollEnabled = styleCanScroll
+            styleScrollView.alwaysBounceHorizontal = styleCanScroll
+        }
+
         updateBubblePath(layout: layout)
     }
 
@@ -287,98 +350,23 @@ public final class ReaderSelectionMenuBar: UIView {
         actionsRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
         styleRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
+        let configuredItems = configuration.resolvedItems(for: mode)
+        for menuItem in configuredItems {
+            actionsRow.addArrangedSubview(makeActionButton(
+                title: menuItem.title(for: mode),
+                systemImage: menuItem.systemImage,
+                identifier: menuItem.accessibilityIdentifier
+            ) { [weak self] in
+                self?.onAction?(menuItem.menuAction)
+            })
+        }
+
         switch mode {
         case .newSelection:
-            styleRow.isHidden = true
-            if showingSecondaryPage {
-                actionsRow.addArrangedSubview(makeChevronButton(pointingLeft: true) { [weak self] in
-                    self?.togglePage()
-                })
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "角色",
-                    systemImage: "person.wave.2",
-                    identifier: "reader.selection.role"
-                ) { [weak self] in
-                    self?.onAction?(.configureRole)
-                })
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "词典",
-                    systemImage: "book",
-                    identifier: "reader.selection.dict"
-                ) { [weak self] in
-                    self?.onAction?(.lookupDictionary)
-                })
-            } else {
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "从本段听",
-                    systemImage: "headphones",
-                    identifier: "reader.selection.listen"
-                ) { [weak self] in
-                    self?.onAction?(.readFromHere)
-                })
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "复制",
-                    systemImage: "doc.on.doc",
-                    identifier: "reader.selection.copy"
-                ) { [weak self] in
-                    self?.onAction?(.copy)
-                })
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "划线",
-                    systemImage: "underline",
-                    identifier: "reader.selection.underline"
-                ) { [weak self] in
-                    self?.onAction?(.underline)
-                })
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "分享",
-                    systemImage: "square.and.arrow.up",
-                    identifier: "reader.selection.share"
-                ) { [weak self] in
-                    self?.onAction?(.share)
-                })
-                actionsRow.addArrangedSubview(makeActionButton(
-                    title: "写笔记",
-                    systemImage: "square.and.pencil",
-                    identifier: "reader.selection.note"
-                ) { [weak self] in
-                    self?.onAction?(.writeNote)
-                })
-                actionsRow.addArrangedSubview(makeChevronButton(pointingLeft: false) { [weak self] in
-                    self?.togglePage()
-                })
-            }
+            styleScrollView.isHidden = true
 
         case .existingAnnotation(let item):
-            styleRow.isHidden = false
-            actionsRow.addArrangedSubview(makeActionButton(
-                title: "从本段听",
-                systemImage: "headphones",
-                identifier: "reader.selection.listen"
-            ) { [weak self] in
-                self?.onAction?(.readFromHere)
-            })
-            actionsRow.addArrangedSubview(makeActionButton(
-                title: "复制",
-                systemImage: "doc.on.doc",
-                identifier: "reader.selection.copy"
-            ) { [weak self] in
-                self?.onAction?(.copy)
-            })
-            actionsRow.addArrangedSubview(makeActionButton(
-                title: "分享",
-                systemImage: "square.and.arrow.up",
-                identifier: "reader.selection.share"
-            ) { [weak self] in
-                self?.onAction?(.share)
-            })
-            actionsRow.addArrangedSubview(makeActionButton(
-                title: item.hasNote ? "改笔记" : "写笔记",
-                systemImage: "square.and.pencil",
-                identifier: "reader.selection.note"
-            ) { [weak self] in
-                self?.onAction?(.writeNote)
-            })
+            styleScrollView.isHidden = false
             actionsRow.addArrangedSubview(makeActionButton(
                 title: "删划线",
                 systemImage: "trash",
@@ -416,6 +404,8 @@ public final class ReaderSelectionMenuBar: UIView {
                         range: item.range, style: self.currentStyle, color: color, hasNote: item.hasNote
                     ))
                     self.rebuildButtons()
+                    self.actionsRow.layoutIfNeeded()
+                    self.styleRow.layoutIfNeeded()
                 }
                 self.onAction?(.updateAnnotationStyle(id: itemID, style: self.currentStyle, color: color))
             }, for: .touchUpInside)
@@ -453,20 +443,14 @@ public final class ReaderSelectionMenuBar: UIView {
                         range: item.range, style: style, color: self.currentColor, hasNote: item.hasNote
                     ))
                     self.rebuildButtons()
+                    self.actionsRow.layoutIfNeeded()
+                    self.styleRow.layoutIfNeeded()
                 }
                 self.onAction?(.updateAnnotationStyle(id: itemID, style: style, color: self.currentColor))
             }, for: .touchUpInside)
             styleContainer.addArrangedSubview(button)
         }
         styleRow.addArrangedSubview(styleContainer)
-    }
-
-    private func togglePage() {
-        showingSecondaryPage.toggle()
-        rebuildButtons()
-        if let container = superview {
-            relayout(around: lastAnchorRect, in: container, safeAreaInsets: container.safeAreaInsets)
-        }
     }
 
     private func makeActionButton(
@@ -490,22 +474,8 @@ public final class ReaderSelectionMenuBar: UIView {
         button.accessibilityIdentifier = identifier
         button.accessibilityLabel = title
         button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
-        return button
-    }
-
-    private func makeChevronButton(pointingLeft: Bool, action: @escaping () -> Void) -> UIButton {
-        var config = UIButton.Configuration.plain()
-        config.image = UIImage(
-            systemName: pointingLeft ? "chevron.left" : "chevron.right",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
-        )
-        config.baseForegroundColor = UIColor.white.withAlphaComponent(0.75)
-        config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 4, bottom: 6, trailing: 4)
-        let button = UIButton(configuration: config)
-        button.accessibilityLabel = pointingLeft ? "返回主菜单" : "更多操作"
-        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true
-        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.setContentHuggingPriority(.required, for: .horizontal)
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return button
     }

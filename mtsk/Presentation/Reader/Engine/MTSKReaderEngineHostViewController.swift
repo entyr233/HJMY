@@ -1730,6 +1730,7 @@ extension MTSKReaderEngineHostViewController: UIGestureRecognizerDelegate {
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer === customSwipeGesture {
             guard allowsCustomSwipeGestures,
+                  !hasActiveTextSelection,
                   !ReaderInlineMedia.isControlTouch(touch),
                   activeCustomSwipeConfiguration().hasAnyAction else {
                 return false

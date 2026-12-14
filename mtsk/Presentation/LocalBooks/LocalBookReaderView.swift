@@ -25,6 +25,7 @@ struct LocalBookReaderView: View {
     @State private var tutorialPresented = false
     @State private var showsSwipeGestureEditor = false
     @State private var showsTapZoneEditor = false
+    @State private var showsSelectionMenuEditor = false
     @AppStorage("tr_useLongPress") private var longPressSelectText = true
     @ObservedObject private var speechSession = ReadAloudSessionStore.shared
     @Environment(\.dismiss) private var dismiss
@@ -570,6 +571,11 @@ struct LocalBookReaderView: View {
         }
         .sheet(isPresented: $showsTapZoneEditor) {
             ReaderTapZoneEditor()
+        }
+        .sheet(isPresented: $showsSelectionMenuEditor) {
+            CompatibleNavigationRoot {
+                ReaderSelectionMenuEditorView(showsDoneButton: true)
+            }
         }
         .task(id: locationKey) {
             guard !catalogWasRebuilt else { return }
@@ -1358,6 +1364,15 @@ struct LocalBookReaderView: View {
                 }
                 .padding(.horizontal, AppSpacing.large)
                 .frame(minHeight: 52)
+                ReaderSettingsDivider()
+                interactionActionRow(
+                    "选字工具栏",
+                    subtitle: "自定义长按选字菜单开关与排序",
+                    accessibilityID: "local.reader.interaction.selectionMenu"
+                ) {
+                    closePanel()
+                    showsSelectionMenuEditor = true
+                }
                 .overlay(alignment: .bottom) { ReaderSettingsDivider() }
             }
             interactionActionRow(

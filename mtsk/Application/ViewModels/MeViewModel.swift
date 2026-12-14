@@ -654,6 +654,7 @@ enum BackupConstants {
         "tr_showProgress": .bool,
         "tr_showFProgress": .bool,
         "tr_useLongPress": .bool,
+        ReaderSelectionMenuConfiguration.storageKey: .string,
         "search_showHis": .bool,
         "search_showRel": .bool,
         "search_showFilterTip": .bool,
