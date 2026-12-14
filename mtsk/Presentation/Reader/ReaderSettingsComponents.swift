@@ -2134,7 +2134,10 @@ struct ReaderTypographyDraftControls: View {
     var allowsDialogueHighlight: Bool = true
     var showDialogueHighlight: Bool = true
     var availableBodyHeight: CGFloat? = nil
+    var referenceViewportSize: CGSize = CGSize(width: 390, height: 844)
     var referenceSafeAreaInsets: UIEdgeInsets = .zero
+    var allowsDoubleColumn: Bool = false
+    var isScrollMode: Bool = false
     @ObservedObject var inputCoordinator: ReaderNumericInputCoordinator
     var onAdjustingGuide: (ReaderPreviewGuideKind?) -> Void = { _ in }
 
@@ -2164,6 +2167,32 @@ struct ReaderTypographyDraftControls: View {
             bodySize
         )
         return Int(resolved.rounded())
+    }
+
+    private var bodyMarginRanges: (top: ClosedRange<Double>, bottom: ClosedRange<Double>) {
+        ReaderViewportLayout.effectiveBodyMarginRanges(
+            for: draft,
+            viewportSize: referenceViewportSize,
+            safeAreaInsets: referenceSafeAreaInsets,
+            allowsDoubleColumn: allowsDoubleColumn,
+            isScroll: isScrollMode
+        )
+    }
+
+    private var bodyTopMarginConstraintHint: String? {
+        let lower = bodyMarginRanges.top.lowerBound
+        if draft.topMargin < lower - 0.001 {
+            return "已保留跨设备偏移，当前设备下限为 \(Int(lower.rounded()))（已贴边）"
+        }
+        return nil
+    }
+
+    private var bodyBottomMarginConstraintHint: String? {
+        let lower = bodyMarginRanges.bottom.lowerBound
+        if draft.bottomMargin < lower - 0.001 {
+            return "已保留跨设备偏移，当前设备下限为 \(Int(lower.rounded()))（已贴边）"
+        }
+        return nil
     }
 
     private var headerTopRange: ClosedRange<Double> {
@@ -2291,9 +2320,13 @@ struct ReaderTypographyDraftControls: View {
             draftRow(
                 "上边距",
                 value: draft.topMargin,
-                range: ReaderTypographyLimits.topMargin,
+                range: bodyMarginRanges.top,
                 step: 1,
+                customInputRange: bodyMarginRanges.top,
+                constraintHint: bodyTopMarginConstraintHint,
                 guide: .topMargin,
+                resetValue: 0,
+                resetAccessibilityIdentifier: "reader.body.topMargin.reset",
                 id: "body.topMargin"
             ) {
                 draft.topMargin = $0
@@ -2302,9 +2335,13 @@ struct ReaderTypographyDraftControls: View {
             draftRow(
                 "下边距",
                 value: draft.bottomMargin,
-                range: ReaderTypographyLimits.bottomMargin,
+                range: bodyMarginRanges.bottom,
                 step: 1,
+                customInputRange: bodyMarginRanges.bottom,
+                constraintHint: bodyBottomMarginConstraintHint,
                 guide: .bottomMargin,
+                resetValue: 0,
+                resetAccessibilityIdentifier: "reader.body.bottomMargin.reset",
                 id: "body.bottomMargin"
             ) {
                 draft.bottomMargin = $0

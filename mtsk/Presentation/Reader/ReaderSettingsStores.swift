@@ -169,8 +169,8 @@ enum ReaderTypographyLimits {
     static let wordSpacing: ClosedRange<Double> = -2...6
     static let headIndentCharacters: ClosedRange<Double> = 0...4
     static let horizontalPadding: ClosedRange<Double> = 0...200
-    static let topMargin: ClosedRange<Double> = 0...200
-    static let bottomMargin: ClosedRange<Double> = 0...120
+    static let topMargin: ClosedRange<Double> = -100...200
+    static let bottomMargin: ClosedRange<Double> = -100...120
     static let widgetHorizontal: ClosedRange<Double> = 0...200
     static let widgetTitleTop: ClosedRange<Double> = -100...200
     static let widgetBottom: ClosedRange<Double> = -100...120
@@ -1040,14 +1040,14 @@ final class ReaderPreferencesStore: ObservableObject {
     var topMargin: Double {
         get { layout.topMargin }
         set {
-            let clamped = ReaderTypographyLimits.clamped(newValue, to: ReaderTypographyLimits.topMargin)
+            let clamped = ReaderTypographyLimits.clampedWidgetOffset(newValue, to: ReaderTypographyLimits.topMargin)
             updateLayout(\.topMargin, value: clamped, key: Key.topMargin)
         }
     }
     var bottomMargin: Double {
         get { layout.bottomMargin }
         set {
-            let clamped = ReaderTypographyLimits.clamped(newValue, to: ReaderTypographyLimits.bottomMargin)
+            let clamped = ReaderTypographyLimits.clampedWidgetOffset(newValue, to: ReaderTypographyLimits.bottomMargin)
             updateLayout(\.bottomMargin, value: clamped, key: Key.bottomMargin)
         }
     }
@@ -1379,8 +1379,8 @@ final class ReaderPreferencesStore: ObservableObject {
             lineSpacing: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.lineSpacing) as? Double ?? preset.lineSpacing, to: ReaderTypographyLimits.lineSpacing),
             horizontalPadding: horizontalPadding,
             verticalPadding: (isLegacyPadPreset ? nil : (defaults.object(forKey: Key.verticalPadding) as? Double)) ?? preset.topMargin,
-            topMargin: ReaderTypographyLimits.clamped((isLegacyPadPreset ? nil : storedTop) ?? preset.topMargin, to: ReaderTypographyLimits.topMargin),
-            bottomMargin: ReaderTypographyLimits.clamped((isLegacyPadPreset ? nil : storedBottom) ?? preset.bottomMargin, to: ReaderTypographyLimits.bottomMargin),
+            topMargin: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : storedTop) ?? preset.topMargin, to: ReaderTypographyLimits.topMargin),
+            bottomMargin: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : storedBottom) ?? preset.bottomMargin, to: ReaderTypographyLimits.bottomMargin),
             widgetLeft: widgetLeft,
             widgetRight: widgetRight,
             widgetBottom: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetBottom) as? Double)) ?? preset.widgetBottom, to: ReaderTypographyLimits.widgetBottom),

@@ -633,4 +633,89 @@ final class ReaderVerticalWidgetMarginTests: XCTestCase {
         XCTAssertEqual(targetCustom.snapshot.widgetTitleTop, 23)
         XCTAssertEqual(targetCustom.snapshot.widgetBottom, 10)
     }
+
+    // MARK: - 4. Negative Body Top / Bottom Margins
+
+    func testNegativeBodyTopAndBottomMarginsExpandCanvasAndRespectDynamicBounds() throws {
+        let dynamicIsland = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+        let bounds = CGRect(x: 0, y: 0, width: 393, height: 852)
+
+        var layout = ReaderLayoutPreferences(
+            snapshot: ReaderLayoutSnapshot(),
+            fontName: "",
+            layoutPresetID: "default1"
+        )
+        let baseViewport = ReaderViewportLayout.make(
+            for: layout,
+            bounds: bounds,
+            safeAreaInsets: dynamicIsland,
+            isScroll: false
+        )
+        let ranges = ReaderViewportLayout.effectiveBodyMarginRanges(
+            for: layout,
+            viewportSize: bounds.size,
+            safeAreaInsets: dynamicIsland,
+            isScroll: false
+        )
+        XCTAssertLessThan(ranges.top.lowerBound, 0)
+        XCTAssertLessThan(ranges.bottom.lowerBound, 0)
+        XCTAssertEqual(ranges.top.upperBound, 200)
+        XCTAssertEqual(ranges.bottom.upperBound, 120)
+
+        // Negative top/bottom margins immediately pull body upward/downward with zero dead zone.
+        layout.topMargin = -12
+        layout.bottomMargin = -10
+        let expandedPaging = ReaderViewportLayout.make(
+            for: layout,
+            bounds: bounds,
+            safeAreaInsets: dynamicIsland,
+            isScroll: false
+        )
+        let expandedScroll = ReaderViewportLayout.make(
+            for: layout,
+            bounds: bounds,
+            safeAreaInsets: dynamicIsland,
+            isScroll: true
+        )
+        XCTAssertEqual(baseViewport.body.minY - expandedPaging.body.minY, 12, accuracy: 0.01)
+        XCTAssertEqual(expandedPaging.body.maxY - baseViewport.body.maxY, 10, accuracy: 0.01)
+        XCTAssertEqual(expandedPaging.body.height - baseViewport.body.height, 22, accuracy: 0.01)
+        XCTAssertEqual(expandedScroll.body, expandedPaging.body)
+
+        // Reaching effective lower bound clamps cleanly at physical screen edge 0 (when protected <= 100).
+        layout.topMargin = ranges.top.lowerBound
+        layout.bottomMargin = ranges.bottom.lowerBound
+        let edgeViewport = ReaderViewportLayout.make(
+            for: layout,
+            bounds: bounds,
+            safeAreaInsets: dynamicIsland,
+            isScroll: false
+        )
+        XCTAssertEqual(edgeViewport.body.minY, 0, accuracy: 0.5)
+        XCTAssertEqual(bounds.maxY - edgeViewport.body.maxY, 0, accuracy: 0.5)
+
+        // Strict validation, store persistence, and transfer file round-trip preserve negative body margins.
+        var snap = ReaderLayoutSnapshot()
+        snap.topMargin = -18
+        snap.bottomMargin = -14
+        let validSnap = try snap.validateStrict()
+        XCTAssertEqual(validSnap.topMargin, -18)
+        XCTAssertEqual(validSnap.bottomMargin, -14)
+
+        var invalidSnap = snap
+        invalidSnap.topMargin = -101
+        XCTAssertThrowsError(try invalidSnap.validateStrict())
+
+        let transferData = try ReaderLayoutPresetTransferFile(name: "负边距方案", parameters: validSnap).encodeData()
+        let decodedTransfer = try ReaderLayoutPresetTransferFile.decode(from: transferData, migrationSafeArea: .zero)
+        XCTAssertEqual(decodedTransfer.parameters.topMargin, -18)
+        XCTAssertEqual(decodedTransfer.parameters.bottomMargin, -14)
+
+        let store = ReaderPreferencesStore(defaults: defaults, premiumGate: nil, migrationSafeArea: dynamicIsland)
+        store.topMargin = -18
+        store.bottomMargin = -14
+        let reloaded = ReaderPreferencesStore(defaults: defaults, premiumGate: nil, migrationSafeArea: dynamicIsland)
+        XCTAssertEqual(reloaded.topMargin, -18)
+        XCTAssertEqual(reloaded.bottomMargin, -14)
+    }
 }

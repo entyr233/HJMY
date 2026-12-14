@@ -77,6 +77,41 @@ struct ReaderViewportLayout: Equatable {
         return lower...upper
     }
 
+    /// 根据当前安全区与可见页眉/页脚保护高度，动态计算正文上/下边距的有效调节区间
+    /// （允许负值向页眉/页脚或屏幕边缘收紧，下限不超过物理边缘 0，消除无效负值区间）。
+    static func effectiveBodyMarginRanges(
+        for layout: ReaderLayoutPreferences,
+        viewportSize: CGSize,
+        safeAreaInsets: UIEdgeInsets,
+        allowsDoubleColumn: Bool = false,
+        isScroll: Bool = false
+    ) -> (top: ClosedRange<Double>, bottom: ClosedRange<Double>) {
+        let resolvedSize = CGSize(
+            width: viewportSize.width.isFinite && viewportSize.width > 0 ? viewportSize.width : 390,
+            height: viewportSize.height.isFinite && viewportSize.height > 0 ? viewportSize.height : 844
+        )
+        let reference = make(
+            for: layout,
+            bounds: CGRect(origin: .zero, size: resolvedSize),
+            safeAreaInsets: safeAreaInsets,
+            allowsDoubleColumn: allowsDoubleColumn,
+            isScroll: isScroll
+        )
+        let protected = protectedInsets(
+            safeAreaInsets: safeAreaInsets,
+            widgetInsets: layout.widgetInsets,
+            visibility: layout.pageInfoVisibility,
+            isScroll: isScroll,
+            availableFooterWidth: reference.footer.width
+        )
+        let topLower = max(ReaderTypographyLimits.topMargin.lowerBound, -Double(protected.top.rounded()))
+        let bottomLower = max(ReaderTypographyLimits.bottomMargin.lowerBound, -Double(protected.bottom.rounded()))
+        return (
+            top: topLower...max(topLower, ReaderTypographyLimits.topMargin.upperBound),
+            bottom: bottomLower...max(bottomLower, ReaderTypographyLimits.bottomMargin.upperBound)
+        )
+    }
+
     /// 旧版绝对坐标换算为新版相对安全基准偏移：
     /// 负数保持原值，非负数按旧版实际显示位置换算 `max(0, oldValue - baseline)`。
     static func migratedLegacyVerticalOffset(_ oldValue: Double, baseline: CGFloat) -> Double {
@@ -264,15 +299,19 @@ struct ReaderViewportLayout: Equatable {
                                              availableFooterWidth: footerWidth)
         let protectedTop = protected.top
         let protectedBottom = protected.bottom
-        let requestedTop = max(0, topMargin)
-        let requestedBottom = max(0, bottomMargin)
+        let safeTopMargin = topMargin.isFinite ? topMargin : 0
+        let safeBottomMargin = bottomMargin.isFinite ? bottomMargin : 0
+        let baseTop = max(0, protectedTop + min(0, safeTopMargin))
+        let baseBottom = max(0, protectedBottom + min(0, safeBottomMargin))
+        let requestedTop = max(0, safeTopMargin)
+        let requestedBottom = max(0, safeBottomMargin)
         let requestedTotal = requestedTop + requestedBottom
-        // Extreme margins in a short landscape/split window must not erase the
-        // text canvas. Keep widget protection and scale the optional space.
-        let available = max(0, bounds.height - protectedTop - protectedBottom - max(40, fontSize * 2))
+        // Extreme positive margins in a short landscape/split window must not erase the
+        // text canvas. Keep the base top/bottom and scale the optional positive space.
+        let available = max(0, bounds.height - baseTop - baseBottom - max(40, fontSize * 2))
         let marginScale = requestedTotal > 0 ? min(1, available / requestedTotal) : 1
-        var top = protectedTop + requestedTop * marginScale
-        var bottom = protectedBottom + requestedBottom * marginScale
+        var top = baseTop + requestedTop * marginScale
+        var bottom = baseBottom + requestedBottom * marginScale
         // Clamp both distances within the bounds; never grow the canvas past it.
         top = min(top, max(0, bounds.height))
         bottom = min(bottom, max(0, bounds.height - top))

@@ -1173,16 +1173,27 @@ private struct ReaderPreviewGuideOverlay: View {
                     isScroll: false,
                     availableFooterWidth: layout.footer.width
                 )
-                let bandTop = protected.top
-                let bandHeight = max(0, layout.body.minY - bandTop)
-                Rectangle()
-                    .fill(guideColor.opacity(0.14))
-                    .frame(width: referenceSize.width, height: bandHeight)
-                    .offset(y: bandTop)
-                dashedHorizontalLine(y: bandTop)
+                let baselineY = protected.top
+                let bandTop = min(baselineY, layout.body.minY)
+                let bandHeight = abs(layout.body.minY - baselineY)
+                if bandHeight > 0.5 {
+                    Rectangle()
+                        .fill((draft.topMargin < 0 ? baselineGuideColor : guideColor).opacity(0.14))
+                        .frame(width: referenceSize.width, height: bandHeight)
+                        .offset(y: bandTop)
+                }
+                baselineHorizontalLine(y: baselineY)
+                baselineTag("默认 0")
+                    .position(
+                        x: max(46, referenceSize.width - 38),
+                        y: baselineY <= 16 ? baselineY + 11 : max(12, baselineY - 11)
+                    )
                 dashedHorizontalLine(y: layout.body.minY)
-                guidePill("上边距 \(Int(draft.topMargin.rounded()))")
-                    .position(x: referenceSize.width / 2, y: max(bandTop + 14, layout.body.minY - max(bandHeight / 2, 14)))
+                guidePill("上边距 \(signedOffsetText(draft.topMargin))")
+                    .position(
+                        x: referenceSize.width / 2,
+                        y: min(referenceSize.height - 20, max(baselineY, layout.body.minY) + 16)
+                    )
 
             case .bottomMargin:
                 let protected = ReaderViewportLayout.protectedInsets(
@@ -1192,16 +1203,27 @@ private struct ReaderPreviewGuideOverlay: View {
                     isScroll: false,
                     availableFooterWidth: layout.footer.width
                 )
-                let bandBottom = referenceSize.height - protected.bottom
-                let bandHeight = max(0, bandBottom - layout.body.maxY)
-                Rectangle()
-                    .fill(guideColor.opacity(0.14))
-                    .frame(width: referenceSize.width, height: bandHeight)
-                    .offset(y: layout.body.maxY)
+                let baselineY = referenceSize.height - protected.bottom
+                let bandTop = min(baselineY, layout.body.maxY)
+                let bandHeight = abs(baselineY - layout.body.maxY)
+                if bandHeight > 0.5 {
+                    Rectangle()
+                        .fill((draft.bottomMargin < 0 ? baselineGuideColor : guideColor).opacity(0.14))
+                        .frame(width: referenceSize.width, height: bandHeight)
+                        .offset(y: bandTop)
+                }
+                baselineHorizontalLine(y: baselineY)
+                baselineTag("默认 0")
+                    .position(
+                        x: max(46, referenceSize.width - 38),
+                        y: baselineY >= referenceSize.height - 16 ? baselineY - 11 : min(referenceSize.height - 12, baselineY + 11)
+                    )
                 dashedHorizontalLine(y: layout.body.maxY)
-                dashedHorizontalLine(y: bandBottom)
-                guidePill("下边距 \(Int(draft.bottomMargin.rounded()))")
-                    .position(x: referenceSize.width / 2, y: min(bandBottom - 14, layout.body.maxY + max(bandHeight / 2, 14)))
+                guidePill("下边距 \(signedOffsetText(draft.bottomMargin))")
+                    .position(
+                        x: referenceSize.width / 2,
+                        y: max(20, min(baselineY, layout.body.maxY) - 16)
+                    )
 
             case .horizontalMargin:
                 let leftW = max(0, layout.body.minX)
