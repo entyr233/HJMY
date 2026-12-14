@@ -956,9 +956,9 @@ final class ReaderPreferencesStore: ObservableObject {
         }
         let variant = isDark ? String(localized: "夜间") : String(localized: "白天")
         if isPerBookAppearanceEnabled {
-            return String(localized: "当前正在编辑「仅本书\(variant)方案」，修改仅对本书生效。")
+            return String(localized: "正在编辑「仅本书\(variant)方案」，修改仅对本书生效。")
         }
-        return String(localized: "当前正在编辑「全局\(variant)方案」，修改将应用到所有未单独设置的书籍。")
+        return String(localized: "正在编辑「全局\(variant)方案」，修改将应用到所有未单独设置的书籍。")
     }
 
     @Published private var standardThemeIndex: Int { didSet { defaults.set(standardThemeIndex, forKey: Key.themeIndex) } }
