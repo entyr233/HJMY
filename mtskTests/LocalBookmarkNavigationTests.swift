@@ -283,7 +283,8 @@ final class LocalBookmarkNavigationTests: XCTestCase {
         try await writerRepo.save(entry)
 
         let readerRepo = SQLiteBookmarkRepository(database: Database(filename: dbFilename))
-        let loaded = try XCTUnwrap(try await readerRepo.fetch(bookID: bookID).first)
+        let fetched = try await readerRepo.fetch(bookID: bookID)
+        let loaded = try XCTUnwrap(fetched.first)
         XCTAssertEqual(loaded.pageIndex, 3)
         XCTAssertEqual(loaded.textOffset, page4Offset)
 
