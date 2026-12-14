@@ -56,6 +56,7 @@ struct ReaderToolbarPanelHeader: View {
     let title: String
     var backTitle: String?
     var onBack: (() -> Void)?
+    var trailingAccessory: AnyView? = nil
     let onClose: () -> Void
 
     @ViewBuilder
@@ -98,6 +99,10 @@ struct ReaderToolbarPanelHeader: View {
                     }
 
                     Spacer()
+
+                    if let trailingAccessory {
+                        trailingAccessory
+                    }
 
                     Button(action: {
                         AppHaptics.light()
@@ -156,6 +161,10 @@ struct ReaderToolbarPanelHeader: View {
                 }
 
                 Spacer()
+
+                if let trailingAccessory {
+                    trailingAccessory
+                }
 
                 Button(action: {
                     AppHaptics.light()

@@ -418,24 +418,18 @@ private struct ReaderSettingsPage: View {
             }
 
             Section("交互") {
-                Toggle("长按选择文字", isOn: $longPressSelectText)
-                NavigationLink("选字工具栏") {
-                    ReaderSelectionMenuEditorView()
+                NavigationLink {
+                    ReaderInteractionSettingsPage()
+                } label: {
+                    HStack {
+                        Text("阅读交互")
+                        Spacer()
+                        Text("滑动、点击与选字")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .accessibilityIdentifier("reader.settings.selectionMenu")
-                Button("点击区域设置") {
-                    showsTapZoneEditor = true
-                }
-                .accessibilityIdentifier("reader.settings.tapZones")
-                NavigationLink("手势操作") {
-                    ReaderSwipeGestureEditor()
-                }
-                .accessibilityIdentifier("reader.settings.swipeGestures")
-                Toggle("显示阅读提示按钮", isOn: Binding(
-                    get: { !hidesReaderTutorial },
-                    set: { hidesReaderTutorial = !$0 }
-                ))
-                .accessibilityIdentifier("reader.settings.tutorial.button")
+                .accessibilityIdentifier("reader.settings.interaction")
             }
         }
         .appReadableListWidth()

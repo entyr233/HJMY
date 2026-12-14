@@ -15,6 +15,7 @@ struct ReaderQuickThemeChoice: Identifiable, Equatable {
 struct ReaderDrawerHeader: View {
     let title: String
     let onBack: () -> Void
+    var trailingAccessory: AnyView? = nil
 
     var body: some View {
         HStack {
@@ -38,8 +39,13 @@ struct ReaderDrawerHeader: View {
 
             Spacer()
 
-            Color.clear
-                .frame(width: 60, height: 20)
+            if let trailingAccessory {
+                trailingAccessory
+                    .frame(minWidth: 60, alignment: .trailing)
+            } else {
+                Color.clear
+                    .frame(width: 60, height: 20)
+            }
         }
         .padding(.horizontal, AppSpacing.standard)
         .frame(height: 44)

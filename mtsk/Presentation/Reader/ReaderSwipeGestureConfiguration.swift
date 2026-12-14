@@ -69,6 +69,34 @@ public enum ReaderSwipeGestureAction: String, CaseIterable, Identifiable, Sendab
         }
     }
 
+    /// 四格直选按钮与紧凑菜单中的精简名称（未绑定时显示「默认」）。
+    public var shortTitle: String {
+        switch self {
+        case .none: return "默认"
+        case .exitReader: return "退出阅读"
+        case .toggleBookmark: return "切换书签"
+        case .openCatalog: return "打开目录"
+        case .openSourceSwitch: return "换源"
+        case .toggleNightMode: return "切换日夜"
+        case .toggleReadAloud: return "朗读/听书"
+        case .toggleMenu: return "呼出菜单"
+        }
+    }
+
+    /// 冲突提示句子里的动作短语（如「左滑将打开目录，点击仍可翻页。」）。
+    public var conflictVerbPhrase: String {
+        switch self {
+        case .none: return ""
+        case .exitReader: return "退出阅读"
+        case .toggleBookmark: return "切换书签"
+        case .openCatalog: return "打开目录"
+        case .openSourceSwitch: return "换源"
+        case .toggleNightMode: return "切换日夜间模式"
+        case .toggleReadAloud: return "朗读/听书"
+        case .toggleMenu: return "呼出菜单"
+        }
+    }
+
     /// 按当前阅读器真实状态解析执行动作文案，保证悬浮提示与松手实际执行完全一致。
     public func dynamicTitle(in context: ReaderSwipeActionContext) -> String {
         switch self {
@@ -258,6 +286,25 @@ public enum ReaderSwipeGesturePolicy {
         case .left, .right:
             return !isVerticalPaging
         }
+    }
+
+    /// 仅在当前翻页模式下有方向会覆盖翻页手势时，返回一句具体说明。
+    public static func pagingConflictNotice(
+        configuration: ReaderSwipeGestureConfiguration,
+        supportedActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases),
+        turnPageType: Int
+    ) -> String? {
+        let filtered = configuration.filtering(supportedActions: supportedActions)
+        let conflicts: [String] = ReaderSwipeDirection.allCases.compactMap { direction in
+            let action = filtered.action(for: direction)
+            guard action != .none,
+                  conflictsWithTurnPageType(direction, turnPageType: turnPageType) else {
+                return nil
+            }
+            return "\(direction.dragVerb)将\(action.conflictVerbPhrase)"
+        }
+        guard !conflicts.isEmpty else { return nil }
+        return "\(conflicts.joined(separator: "、"))，点击仍可翻页。"
     }
 
     /// 手势开始判定方向：translation 为零时回退用 velocity。
