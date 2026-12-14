@@ -179,6 +179,8 @@ private struct ReaderScreen: View {
     @State private var showsContentFilter = false
     @State private var showsSwipeGestureEditor = false
     @State private var showsTapZoneEditor = false
+    @State private var swipeGestureHint: ReaderSwipeGestureHintState?
+    @State private var didFireSwipeThresholdHaptic = false
     private struct TypographyEditorSession: Identifiable {
         let id = UUID()
         let context: ReaderLivePreviewContext
@@ -573,7 +575,10 @@ private struct ReaderScreen: View {
                 }
 
             if !barsHidden && activePanel == nil && blockingIssue == nil {
-                TextReaderChromeSurface(onHideChrome: closeChrome) { direction, action in
+                TextReaderChromeSurface(
+                    onHideChrome: closeChrome,
+                    onSwipeHintChange: updateSwipeGestureHint
+                ) { direction, action in
                     guard !barsHidden, canHandleReaderSwipe else { return }
                     handleCustomSwipeGesture(direction, action: action)
                 }
@@ -658,6 +663,17 @@ private struct ReaderScreen: View {
                 toastOverlay(message: cacheToast)
                     .zIndex(40)
             }
+
+            ReaderSwipeGestureHintOverlay(
+                hint: swipeGestureHint,
+                context: currentSwipeActionContext,
+                topInset: readerSafeAreaTopInset,
+                isDarkTheme: readerTheme.isDark,
+                onThresholdHaptic: {
+                    didFireSwipeThresholdHaptic = true
+                }
+            )
+            .zIndex(45)
 
             if viewModel.isSwitchingSource {
                 sourceSwitchProgressOverlay
@@ -1261,6 +1277,7 @@ private struct ReaderScreen: View {
                             guard allowsCustomReaderSwipeGestures else { return }
                             handleCustomSwipeGesture(direction, action: action)
                         },
+                        onSwipeHintChange: updateSwipeGestureHint,
                         onReadFromSelection: startReadAloudFromSelection,
                         annotations: annotationController.annotations,
                         onSelectionAction: handleReaderSelectionAction,
@@ -1592,9 +1609,32 @@ private struct ReaderScreen: View {
             && !didRequestReaderExit
     }
 
+    private var currentSwipeActionContext: ReaderSwipeActionContext {
+        ReaderSwipeActionContext(
+            isBookmarked: isBookmarked,
+            isDarkMode: readerTheme.isDark,
+            isMenuVisible: !barsHidden || activePanel != nil,
+            willPauseReadAloud: false,
+            isReadAloudActive: readAloudSession.readAloudBookID == viewModel.bookID && readAloudSession.isPlaying
+        )
+    }
+
+    private func updateSwipeGestureHint(_ state: ReaderSwipeGestureHintState?) {
+        if swipeGestureHint == nil && state != nil {
+            didFireSwipeThresholdHaptic = false
+        }
+        if swipeGestureHint != state {
+            swipeGestureHint = state
+        }
+    }
+
     private func handleCustomSwipeGesture(_ direction: ReaderSwipeDirection, action: ReaderSwipeGestureAction) {
         guard action != .none else { return }
-        AppHaptics.light()
+        let alreadyBuzzed = didFireSwipeThresholdHaptic
+        didFireSwipeThresholdHaptic = false
+        if !alreadyBuzzed {
+            AppHaptics.light()
+        }
         switch action {
         case .none:
             break

@@ -20,6 +20,24 @@ public enum ReaderSwipeDirection: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    public var dragVerb: String {
+        switch self {
+        case .up: return "上滑"
+        case .down: return "下滑"
+        case .left: return "左滑"
+        case .right: return "右滑"
+        }
+    }
+
+    public var arrowSystemImage: String {
+        switch self {
+        case .up: return "arrow.up"
+        case .down: return "arrow.down"
+        case .left: return "arrow.left"
+        case .right: return "arrow.right"
+        }
+    }
+
     public var storageKey: String {
         "reader.swipeGesture.\(rawValue)"
     }
@@ -50,9 +68,102 @@ public enum ReaderSwipeGestureAction: String, CaseIterable, Identifiable, Sendab
         case .toggleMenu: return "呼出菜单"
         }
     }
+
+    /// 按当前阅读器真实状态解析执行动作文案，保证悬浮提示与松手实际执行完全一致。
+    public func dynamicTitle(in context: ReaderSwipeActionContext) -> String {
+        switch self {
+        case .none:
+            return ""
+        case .exitReader:
+            return "退出阅读"
+        case .toggleBookmark:
+            return context.isBookmarked ? "删除书签" : "添加书签"
+        case .openCatalog:
+            return "打开目录"
+        case .openSourceSwitch:
+            return "换源"
+        case .toggleNightMode:
+            return context.isDarkMode ? "切换日间模式" : "切换夜间模式"
+        case .toggleReadAloud:
+            if context.willPauseReadAloud {
+                return "暂停朗读"
+            }
+            return context.isReadAloudActive ? "打开听书" : "开始朗读"
+        case .toggleMenu:
+            return context.isMenuVisible ? "收起菜单" : "展开菜单"
+        }
+    }
+}
+
+/// 当前阅读器的实时状态快照，用于把动态手势动作渲染为与实际执行一致的提示文案。
+public struct ReaderSwipeActionContext: Equatable, Sendable {
+    public var isBookmarked: Bool
+    public var isDarkMode: Bool
+    public var isMenuVisible: Bool
+    /// 松手执行「朗读/听书」会直接暂停当前朗读时为 true（如本地阅读器正在朗读本书）。
+    public var willPauseReadAloud: Bool
+    /// 当前本书处于朗读会话中（如在线阅读器松手将打开听书面板）。
+    public var isReadAloudActive: Bool
+
+    public init(
+        isBookmarked: Bool = false,
+        isDarkMode: Bool = false,
+        isMenuVisible: Bool = false,
+        willPauseReadAloud: Bool = false,
+        isReadAloudActive: Bool = false
+    ) {
+        self.isBookmarked = isBookmarked
+        self.isDarkMode = isDarkMode
+        self.isMenuVisible = isMenuVisible
+        self.willPauseReadAloud = willPauseReadAloud
+        self.isReadAloudActive = isReadAloudActive
+    }
+}
+
+/// 顶部悬浮提示胶囊的实时拖动状态。
+public struct ReaderSwipeGestureHintState: Equatable, Sendable {
+    public let direction: ReaderSwipeDirection
+    public let action: ReaderSwipeGestureAction
+    /// 0...1 的拖行进度，用于控制胶囊渐入不透明度。
+    public let progress: CGFloat
+    /// 是否已达到松手生效阈值。
+    public let isArmed: Bool
+
+    public init(
+        direction: ReaderSwipeDirection,
+        action: ReaderSwipeGestureAction,
+        progress: CGFloat,
+        isArmed: Bool
+    ) {
+        self.direction = direction
+        self.action = action
+        self.progress = min(max(progress, 0), 1)
+        self.isArmed = isArmed
+    }
+
+    public func displayText(in context: ReaderSwipeActionContext) -> String {
+        let actionText = action.dynamicTitle(in: context)
+        guard !actionText.isEmpty else { return "" }
+        let prefix = isArmed ? "松手" : direction.dragVerb
+        return "\(prefix)『\(actionText)』"
+    }
+
+    public var pillOpacity: Double {
+        if isArmed { return 1.0 }
+        let clamped = min(max(Double(progress), 0), 1)
+        return 0.18 + clamped * 0.68
+    }
 }
 
 public struct ReaderSwipeGestureConfiguration: Equatable, Sendable {
+    /// 滑动手势顶部悬浮提示胶囊开关（默认开启）。
+    public static let hintEnabledStorageKey = "reader.swipeGesture.showHint"
+
+    public static func isSwipeHintEnabled(defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.object(forKey: hintEnabledStorageKey) != nil else { return true }
+        return defaults.bool(forKey: hintEnabledStorageKey)
+    }
+
     public let up: ReaderSwipeGestureAction
     public let down: ReaderSwipeGestureAction
     public let left: ReaderSwipeGestureAction
@@ -203,35 +314,178 @@ public enum ReaderSwipeGesturePolicy {
         }
         return nil
     }
+
+    /// 拖动过程中的实时悬浮提示状态，直接复用本策略的阈值与方向锁定规则。
+    public static func liveHintState(
+        lockedDirection: ReaderSwipeDirection,
+        translation: CGPoint,
+        configuration: ReaderSwipeGestureConfiguration
+    ) -> ReaderSwipeGestureHintState? {
+        let action = configuration.action(for: lockedDirection)
+        guard action != .none else { return nil }
+
+        let primaryTravel: CGFloat
+        switch lockedDirection {
+        case .up:
+            primaryTravel = -translation.y
+        case .down:
+            primaryTravel = translation.y
+        case .left:
+            primaryTravel = -translation.x
+        case .right:
+            primaryTravel = translation.x
+        }
+
+        // 手指明显回拉至起点附近或反方向时隐藏提示，反馈已取消。
+        guard primaryTravel > 2 else { return nil }
+        let progress = min(max(primaryTravel / triggerDistance, 0), 1)
+        let isArmed = resolvedAction(
+            translation: translation,
+            velocity: .zero,
+            configuration: configuration
+        )?.0 == lockedDirection
+        return ReaderSwipeGestureHintState(
+            direction: lockedDirection,
+            action: action,
+            progress: progress,
+            isArmed: isArmed
+        )
+    }
+}
+
+/// 正文手势顶部悬浮提示胶囊（统一服务四向自定义手势、工具栏展开正文手势及默认底部上滑退出）。
+struct ReaderSwipeGestureHintOverlay: View {
+    let hint: ReaderSwipeGestureHintState?
+    let context: ReaderSwipeActionContext
+    let topInset: CGFloat
+    var isDarkTheme: Bool = false
+    var onThresholdHaptic: (() -> Void)? = nil
+
+    @AppStorage(ReaderSwipeGestureConfiguration.hintEnabledStorageKey) private var isHintEnabled = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var wasArmed = false
+
+    var body: some View {
+        let activeHint = isHintEnabled ? hint : nil
+        let isArmedNow = activeHint?.isArmed ?? false
+
+        ZStack(alignment: .top) {
+            if let activeHint {
+                let text = activeHint.displayText(in: context)
+                if !text.isEmpty {
+                    VStack(spacing: 6) {
+                        Image(systemName: activeHint.direction.arrowSystemImage)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color.white)
+                            .rotationEffect(.degrees(activeHint.isArmed ? 180 : 0))
+                            .animation(
+                                reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.78),
+                                value: activeHint.isArmed
+                            )
+
+                        Text(text)
+                            .appChromeFont(size: 14, weight: .medium)
+                            .foregroundStyle(Color.white)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 11)
+                    .frame(minWidth: 184)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(isDarkTheme ? Color(white: 0.22, opacity: 0.94) : Color(white: 0.16, opacity: 0.92))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.white.opacity(isDarkTheme ? 0.14 : 0.08), lineWidth: 0.5)
+                    )
+                    .shadow(color: Color.black.opacity(0.22), radius: 12, x: 0, y: 4)
+                    .opacity(activeHint.pillOpacity)
+                    .scaleEffect(reduceMotion ? 1.0 : (0.95 + 0.05 * activeHint.progress))
+                    .padding(.top, max(topInset, 12) + 10)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("reader.swipeGesture.hintPill")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: activeHint == nil)
+        .onChangeCompat(of: isArmedNow) { armed in
+            if armed && !wasArmed {
+                AppHaptics.light()
+                onThresholdHaptic?()
+            }
+            wasArmed = armed
+        }
+    }
 }
 
 /// 工具栏展开时正文被遮罩覆盖，拖动仍使用正文的方向、阈值和动作。
 struct TextReaderChromeSurface: View {
     var supportedActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
     let onHideChrome: () -> Void
+    var onSwipeHintChange: (ReaderSwipeGestureHintState?) -> Void = { _ in }
     let onSwipe: (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void
+
+    @State private var lockedDirection: ReaderSwipeDirection?
 
     var body: some View {
         Color.black.opacity(0.001)
             .contentShape(Rectangle())
             .onTapGesture(perform: onHideChrome)
             .gesture(
-                DragGesture(minimumDistance: 18).onEnded { value in
-                    let translation = CGPoint(x: value.translation.width, y: value.translation.height)
-                    let velocity: CGPoint
-                    if #available(iOS 17.0, *) {
-                        velocity = CGPoint(x: value.velocity.width, y: value.velocity.height)
-                    } else {
-                        velocity = .zero
+                DragGesture(minimumDistance: 12)
+                    .onChanged { value in
+                        let translation = CGPoint(x: value.translation.width, y: value.translation.height)
+                        let config = ReaderSwipeGestureConfiguration.current().filtering(supportedActions: supportedActions)
+                        guard config.hasAnyAction else {
+                            if lockedDirection != nil {
+                                lockedDirection = nil
+                                onSwipeHintChange(nil)
+                            }
+                            return
+                        }
+                        if lockedDirection == nil,
+                           let detected = ReaderSwipeGesturePolicy.detectedDirection(translation: translation, velocity: .zero),
+                           config.action(for: detected) != .none {
+                            lockedDirection = detected
+                        }
+                        if let direction = lockedDirection {
+                            onSwipeHintChange(
+                                ReaderSwipeGesturePolicy.liveHintState(
+                                    lockedDirection: direction,
+                                    translation: translation,
+                                    configuration: config
+                                )
+                            )
+                        }
                     }
-                    let config = ReaderSwipeGestureConfiguration.current().filtering(supportedActions: supportedActions)
-                    if let (direction, action) = ReaderSwipeGesturePolicy.resolvedAction(
-                        translation: translation, velocity: velocity, configuration: config
-                    ) {
-                        onSwipe(direction, action)
+                    .onEnded { value in
+                        lockedDirection = nil
+                        onSwipeHintChange(nil)
+                        let translation = CGPoint(x: value.translation.width, y: value.translation.height)
+                        let velocity: CGPoint
+                        if #available(iOS 17.0, *) {
+                            velocity = CGPoint(x: value.velocity.width, y: value.velocity.height)
+                        } else {
+                            velocity = .zero
+                        }
+                        let config = ReaderSwipeGestureConfiguration.current().filtering(supportedActions: supportedActions)
+                        if let (direction, action) = ReaderSwipeGesturePolicy.resolvedAction(
+                            translation: translation, velocity: velocity, configuration: config
+                        ) {
+                            onSwipe(direction, action)
+                        }
                     }
-                }
             )
+            .onDisappear {
+                if lockedDirection != nil {
+                    lockedDirection = nil
+                }
+                onSwipeHintChange(nil)
+            }
             .ignoresSafeArea()
             .accessibilityHidden(true)
     }
@@ -249,6 +503,7 @@ struct ReaderSwipeGestureEditor: View {
     @AppStorage(ReaderSwipeDirection.down.storageKey) private var downActionRaw = ReaderSwipeGestureAction.none.rawValue
     @AppStorage(ReaderSwipeDirection.left.storageKey) private var leftActionRaw = ReaderSwipeGestureAction.none.rawValue
     @AppStorage(ReaderSwipeDirection.right.storageKey) private var rightActionRaw = ReaderSwipeGestureAction.none.rawValue
+    @AppStorage(ReaderSwipeGestureConfiguration.hintEnabledStorageKey) private var showSwipeHint = true
     @AppStorage("tr_turnPageType") private var turnPageType = 0
 
     private var availableActions: [ReaderSwipeGestureAction] {
@@ -266,10 +521,12 @@ struct ReaderSwipeGestureEditor: View {
                 gesturePickerRow(direction: .down, rawBinding: $downActionRaw)
                 gesturePickerRow(direction: .left, rawBinding: $leftActionRaw)
                 gesturePickerRow(direction: .right, rawBinding: $rightActionRaw)
+                Toggle("手势悬浮提示", isOn: $showSwipeHint)
+                    .accessibilityIdentifier("reader.swipeGesture.showHint")
             } header: {
                 Text("正文滑动手势")
             } footer: {
-                Text("工具栏展开或收起时，滑动正文都按这里的设置执行。只有设为「退出阅读」的方向才会退出。也可轻点工具栏左上角的返回按钮。")
+                Text("工具栏展开或收起时，滑动正文都按这里的设置执行。开启悬浮提示后，拖动期间会在顶部显示即将执行的动作与松手反馈。只有设为「退出阅读」的方向才会退出，也可轻点工具栏左上角的返回按钮。")
             }
 
             if let onShowTutorial {

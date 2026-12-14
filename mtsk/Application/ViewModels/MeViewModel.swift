@@ -643,6 +643,7 @@ enum BackupConstants {
         ReaderSwipeDirection.down.storageKey: .string,
         ReaderSwipeDirection.left.storageKey: .string,
         ReaderSwipeDirection.right.storageKey: .string,
+        ReaderSwipeGestureConfiguration.hintEnabledStorageKey: .bool,
         ReadingStatsHomePreference.key: .bool,
         "bs_notifyOnUpdate": .bool,
         "reader.page.turn.animation": .bool,

@@ -75,6 +75,20 @@ enum ReaderSwipeUpExitPolicy {
         return rise >= flickDistance && -velocity.y >= flickVelocity
     }
 
+    /// 默认底部上滑退出拖动期间的实时悬浮提示状态，复用本策略的位移与方向阈值。
+    static func liveHintState(translation: CGPoint) -> ReaderSwipeGestureHintState? {
+        let rise = -translation.y
+        guard rise > 2 else { return nil }
+        let progress = min(max(rise / exitDistance, 0), 1)
+        let isArmed = shouldExit(translation: translation, velocity: .zero)
+        return ReaderSwipeGestureHintState(
+            direction: .up,
+            action: .exitReader,
+            progress: progress,
+            isArmed: isArmed
+        )
+    }
+
     private static func isUpward(_ vector: CGPoint, ratio: CGFloat) -> Bool {
         vector.y < 0 && abs(vector.y) > abs(vector.x) * ratio
     }

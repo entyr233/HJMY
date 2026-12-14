@@ -37,6 +37,10 @@ public protocol MTSKReaderEngineHostDelegate: AnyObject {
         didTriggerSwipeGesture direction: ReaderSwipeDirection,
         action: ReaderSwipeGestureAction
     )
+    func readerHost(
+        _ host: MTSKReaderEngineHostViewController,
+        didUpdateSwipeHint state: ReaderSwipeGestureHintState?
+    )
 }
 
 public extension MTSKReaderEngineHostDelegate {
@@ -63,6 +67,10 @@ public extension MTSKReaderEngineHostDelegate {
         _ host: MTSKReaderEngineHostViewController,
         didTriggerSwipeGesture direction: ReaderSwipeDirection,
         action: ReaderSwipeGestureAction
+    ) {}
+    func readerHost(
+        _ host: MTSKReaderEngineHostViewController,
+        didUpdateSwipeHint state: ReaderSwipeGestureHintState?
     ) {}
 }
 
@@ -591,6 +599,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
     /// 当前阅读器支持执行的四向自定义动作集合（本地书籍可排除换源/书签等在线专属动作）。
     public var supportedCustomSwipeActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
     private var customSwipeGesture: UIPanGestureRecognizer?
+    private var activeCustomSwipeDirection: ReaderSwipeDirection?
 
     private func activeCustomSwipeConfiguration() -> ReaderSwipeGestureConfiguration {
         ReaderSwipeGestureConfiguration.current().filtering(supportedActions: supportedCustomSwipeActions)
@@ -606,23 +615,88 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
     }
 
     @objc private func handleCustomSwipe(_ gesture: UIPanGestureRecognizer) {
-        guard gesture.state == .ended, allowsCustomSwipeGestures else { return }
+        guard allowsCustomSwipeGestures else {
+            if activeCustomSwipeDirection != nil {
+                activeCustomSwipeDirection = nil
+                delegate?.readerHost(self, didUpdateSwipeHint: nil)
+            }
+            return
+        }
         let config = activeCustomSwipeConfiguration()
-        guard let (direction, action) = ReaderSwipeGesturePolicy.resolvedAction(
-            translation: gesture.translation(in: view),
-            velocity: gesture.velocity(in: view),
-            configuration: config
-        ) else { return }
-        delegate?.readerHost(self, didTriggerSwipeGesture: direction, action: action)
+        let translation = gesture.translation(in: view)
+        let velocity = gesture.velocity(in: view)
+
+        switch gesture.state {
+        case .began:
+            if let detected = ReaderSwipeGesturePolicy.detectedDirection(translation: translation, velocity: velocity),
+               config.action(for: detected) != .none {
+                activeCustomSwipeDirection = detected
+                let hint = ReaderSwipeGesturePolicy.liveHintState(
+                    lockedDirection: detected,
+                    translation: translation,
+                    configuration: config
+                )
+                delegate?.readerHost(self, didUpdateSwipeHint: hint)
+            } else {
+                activeCustomSwipeDirection = nil
+                delegate?.readerHost(self, didUpdateSwipeHint: nil)
+            }
+        case .changed:
+            if activeCustomSwipeDirection == nil,
+               let detected = ReaderSwipeGesturePolicy.detectedDirection(translation: translation, velocity: velocity),
+               config.action(for: detected) != .none {
+                activeCustomSwipeDirection = detected
+            }
+            if let direction = activeCustomSwipeDirection {
+                let hint = ReaderSwipeGesturePolicy.liveHintState(
+                    lockedDirection: direction,
+                    translation: translation,
+                    configuration: config
+                )
+                delegate?.readerHost(self, didUpdateSwipeHint: hint)
+            } else {
+                delegate?.readerHost(self, didUpdateSwipeHint: nil)
+            }
+        case .ended:
+            activeCustomSwipeDirection = nil
+            delegate?.readerHost(self, didUpdateSwipeHint: nil)
+            guard let (direction, action) = ReaderSwipeGesturePolicy.resolvedAction(
+                translation: translation,
+                velocity: velocity,
+                configuration: config
+            ) else { return }
+            delegate?.readerHost(self, didTriggerSwipeGesture: direction, action: action)
+        case .cancelled, .failed:
+            activeCustomSwipeDirection = nil
+            delegate?.readerHost(self, didUpdateSwipeHint: nil)
+        default:
+            break
+        }
     }
 
     @objc private func handleSwipeUpExit(_ gesture: UIPanGestureRecognizer) {
-        guard gesture.state == .ended, allowsSwipeUpExit,
-              ReaderSwipeUpExitPolicy.shouldExit(
-                translation: gesture.translation(in: view),
-                velocity: gesture.velocity(in: view)
-              ) else { return }
-        delegate?.readerHostDidRequestSwipeUpExit(self)
+        guard allowsSwipeUpExit else {
+            delegate?.readerHost(self, didUpdateSwipeHint: nil)
+            return
+        }
+        let translation = gesture.translation(in: view)
+        let velocity = gesture.velocity(in: view)
+
+        switch gesture.state {
+        case .began, .changed:
+            delegate?.readerHost(self, didUpdateSwipeHint: ReaderSwipeUpExitPolicy.liveHintState(translation: translation))
+        case .ended:
+            delegate?.readerHost(self, didUpdateSwipeHint: nil)
+            guard ReaderSwipeUpExitPolicy.shouldExit(
+                translation: translation,
+                velocity: velocity
+            ) else { return }
+            delegate?.readerHostDidRequestSwipeUpExit(self)
+        case .cancelled, .failed:
+            delegate?.readerHost(self, didUpdateSwipeHint: nil)
+        default:
+            break
+        }
     }
 
     /// 选词/拖光标期间，竖向拖动属于选区。

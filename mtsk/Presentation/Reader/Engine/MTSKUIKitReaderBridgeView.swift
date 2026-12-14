@@ -74,6 +74,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
     var allowsCustomSwipeGestures: Bool = false
     var supportedCustomSwipeActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
     var onCustomSwipeGesture: (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void = { _, _ in }
+    var onSwipeHintChange: (ReaderSwipeGestureHintState?) -> Void = { _ in }
     var onReadFromSelection: ((ReaderRoleSelection, String) -> Void)? = nil
     var annotations: [BookAnnotationEntry] = []
     var onSelectionAction: ((ReaderSelectionActionContext, String) -> Void)? = nil
@@ -143,6 +144,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         allowsCustomSwipeGestures: Bool = false,
         supportedCustomSwipeActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases),
         onCustomSwipeGesture: @escaping (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void = { _, _ in },
+        onSwipeHintChange: @escaping (ReaderSwipeGestureHintState?) -> Void = { _ in },
         onReadFromSelection: ((ReaderRoleSelection, String) -> Void)? = nil,
         annotations: [BookAnnotationEntry] = [],
         onSelectionAction: ((ReaderSelectionActionContext, String) -> Void)? = nil,
@@ -211,6 +213,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         self.allowsCustomSwipeGestures = allowsCustomSwipeGestures
         self.supportedCustomSwipeActions = supportedCustomSwipeActions
         self.onCustomSwipeGesture = onCustomSwipeGesture
+        self.onSwipeHintChange = onSwipeHintChange
         self.onReadFromSelection = onReadFromSelection
         self.annotations = annotations
         self.onSelectionAction = onSelectionAction
@@ -632,6 +635,19 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         ) {
             DispatchQueue.main.async {
                 self.parent.onCustomSwipeGesture(direction, action)
+            }
+        }
+
+        func readerHost(
+            _ host: MTSKReaderEngineHostViewController,
+            didUpdateSwipeHint state: ReaderSwipeGestureHintState?
+        ) {
+            if Thread.isMainThread {
+                self.parent.onSwipeHintChange(state)
+            } else {
+                DispatchQueue.main.async {
+                    self.parent.onSwipeHintChange(state)
+                }
             }
         }
 

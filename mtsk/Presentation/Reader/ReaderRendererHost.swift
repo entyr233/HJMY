@@ -83,6 +83,7 @@ struct ReaderRendererHost: View {
     var allowsCustomSwipeGestures = false
     var supportedCustomSwipeActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
     var onCustomSwipeGesture: (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void = { _, _ in }
+    var onSwipeHintChange: (ReaderSwipeGestureHintState?) -> Void = { _ in }
     var onReadFromSelection: ((ReaderRoleSelection, String) -> Void)? = nil
     var annotations: [BookAnnotationEntry] = []
     var onSelectionAction: ((ReaderSelectionActionContext, String) -> Void)? = nil
@@ -159,6 +160,7 @@ struct ReaderRendererHost: View {
             allowsCustomSwipeGestures: allowsCustomSwipeGestures,
             supportedCustomSwipeActions: supportedCustomSwipeActions,
             onCustomSwipeGesture: onCustomSwipeGesture,
+            onSwipeHintChange: onSwipeHintChange,
             onReadFromSelection: onReadFromSelection,
             annotations: annotations,
             onSelectionAction: onSelectionAction,

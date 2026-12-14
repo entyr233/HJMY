@@ -46,6 +46,8 @@ struct LocalBookReaderView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var barsVisible = false
     @State private var panel: Panel?
+    @State private var swipeGestureHint: ReaderSwipeGestureHintState?
+    @State private var didFireSwipeThresholdHaptic = false
     @State private var catalogReversed = false
     @State private var catalogSegment = 0
     @State private var catalogSearch = ""
@@ -225,7 +227,8 @@ struct LocalBookReaderView: View {
                 if barsVisible && panel == nil {
                     TextReaderChromeSurface(
                         supportedActions: Self.supportedCustomSwipeActions,
-                        onHideChrome: { setBars(false) }
+                        onHideChrome: { setBars(false) },
+                        onSwipeHintChange: updateSwipeGestureHint
                     ) { direction, action in
                         guard barsVisible, panel == nil, !isClosingEPUB else { return }
                         handleCustomSwipeGesture(direction, action: action)
@@ -325,6 +328,15 @@ struct LocalBookReaderView: View {
                     .ignoresSafeArea(edges: .bottom)
                     .transition(.appMove(edge: .bottom))
                 }
+                ReaderSwipeGestureHintOverlay(
+                    hint: swipeGestureHint,
+                    context: currentSwipeActionContext,
+                    topInset: safeTop,
+                    isDarkTheme: theme.isDark,
+                    onThresholdHaptic: {
+                        didFireSwipeThresholdHaptic = true
+                    }
+                )
             }
         }
         .environment(\.colorScheme, AppSkinBehavior.active.readerFollowsThemeColorScheme ? (theme.isDark ? .dark : .light) : inheritedColorScheme)
@@ -1003,6 +1015,7 @@ struct LocalBookReaderView: View {
                 guard allowsCustomLocalSwipeGestures else { return }
                 handleCustomSwipeGesture(direction, action: action)
             },
+            onSwipeHintChange: updateSwipeGestureHint,
             onReadFromSelection: { selection, _ in
                 followsSpeech = true
                 speech.start(book: book, currentChapter: selection.chapterIndex, pdfPageCount: pdf?.pageCount ?? 0,
@@ -1790,9 +1803,34 @@ struct LocalBookReaderView: View {
         !barsVisible && panel == nil && !usesOriginalEPUB && !isClosingEPUB
     }
 
+    private var currentSwipeActionContext: ReaderSwipeActionContext {
+        let isPlayingCurrentBook = speechSession.readAloudBookID == LocalBookReadAloudSource.bookID(for: book)
+            && speechSession.isPlaying
+        return ReaderSwipeActionContext(
+            isBookmarked: false,
+            isDarkMode: theme.isDark,
+            isMenuVisible: barsVisible,
+            willPauseReadAloud: isPlayingCurrentBook,
+            isReadAloudActive: isPlayingCurrentBook
+        )
+    }
+
+    private func updateSwipeGestureHint(_ state: ReaderSwipeGestureHintState?) {
+        if swipeGestureHint == nil && state != nil {
+            didFireSwipeThresholdHaptic = false
+        }
+        if swipeGestureHint != state {
+            swipeGestureHint = state
+        }
+    }
+
     private func handleCustomSwipeGesture(_ direction: ReaderSwipeDirection, action: ReaderSwipeGestureAction) {
         guard Self.supportedCustomSwipeActions.contains(action) else { return }
-        AppHaptics.light()
+        let alreadyBuzzed = didFireSwipeThresholdHaptic
+        didFireSwipeThresholdHaptic = false
+        if !alreadyBuzzed {
+            AppHaptics.light()
+        }
         switch action {
         case .exitReader:
             finish()
