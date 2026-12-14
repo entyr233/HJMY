@@ -1427,10 +1427,18 @@ struct CloudBackupPage: View {
                 }
             }
             .onChangeCompat(of: webDAVEndpoint) { endpoint in
-                webDAVPassword = WebDAVCredentialStore.password(for: endpoint)
+                let savedPassword = WebDAVCredentialStore.password(for: endpoint)
+                if !savedPassword.isEmpty {
+                    webDAVPassword = savedPassword
+                } else if endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    webDAVPassword = ""
+                }
                 WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
             }
             .onChangeCompat(of: webDAVAutoSync) { _ in
+                if !webDAVPassword.isEmpty {
+                    WebDAVCredentialStore.save(password: webDAVPassword, for: webDAVEndpoint)
+                }
                 WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
             }
             .onChangeCompat(of: webDAVAutoSyncIntervalHours) { _ in
@@ -1668,7 +1676,7 @@ struct CloudBackupPage: View {
         } header: {
             Text("WebDAV")
         } footer: {
-            Text("地址填写到目录即可，上传时会自动使用当前备份文件名。密码存入系统钥匙串，不进入备份文件；自动同步会注册 iOS 后台刷新任务，进入本页时也会按间隔补触发一次。")
+            Text("地址填写到目录即可（坚果云直接填 https://dav.jianguoyun.com/dav/ 会自动使用 mtsk 子目录，请使用坚果云第三方应用密码），上传时会自动使用当前备份文件名。密码存入系统钥匙串，不进入备份文件；自动同步会注册 iOS 后台刷新任务，进入本页时也会按间隔补触发一次。")
         }
 
         Section("WebDAV 云端文件") {
@@ -1730,6 +1738,7 @@ struct CloudBackupPage: View {
                         }
                         Spacer()
                         Button("重试") {
+                            WebDAVCredentialStore.save(password: webDAVPassword, for: webDAVEndpoint)
                             Task {
                                 await viewModel.retryWebDAVOperation(item, configuration: webDAVConfiguration)
                             }

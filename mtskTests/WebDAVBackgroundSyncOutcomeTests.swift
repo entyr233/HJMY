@@ -418,3 +418,336 @@ private struct UnusedSourceActionRunner: SourceActionRunning {
         throw Self.unusedError()
     }
 }
+
+final class WebDAVBackupClientTests: XCTestCase {
+    private static let jianguoyunNotFoundXML = """
+    <?xml version="1.0" encoding="UTF-8" standalone="no"?><d:error xmlns:d="DAV:" xmlns:s="http://ns.jianguoyun.com"><s:exception>ObjectNotFound</s:exception><s:message>The resource of this location does not exist</s:message></d:error>
+    """
+
+    override func tearDown() {
+        MockWebDAVURLProtocol.reset()
+        super.tearDown()
+    }
+
+    func testResolveDirectoryHandlesJianguoyunRootAndCustomPaths() {
+        let davSlash = WebDAVBackupClient.resolveDirectory(from: "https://dav.jianguoyun.com/dav/")
+        XCTAssertEqual(davSlash?.url.absoluteString, "https://dav.jianguoyun.com/dav/mtsk/")
+        XCTAssertEqual(davSlash?.usedDefaultJianguoyunSubdirectory, true)
+
+        let davNoSlash = WebDAVBackupClient.resolveDirectory(from: "https://dav.jianguoyun.com/dav")
+        XCTAssertEqual(davNoSlash?.url.absoluteString, "https://dav.jianguoyun.com/dav/mtsk/")
+        XCTAssertEqual(davNoSlash?.usedDefaultJianguoyunSubdirectory, true)
+
+        let hostRoot = WebDAVBackupClient.resolveDirectory(from: "https://dav.jianguoyun.com/")
+        XCTAssertEqual(hostRoot?.url.absoluteString, "https://dav.jianguoyun.com/dav/mtsk/")
+        XCTAssertEqual(hostRoot?.usedDefaultJianguoyunSubdirectory, true)
+
+        let custom = WebDAVBackupClient.resolveDirectory(from: "https://dav.jianguoyun.com/dav/MyBackups")
+        XCTAssertEqual(custom?.url.absoluteString, "https://dav.jianguoyun.com/dav/MyBackups/")
+        XCTAssertEqual(custom?.usedDefaultJianguoyunSubdirectory, false)
+
+        let chinese = WebDAVBackupClient.resolveDirectory(from: "https://dav.jianguoyun.com/dav/我的坚果云/备份")
+        XCTAssertNotNil(chinese)
+        XCTAssertEqual(chinese?.usedDefaultJianguoyunSubdirectory, false)
+        XCTAssertTrue(chinese?.url.absoluteString.hasSuffix("/") == true)
+
+        let generic = WebDAVBackupClient.resolveDirectory(from: "https://webdav.example.com/backups")
+        XCTAssertEqual(generic?.url.absoluteString, "https://webdav.example.com/backups/")
+        XCTAssertEqual(generic?.usedDefaultJianguoyunSubdirectory, false)
+
+        XCTAssertNil(WebDAVBackupClient.resolveDirectory(from: ""))
+        XCTAssertNil(WebDAVBackupClient.resolveDirectory(from: "not-a-url"))
+        XCTAssertNil(WebDAVBackupClient.resolveDirectory(from: "ftp://example.com/dav/"))
+        XCTAssertFalse(
+            WebDAVBackupConfiguration(endpoint: "not-a-url", username: "", password: "").isUsable
+        )
+    }
+
+    func testUploadToJianguoyunRootCreatesDirectoryViaMKCOLAndRetriesPut() async throws {
+        let recorder = MockRequestRecorder()
+
+        MockWebDAVURLProtocol.setHandler { request in
+            let method = request.httpMethod ?? ""
+            let urlString = request.url?.absoluteString ?? ""
+            let hasAuth = (request.value(forHTTPHeaderField: "Authorization") ?? "").hasPrefix("Basic ")
+            let callIndex = recorder.record(method: method, url: urlString, hasAuth: hasAuth)
+
+            switch callIndex {
+            case 1:
+                return (404, Data(Self.jianguoyunNotFoundXML.utf8))
+            case 2:
+                return (201, Data())
+            case 3:
+                return (201, Data())
+            default:
+                XCTFail("Unexpected request #\(callIndex): \(method) \(urlString)")
+                return (500, Data())
+            }
+        }
+
+        let client = WebDAVBackupClient(session: makeMockSession())
+        let config = WebDAVBackupConfiguration(
+            endpoint: "https://dav.jianguoyun.com/dav/",
+            username: "user@example.com",
+            password: "app-password"
+        )
+        let result = try await client.upload(
+            data: Data("{\"version\":2}".utf8),
+            suggestedFilename: "mtsk-backup-20261214-111200.mtskbackup",
+            configuration: config
+        )
+
+        let recordedRequests = recorder.snapshot()
+        XCTAssertEqual(
+            result.finalURL.absoluteString,
+            "https://dav.jianguoyun.com/dav/mtsk/mtsk-backup-20261214-111200.mtskbackup"
+        )
+        XCTAssertEqual(result.statusCode, 201)
+        XCTAssertEqual(recordedRequests.map(\.method), ["PUT", "MKCOL", "PUT"])
+        XCTAssertEqual(recordedRequests.map(\.url), [
+            "https://dav.jianguoyun.com/dav/mtsk/mtsk-backup-20261214-111200.mtskbackup",
+            "https://dav.jianguoyun.com/dav/mtsk/",
+            "https://dav.jianguoyun.com/dav/mtsk/mtsk-backup-20261214-111200.mtskbackup"
+        ])
+        XCTAssertTrue(recordedRequests.allSatisfy(\.hasAuth))
+    }
+
+    func testUploadToMissingNestedDirectoryCreatesParentsBottomUpAndRetriesPut() async throws {
+        let recorder = MockRequestRecorder()
+
+        MockWebDAVURLProtocol.setHandler { request in
+            let method = request.httpMethod ?? ""
+            let urlString = request.url?.absoluteString ?? ""
+            let callIndex = recorder.record(method: method, url: urlString, hasAuth: true)
+
+            switch callIndex {
+            case 1:
+                return (404, Data(Self.jianguoyunNotFoundXML.utf8))
+            case 2:
+                return (409, Data())
+            case 3:
+                return (201, Data())
+            case 4:
+                return (201, Data())
+            case 5:
+                return (201, Data())
+            default:
+                XCTFail("Unexpected request #\(callIndex): \(method) \(urlString)")
+                return (500, Data())
+            }
+        }
+
+        let client = WebDAVBackupClient(session: makeMockSession())
+        let config = WebDAVBackupConfiguration(
+            endpoint: "https://dav.jianguoyun.com/dav/ReaderBackups/mtsk/",
+            username: "user@example.com",
+            password: "app-password"
+        )
+        let result = try await client.upload(
+            data: Data("{\"version\":2}".utf8),
+            suggestedFilename: "mtsk-backup.mtskbackup",
+            configuration: config
+        )
+
+        let recordedRequests = recorder.snapshot()
+        XCTAssertEqual(result.statusCode, 201)
+        XCTAssertEqual(recordedRequests.map(\.method), ["PUT", "MKCOL", "MKCOL", "MKCOL", "PUT"])
+        XCTAssertEqual(recordedRequests.map(\.url), [
+            "https://dav.jianguoyun.com/dav/ReaderBackups/mtsk/mtsk-backup.mtskbackup",
+            "https://dav.jianguoyun.com/dav/ReaderBackups/mtsk/",
+            "https://dav.jianguoyun.com/dav/ReaderBackups/",
+            "https://dav.jianguoyun.com/dav/ReaderBackups/mtsk/",
+            "https://dav.jianguoyun.com/dav/ReaderBackups/mtsk/mtsk-backup.mtskbackup"
+        ])
+    }
+
+    func testListBackupsOnJianguoyunRootTreatsMissingDefaultFolderAsEmpty() async throws {
+        let recorder = MockRequestRecorder()
+        MockWebDAVURLProtocol.setHandler { request in
+            _ = recorder.record(
+                method: request.httpMethod ?? "",
+                url: request.url?.absoluteString ?? "",
+                hasAuth: true
+            )
+            return (404, Data(Self.jianguoyunNotFoundXML.utf8))
+        }
+
+        let client = WebDAVBackupClient(session: makeMockSession())
+        let config = WebDAVBackupConfiguration(
+            endpoint: "https://dav.jianguoyun.com/dav/",
+            username: "user@example.com",
+            password: "app-password"
+        )
+        let files = try await client.listBackups(configuration: config)
+
+        XCTAssertEqual(recorder.snapshot().first?.url, "https://dav.jianguoyun.com/dav/mtsk/")
+        XCTAssertTrue(files.isEmpty)
+    }
+
+    func testConciseErrorBodyExtractsJianguoyunXMLError() {
+        let concise = WebDAVBackupClient.conciseErrorBody(Self.jianguoyunNotFoundXML)
+        XCTAssertEqual(concise, "ObjectNotFound: The resource of this location does not exist")
+        XCTAssertEqual(
+            WebDAVBackupClient.conciseErrorBody("Internal Server Error"),
+            "Internal Server Error"
+        )
+    }
+
+    func testUploadRejectsMissingPasswordWhenUsernameIsProvided() async {
+        let client = WebDAVBackupClient(session: makeMockSession())
+        let config = WebDAVBackupConfiguration(
+            endpoint: "https://dav.jianguoyun.com/dav/",
+            username: "user@example.com",
+            password: "   \n"
+        )
+
+        do {
+            _ = try await client.upload(
+                data: Data("{}".utf8),
+                suggestedFilename: "mtsk-backup.mtskbackup",
+                configuration: config
+            )
+            XCTFail("Expected missingPassword error")
+        } catch let error as WebDAVBackupError {
+            if case .missingPassword = error {
+                // Expected
+            } else {
+                XCTFail("Unexpected WebDAVBackupError: \(error)")
+            }
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testUploadTrimsJianguoyunPasswordWhitespaceInBasicAuthHeader() async throws {
+        let recorder = MockRequestRecorder()
+        let expectedToken = Data("user@example.com:app-password".utf8).base64EncodedString()
+        let expectedHeader = "Basic \(expectedToken)"
+
+        MockWebDAVURLProtocol.setHandler { request in
+            let matchesExpectedAuth = request.value(forHTTPHeaderField: "Authorization") == expectedHeader
+            _ = recorder.record(
+                method: request.httpMethod ?? "",
+                url: request.url?.absoluteString ?? "",
+                hasAuth: matchesExpectedAuth
+            )
+            return (201, Data())
+        }
+
+        let client = WebDAVBackupClient(session: makeMockSession())
+        let config = WebDAVBackupConfiguration(
+            endpoint: "https://dav.jianguoyun.com/dav/",
+            username: " user@example.com ",
+            password: " app-password \n"
+        )
+        let result = try await client.upload(
+            data: Data("{}".utf8),
+            suggestedFilename: "mtsk-backup.mtskbackup",
+            configuration: config
+        )
+
+        XCTAssertEqual(result.statusCode, 201)
+        XCTAssertEqual(recorder.snapshot().first?.hasAuth, true)
+    }
+
+    func testURLTrustPolicyAllowsCollectionForCreationOnlyWithinConfiguredPrefix() throws {
+        let root = try XCTUnwrap(URL(string: "https://dav.jianguoyun.com/dav/ReaderBackups/mtsk/"))
+        let policy = try XCTUnwrap(WebDAVURLTrustPolicy(endpoint: root))
+
+        XCTAssertTrue(policy.allowsCollectionForCreation(try XCTUnwrap(URL(string: "https://dav.jianguoyun.com/dav/ReaderBackups/"))))
+        XCTAssertTrue(policy.allowsCollectionForCreation(try XCTUnwrap(URL(string: "https://dav.jianguoyun.com/dav/ReaderBackups/mtsk/"))))
+        XCTAssertFalse(policy.allowsCollectionForCreation(try XCTUnwrap(URL(string: "https://dav.jianguoyun.com/"))))
+        XCTAssertFalse(policy.allowsCollectionForCreation(try XCTUnwrap(URL(string: "https://dav.jianguoyun.com/dav/Other/"))))
+        XCTAssertFalse(policy.allowsCollectionForCreation(try XCTUnwrap(URL(string: "https://dav.jianguoyun.com/dav/ReaderBackups/mtsk/child/"))))
+        XCTAssertFalse(policy.allowsCollectionForCreation(try XCTUnwrap(URL(string: "https://evil.example.com/dav/ReaderBackups/"))))
+    }
+
+    private func makeMockSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockWebDAVURLProtocol.self]
+        return URLSession(configuration: config)
+    }
+}
+
+private final class MockWebDAVURLProtocol: URLProtocol {
+    typealias Handler = @Sendable (URLRequest) throws -> (Int, Data)
+
+    private static let lock = NSLock()
+    private static var handler: Handler?
+
+    static func setHandler(_ newHandler: @escaping Handler) {
+        lock.lock()
+        handler = newHandler
+        lock.unlock()
+    }
+
+    static func reset() {
+        lock.lock()
+        handler = nil
+        lock.unlock()
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        Self.lock.lock()
+        let currentHandler = Self.handler
+        Self.lock.unlock()
+
+        guard let currentHandler, let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+
+        do {
+            let (statusCode, body) = try currentHandler(request)
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: statusCode,
+                httpVersion: "HTTP/1.1",
+                headerFields: nil
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if !body.isEmpty {
+                client?.urlProtocol(self, didLoad: body)
+            }
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+private final class MockRequestRecorder: @unchecked Sendable {
+    struct Entry {
+        let method: String
+        let url: String
+        let hasAuth: Bool
+    }
+
+    private let lock = NSLock()
+    private var entries: [Entry] = []
+
+    func record(method: String, url: String, hasAuth: Bool) -> Int {
+        lock.lock()
+        entries.append(Entry(method: method, url: url, hasAuth: hasAuth))
+        let count = entries.count
+        lock.unlock()
+        return count
+    }
+
+    func snapshot() -> [Entry] {
+        lock.lock()
+        let copy = entries
+        lock.unlock()
+        return copy
+    }
+}
