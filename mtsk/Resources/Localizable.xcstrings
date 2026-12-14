@@ -12863,24 +12863,24 @@
         }
       }
     },
-    "地址填写到目录即可，上传时会自动使用当前备份文件名。密码存入系统钥匙串，不进入备份文件；自动同步会注册 iOS 后台刷新任务，进入本页时也会按间隔补触发一次。" : {
+    "地址填写到目录即可（坚果云直接填 https://dav.jianguoyun.com/dav/ 会自动使用 mtsk 子目录，请使用坚果云第三方应用密码），上传时会自动使用当前备份文件名。密码存入系统钥匙串，不进入备份文件；自动同步会注册 iOS 后台刷新任务，进入本页时也会按间隔补触发一次。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Enter the folder URL; uploads use the current backup file name automatically. The password is stored in the system Keychain, never in the backup file. Auto sync registers an iOS background refresh task and also catches up at the set interval when you open this page."
+            "value" : "Enter the folder URL (for Nutstore/Jianguoyun, https://dav.jianguoyun.com/dav/ automatically uses the mtsk subfolder; use a third-party app password). Uploads use the current backup file name automatically. The password is stored in the system Keychain, never in the backup file. Auto sync registers an iOS background refresh task and also catches up at the set interval when you open this page."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "地址填写到目录即可，上传时会自动使用当前备份文件名。密码存入系统钥匙串，不进入备份文件；自动同步会注册 iOS 后台刷新任务，进入本页时也会按间隔补触发一次。"
+            "value" : "地址填写到目录即可（坚果云直接填 https://dav.jianguoyun.com/dav/ 会自动使用 mtsk 子目录，请使用坚果云第三方应用密码），上传时会自动使用当前备份文件名。密码存入系统钥匙串，不进入备份文件；自动同步会注册 iOS 后台刷新任务，进入本页时也会按间隔补触发一次。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "地址填寫到目錄即可，上傳時會自動使用目前備份檔案名。密碼存入系統鑰匙串，不進入備份檔案；自動同步會註冊 iOS 後臺刷新任務，進入本頁時也會按間隔補觸發一次。"
+            "value" : "地址填寫到目錄即可（堅果雲直接填 https://dav.jianguoyun.com/dav/ 會自動使用 mtsk 子目錄，請使用堅果雲第三方應用密碼），上傳時會自動使用目前備份檔案名。密碼存入系統鑰匙串，不進入備份檔案；自動同步會註冊 iOS 後臺刷新任務，進入本頁時也會按間隔補觸發一次。"
           }
         }
       }
