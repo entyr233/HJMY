@@ -74,7 +74,9 @@ struct CatalogPageView: View {
                 }
             case .classic:
                 header
-                searchField
+                if showsCatalogList {
+                    classicSearchAndActionBar
+                }
             }
             content(rows: rows, currentIndex: currentIndex, resolvedCurrentID: resolvedCurrentID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -132,8 +134,8 @@ struct CatalogPageView: View {
     }
 
     // MARK: - Header
-    // 一行：「‹ 返回」 | 目录/书签分段（没有书签的页面只显示标题「目录」） | 到顶部/到底部。
-    // 倒序和换源保留，但收成右侧的小按钮，不再占掉整条栏。
+    // 一行：「‹ 返回」 | 目录/书签/笔记分段（没有书签和笔记的页面只显示标题「目录」） | 到顶部/到底部。
+    // 刷新、换源和倒序收在下方搜索栏右侧，避免顶栏右侧过宽导致三段分段控件被挤压成「…」。
     private var header: some View {
         AppTopBar(
             showsBottomDivider: true,
@@ -162,34 +164,7 @@ struct CatalogPageView: View {
                 }
             },
             trailing: {
-                HStack(spacing: AppSpacing.xSmall) {
-                    if showsRefreshButton, showsCatalogList, let onRefresh {
-                        AppTopBarIconButton(
-                            systemImage: "arrow.clockwise",
-                            accessibilityLabel: String(localized: "刷新目录"),
-                            accessibilityIdentifier: "catalog.refresh.button",
-                            iconSize: 15,
-                            action: onRefresh
-                        )
-                        .disabled(isLoading)
-                    }
-                    if let onSwitchSource {
-                        headerTextButton("换源", identifier: "catalog.sourceSwitch.button", action: onSwitchSource)
-                    }
-
-                    Button {
-                        isReversed.toggle()
-                    } label: {
-                        Image(systemName: "arrow.up.arrow.down")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(AppPalette.navigationTint)
-                            .frame(minWidth: 36, minHeight: AppControlMetrics.minimumTouchTarget)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(AppPressableButtonStyle())
-                    .accessibilityLabel(isReversed ? "正序" : "倒序")
-                    .accessibilityIdentifier("catalog.reverse.button")
-
+                if showsCatalogList {
                     headerTextButton(
                         edgeTargetIsTop ? "到顶部" : "到底部",
                         identifier: "catalog.scroll.toggle.button"
@@ -203,6 +178,49 @@ struct CatalogPageView: View {
                 }
             }
         )
+    }
+
+    private var classicSearchAndActionBar: some View {
+        HStack(spacing: AppSpacing.xSmall) {
+            AppSearchBar(
+                text: $searchText,
+                placeholder: "搜索章节",
+                style: .compact,
+                clearAccessibilityLabel: "清除搜索"
+            )
+
+            if showsRefreshButton, let onRefresh {
+                AppTopBarIconButton(
+                    systemImage: "arrow.clockwise",
+                    accessibilityLabel: String(localized: "刷新目录"),
+                    accessibilityIdentifier: "catalog.refresh.button",
+                    iconSize: 15,
+                    action: onRefresh
+                )
+                .disabled(isLoading)
+            }
+
+            if let onSwitchSource {
+                headerTextButton("换源", identifier: "catalog.sourceSwitch.button", action: onSwitchSource)
+            }
+
+            Button {
+                isReversed.toggle()
+            } label: {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(AppPalette.navigationTint)
+                    .frame(minWidth: 36, minHeight: AppControlMetrics.minimumTouchTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(AppPressableButtonStyle())
+            .accessibilityLabel(isReversed ? "正序" : "倒序")
+            .accessibilityIdentifier("catalog.reverse.button")
+        }
+        .padding(.horizontal, AppSpacing.standard)
+        .padding(.top, AppSpacing.small)
+        .padding(.bottom, AppSpacing.small)
+        .background(headerBackground)
     }
 
     private func headerTextButton(_ title: String, identifier: String, action: @escaping () -> Void) -> some View {

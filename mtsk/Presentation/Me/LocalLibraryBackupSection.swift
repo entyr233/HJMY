@@ -48,27 +48,33 @@ struct LocalLibraryBackupSection: View {
         } footer: {
             Text("本地导入的 EPUB、PDF、TXT 原文件连同书名、封面、目录规则和阅读位置可单独导出 ZIP；iCloud 备份也可按开关纳入这些内容，普通数据文件与 WebDAV 自动同步不含原件。已在书架上的同一本书恢复时保留本地。")
         }
-        .sheet(item: $exportedArchive, onDismiss: removeExportedArchive) { file in
-            ExportFilePicker(url: file.url) { saved in
-                if saved { report("本地书库已导出。") }
-                exportedArchive = nil
-            }
-        }
-        .fileImporter(
-            isPresented: $isImporterPresented,
-            allowedContentTypes: [UTType(filenameExtension: "zip") ?? .data],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                Task { await restore(from: url) }
-            case .failure(let error):
-                report("打开本地书库备份失败：\(error.localizedDescription)")
-            }
-        }
+        .background(
+            Color.clear
+                .sheet(item: $exportedArchive, onDismiss: removeExportedArchive) { file in
+                    ExportFilePicker(url: file.url) { saved in
+                        if saved { report("本地书库已导出。") }
+                        exportedArchive = nil
+                    }
+                }
+        )
+        .background(
+            Color.clear
+                .fileImporter(
+                    isPresented: $isImporterPresented,
+                    allowedContentTypes: [.zip, .data],
+                    allowsMultipleSelection: false
+                ) { result in
+                    switch result {
+                    case .success(let urls):
+                        guard let url = urls.first else { return }
+                        Task { await restore(from: url) }
+                    case .failure(let error):
+                        report("打开本地书库备份失败：\(error.localizedDescription)")
+                    }
+                }
+        )
         .task { if !library.hasLoadedOnce { await library.load() } }
-        .premiumPaywallSheet(feature: $paywallFeature)
+        .background(Color.clear.premiumPaywallSheet(feature: $paywallFeature))
     }
 
     private func export() async {
@@ -100,11 +106,9 @@ struct LocalLibraryBackupSection: View {
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("localbooks-\(UUID().uuidString).zip")
         defer { try? FileManager.default.removeItem(at: copy) }
         do {
-            // 备份可能接近 4 GB、文件提供方也可能很慢：拷贝放到后台，安全作用域保持到拷完。
+            // 备份可能接近 4 GB、文件提供方也可能很慢：使用 NSFileCoordinator 在后台安全拷出（支持自动拉取 iCloud Drive / 网盘文件）。
             try await Task.detached(priority: .userInitiated) {
-                let scoped = picked.startAccessingSecurityScopedResource()
-                defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
-                try FileManager.default.copyItem(at: picked, to: copy)
+                try BackupFileLoader.copyCoordinatedFile(from: picked, to: copy)
             }.value
         } catch {
             report("读取本地书库备份失败：\(error.localizedDescription)")

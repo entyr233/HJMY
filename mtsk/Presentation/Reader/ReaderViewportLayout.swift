@@ -51,10 +51,29 @@ struct ReaderViewportLayout: Equatable {
         resolvedFooterBottom(value, safeAreaBottom: safeAreaBottom) - safeAreaBottom
     }
 
+    /// Dynamic footer height computed from `ReaderPageFooterLayoutMetrics`.
+    /// Returns 0 when `!visibility.showsFooter`, 18pt at default 11pt single-row,
+    /// and 2-row height on narrow screens with large fonts.
+    static func resolvedFooterHeight(
+        for visibility: ReaderPageInfoVisibility,
+        availableWidth: CGFloat,
+        snapshot: ReaderPageInfoSnapshot? = nil,
+        sampleProgressText: String? = nil
+    ) -> CGFloat {
+        guard visibility.showsFooter else { return 0 }
+        return ReaderPageFooterLayoutMetrics.conservativeSample(
+            for: visibility,
+            availableWidth: availableWidth,
+            snapshot: snapshot,
+            sampleProgressText: sampleProgressText
+        ).totalHeight
+    }
+
     /// Space the body always keeps clear of the status bar, home indicator and
     /// the page title/footer widgets. 上边距/下边距 are added on top of this.
     static func protectedInsets(safeAreaInsets: UIEdgeInsets, widgetInsets: ReaderPageWidgetInsets,
-                                visibility: ReaderPageInfoVisibility, isScroll: Bool) -> (top: CGFloat, bottom: CGFloat) {
+                                visibility: ReaderPageInfoVisibility, isScroll: Bool,
+                                availableFooterWidth: CGFloat? = nil) -> (top: CGFloat, bottom: CGFloat) {
         let titleTop = resolvedTitleTop(widgetInsets.titleTop, safeAreaTop: safeAreaInsets.top)
         let footerBottom = resolvedFooterBottom(widgetInsets.bottom, safeAreaBottom: safeAreaInsets.bottom)
         var top = safeAreaInsets.top + 8
@@ -63,8 +82,55 @@ struct ReaderViewportLayout: Equatable {
             top = max(top, titleTop + visibility.headerStyle.height + ReaderPageLayout.titleToBodySpacing)
         }
         // Scroll mode has SwiftUI-owned widgets in the same absolute positions.
-        if visibility.showsFooter { bottom = max(bottom, footerBottom + footerHeight + 8) }
+        if visibility.showsFooter {
+            let dynamicFooterHeight = availableFooterWidth.map {
+                resolvedFooterHeight(for: visibility, availableWidth: $0)
+            } ?? visibility.footerStyle.singleLineHeight
+            if dynamicFooterHeight > 0 {
+                bottom = max(bottom, footerBottom + dynamicFooterHeight + 8)
+            }
+        }
         return (top, bottom)
+    }
+
+    /// Shared factory from `ReaderLayoutPreferences` so readers, live preview,
+    /// and the unified typography editor (e.g. `titleParagraphSpacing` guard)
+    /// all read the exact same `body.height` and widget rects.
+    static func make(
+        for layout: ReaderLayoutPreferences,
+        bounds: CGRect,
+        safeAreaInsets: UIEdgeInsets,
+        allowsDoubleColumn: Bool = false,
+        isScroll: Bool = false
+    ) -> ReaderViewportLayout {
+        ReaderViewportLayout(
+            bounds: bounds,
+            safeAreaInsets: safeAreaInsets,
+            horizontalPadding: CGFloat(layout.horizontalPadding),
+            topMargin: CGFloat(layout.topMargin),
+            bottomMargin: CGFloat(layout.bottomMargin),
+            widgetInsets: layout.widgetInsets,
+            visibility: layout.pageInfoVisibility,
+            allowsDoubleColumn: allowsDoubleColumn,
+            fontSize: CGFloat(layout.fontSize),
+            isScroll: isScroll
+        )
+    }
+
+    static func availableBodyHeight(
+        for layout: ReaderLayoutPreferences,
+        viewportSize: CGSize,
+        safeAreaInsets: UIEdgeInsets,
+        allowsDoubleColumn: Bool = false,
+        isScroll: Bool = false
+    ) -> CGFloat {
+        make(
+            for: layout,
+            bounds: CGRect(origin: .zero, size: viewportSize),
+            safeAreaInsets: safeAreaInsets,
+            allowsDoubleColumn: allowsDoubleColumn,
+            isScroll: isScroll
+        ).body.height
     }
 
     init(bounds: CGRect, safeAreaInsets: UIEdgeInsets, horizontalPadding: CGFloat,
@@ -78,18 +144,43 @@ struct ReaderViewportLayout: Equatable {
         let horizontal = min(max(horizontalPadding, 0), max(0, (safe.width - minimumBodyWidth) / 2))
         let titleTop = Self.resolvedTitleTop(widgetInsets.titleTop, safeAreaTop: safeAreaInsets.top)
         let footerBottom = Self.resolvedFooterBottom(widgetInsets.bottom, safeAreaBottom: safeAreaInsets.bottom)
-        let titleLeft = max(widgetInsets.titleLeft, safeAreaInsets.left > 0 ? safeAreaInsets.left + 8 : 0)
-        let widgetLeft = max(widgetInsets.left, safeAreaInsets.left > 0 ? safeAreaInsets.left + 8 : 0)
-        let widgetRight = max(widgetInsets.right, safeAreaInsets.right > 0 ? safeAreaInsets.right + 8 : 0)
+
+        // Guard extreme horizontal widget margins so header/footer rects retain a usable width
+        // even on narrow screens when a user enters large left/right widget offsets.
+        let minSafeLeft: CGFloat = safeAreaInsets.left > 0 ? safeAreaInsets.left + 8 : 0
+        let minSafeRight: CGFloat = safeAreaInsets.right > 0 ? safeAreaInsets.right + 8 : 0
+        let safeSpanWidth = max(0, bounds.width - minSafeLeft - minSafeRight)
+        let minimumWidgetWidth = min(safeSpanWidth, max(80, min(120, safeSpanWidth * 0.5)))
+        let maxFooterExtraHorizontal = max(0, safeSpanWidth - minimumWidgetWidth)
+
+        let rawWidgetLeft = widgetInsets.left.isFinite ? max(widgetInsets.left, minSafeLeft) : minSafeLeft
+        let rawWidgetRight = widgetInsets.right.isFinite ? max(widgetInsets.right, minSafeRight) : minSafeRight
+        let requestedExtraLeft = max(0, rawWidgetLeft - minSafeLeft)
+        let requestedExtraRight = max(0, rawWidgetRight - minSafeRight)
+        let requestedExtraSum = requestedExtraLeft + requestedExtraRight
+        let footerHorizontalScale: CGFloat = requestedExtraSum > maxFooterExtraHorizontal && requestedExtraSum > 0
+            ? (maxFooterExtraHorizontal / requestedExtraSum)
+            : 1
+        let widgetLeft = minSafeLeft + requestedExtraLeft * footerHorizontalScale
+        let widgetRight = minSafeRight + requestedExtraRight * footerHorizontalScale
+        let footerWidth = max(0, bounds.width - widgetLeft - widgetRight)
+
+        let rawTitleLeft = widgetInsets.titleLeft.isFinite ? max(widgetInsets.titleLeft, minSafeLeft) : minSafeLeft
+        let maxTitleExtraLeft = max(0, safeSpanWidth - minimumWidgetWidth - (widgetRight - minSafeRight))
+        let titleLeft = minSafeLeft + min(max(0, rawTitleLeft - minSafeLeft), maxTitleExtraLeft)
+        let titleWidth = max(0, bounds.width - titleLeft - widgetRight)
+
+        let dynamicFooterHeight = Self.resolvedFooterHeight(for: visibility, availableWidth: footerWidth)
         title = CGRect(x: bounds.minX + titleLeft, y: bounds.minY + titleTop,
-                       width: max(0, bounds.width - titleLeft - widgetRight), height: visibility.headerStyle.height)
-        footer = CGRect(x: bounds.minX + widgetLeft, y: bounds.maxY - footerBottom - Self.footerHeight,
-                        width: max(0, bounds.width - widgetLeft - widgetRight), height: Self.footerHeight)
+                       width: titleWidth, height: visibility.headerStyle.height)
+        footer = CGRect(x: bounds.minX + widgetLeft, y: bounds.maxY - footerBottom - dynamicFooterHeight,
+                        width: footerWidth, height: dynamicFooterHeight)
         // Margins are extra body whitespace after protecting the safe area and
         // visible widgets. Taking max(margin, protectedInset) made ordinary
         // values inert on notched devices until they exceeded the whole inset.
         let protected = Self.protectedInsets(safeAreaInsets: safeAreaInsets, widgetInsets: widgetInsets,
-                                             visibility: visibility, isScroll: isScroll)
+                                             visibility: visibility, isScroll: isScroll,
+                                             availableFooterWidth: footerWidth)
         let protectedTop = protected.top
         let protectedBottom = protected.bottom
         let requestedTop = max(0, topMargin)

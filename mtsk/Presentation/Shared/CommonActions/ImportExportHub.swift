@@ -39,7 +39,7 @@ enum ImportExportType {
         case .dictionaryRules, .contentFilters, .txtChapterRules, .voicePacks:
             return [.json]
         case .backup:
-            return [UTType(filenameExtension: "mtskbackup"), .zip].compactMap { $0 }
+            return [UTType("com.mantou.mtsk.backup"), UTType(filenameExtension: "mtskbackup"), .json, .zip, .data].compactMap { $0 }
         }
     }
     

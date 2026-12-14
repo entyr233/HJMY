@@ -10,17 +10,16 @@
 import UIKit
 
 final class MTSKBatteryIndicatorView: UIView {
-    /// 与 SwiftUI 版本一致的图标尺寸（含电极）。
-    static let indicatorSize = CGSize(width: 20, height: 8)
+    /// 默认基准图标尺寸（含电极），与 11pt 页脚字号对齐。
+    static let indicatorSize = ReaderPageFooterStyle.baselineBatterySize
 
-    private enum Metrics {
-        static let bodySize = CGSize(width: 18, height: 8)
-        static let bodyCornerRadius: CGFloat = 1.5
-        static let borderWidth: CGFloat = 0.8
-        static let fillInset: CGFloat = 1
-        static let fillCornerRadius: CGFloat = 0.8
-        static let nubSize = CGSize(width: 1.5, height: 4)
-        static let nubSpacing: CGFloat = 0.5
+    /// 动态目标尺寸，随 `ReaderPageFooterStyle.batterySize` 或自适应缩放结果变化。
+    var targetSize: CGSize = MTSKBatteryIndicatorView.indicatorSize {
+        didSet {
+            guard oldValue != targetSize else { return }
+            invalidateIntrinsicContentSize()
+            setNeedsLayout()
+        }
     }
 
     /// 0...1。负值（电量未知）按 0 处理。
@@ -50,7 +49,7 @@ final class MTSKBatteryIndicatorView: UIView {
     }
 
     override var intrinsicContentSize: CGSize {
-        Self.indicatorSize
+        targetSize
     }
 
     private func setupUI() {
@@ -58,15 +57,9 @@ final class MTSKBatteryIndicatorView: UIView {
         isUserInteractionEnabled = false
         backgroundColor = .clear
 
-        bodyView.layer.cornerRadius = Metrics.bodyCornerRadius
-        bodyView.layer.borderWidth = Metrics.borderWidth
         bodyView.backgroundColor = .clear
         addSubview(bodyView)
-
-        fillView.layer.cornerRadius = Metrics.fillCornerRadius
         bodyView.addSubview(fillView)
-
-        nubView.layer.cornerRadius = 0.5
         addSubview(nubView)
 
         applyTint()
@@ -81,23 +74,47 @@ final class MTSKBatteryIndicatorView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
 
-        bodyView.frame = CGRect(origin: .zero, size: Metrics.bodySize)
+        let canvas = (bounds.width > 0 && bounds.height > 0) ? bounds.size : targetSize
+        guard canvas.width > 0, canvas.height > 0 else { return }
+
+        let widthRatio = canvas.width / Self.indicatorSize.width
+        let heightRatio = canvas.height / Self.indicatorSize.height
+        let scale = max(0.5, min(widthRatio, heightRatio))
+
+        let nubWidth = max(1.2, 1.5 * scale)
+        let nubSpacing = max(0.5, 0.5 * scale)
+        let bodyWidth = max(4, canvas.width - nubWidth - nubSpacing)
+        let bodyHeight = max(4, canvas.height)
+        let nubHeight = max(2, min(bodyHeight - 1, 4.2 * scale))
+
+        let borderWidth = max(0.8, 0.9 * scale)
+        let bodyCornerRadius = max(1.2, 1.8 * scale)
+        let fillInset = max(1.0, 1.2 * scale)
+        let fillCornerRadius = max(0.6, 0.8 * scale)
+
+        bodyView.layer.borderWidth = borderWidth
+        bodyView.layer.cornerRadius = bodyCornerRadius
+        fillView.layer.cornerRadius = fillCornerRadius
+        nubView.layer.cornerRadius = max(0.5, 0.6 * scale)
+
+        bodyView.frame = CGRect(x: 0, y: 0, width: bodyWidth, height: bodyHeight)
         nubView.frame = CGRect(
-            x: Metrics.bodySize.width + Metrics.nubSpacing,
-            y: (Metrics.bodySize.height - Metrics.nubSize.height) / 2,
-            width: Metrics.nubSize.width,
-            height: Metrics.nubSize.height
+            x: bodyWidth + nubSpacing,
+            y: (bodyHeight - nubHeight) / 2,
+            width: nubWidth,
+            height: nubHeight
         )
 
         let clamped = max(0, min(1, level))
-        let availableWidth = Metrics.bodySize.width - Metrics.fillInset * 2
-        // 与 SwiftUI 版本一致：最低保留 1.5pt 填充，避免低电量时图标看起来是空的。
-        let fillWidth = max(1.5, availableWidth * CGFloat(clamped))
+        let availableWidth = max(0, bodyWidth - fillInset * 2)
+        // 与 SwiftUI 版本一致：最低保留按比例缩放的最小填充，避免低电量时图标看起来是空的。
+        let minFill = min(availableWidth, max(1.5, 1.5 * scale))
+        let fillWidth = max(minFill, availableWidth * CGFloat(clamped))
         fillView.frame = CGRect(
-            x: Metrics.fillInset,
-            y: Metrics.fillInset,
+            x: fillInset,
+            y: fillInset,
             width: fillWidth,
-            height: Metrics.bodySize.height - Metrics.fillInset * 2
+            height: max(1, bodyHeight - fillInset * 2)
         )
     }
 }

@@ -274,13 +274,19 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         context.coordinator.parent = self
         host.defersAdjacentPagination = defersAdjacentPagination
 
-        // Widget and safe-area settings affect the viewport. Apply them
-        // before typography triggers a new current/adjacent chapter slice.
+        // Widget and safe-area settings affect the viewport and page chrome.
+        // Apply them before typography triggers a new current/adjacent chapter slice,
+        // and ensure chrome-only style changes (e.g. footer fontSize/fontWeight when
+        // footer height stays equal) immediately invalidate page chrome layout.
+        let pageInfoChanged = host.pageInfoVisibility != pageInfoVisibility || host.widgetInsets != widgetInsets
         host.pageInfoVisibility = pageInfoVisibility
         host.widgetInsets = widgetInsets
         host.viewportInsets = viewportInsets
         host.isViewportReady = isViewportReady
         host.requiresAttachedWindow = true
+        if pageInfoChanged {
+            host.viewIfLoaded?.setNeedsLayout()
+        }
 
         let requestedChapter = RequestedChapter(bookID: bookID, chapterID: chapterID, index: chapterIndex)
         let requestedChapterChanged = context.coordinator.requestedChapter != requestedChapter

@@ -11,6 +11,7 @@ struct ReaderBookAppearanceEditor: View {
     @State private var saveTask: Task<Void, Never>?
     @State private var errorMessage: String?
     @State private var paywallFeature: PremiumFeature?
+    @StateObject private var inputCoordinator = ReaderNumericInputCoordinator()
 
     init(draft: ReaderBookAppearanceDraft, preferences: ReaderPreferencesStore, appearance: ReaderAppearanceLibrary) {
         self.preferences = preferences
@@ -173,22 +174,31 @@ struct ReaderBookAppearanceEditor: View {
                 ForEach(fontOptions) { option in Text(option.title).tag(option.fontName) }
             }
             .pickerStyle(.menu)
-            Stepper(value: variantLayoutBinding(\.fontSize), in: ReaderTypographyLimits.fontSize) {
-                Text("字号 \(Int(variant.layout.fontSize))")
-            }
+            ReaderTypographyStepperRow(
+                title: "字号",
+                value: variant.layout.fontSize,
+                range: ReaderTypographyLimits.fontSize,
+                step: 1,
+                onCommit: { activeProfileBinding.wrappedValue[previewIsDark].layout.fontSize = $0 },
+                onEditingChanged: { _ in },
+                inputCoordinator: inputCoordinator,
+                fieldID: "bookAppearance.fontSize.\(previewIsDark)",
+                useSystemFormStyle: true
+            )
             .accessibilityIdentifier("reader.bookAppearance.fontSize")
-            Stepper(value: variantLayoutBinding(\.lineSpacing), in: 0...20) {
-                Text("行距 \(Int(variant.layout.lineSpacing))")
-            }
+            ReaderTypographyStepperRow(
+                title: "行距",
+                value: variant.layout.lineSpacing,
+                range: ReaderTypographyLimits.lineSpacing,
+                step: 1,
+                onCommit: { activeProfileBinding.wrappedValue[previewIsDark].layout.lineSpacing = $0 },
+                onEditingChanged: { _ in },
+                inputCoordinator: inputCoordinator,
+                fieldID: "bookAppearance.lineSpacing.\(previewIsDark)",
+                useSystemFormStyle: true
+            )
             .accessibilityIdentifier("reader.bookAppearance.lineSpacing")
         }
-    }
-
-    private func variantLayoutBinding(_ keyPath: WritableKeyPath<ReaderLayoutPreferences, Double>) -> Binding<Double> {
-        Binding(
-            get: { variant.layout[keyPath: keyPath] },
-            set: { activeProfileBinding.wrappedValue[previewIsDark].layout[keyPath: keyPath] = $0 }
-        )
     }
 
     private func applyBookProfileToGlobal() {
@@ -201,6 +211,7 @@ struct ReaderBookAppearanceEditor: View {
 
     private func save() {
         guard saveTask == nil else { return }
+        guard inputCoordinator.commitActiveField() else { return }
         saveTask = Task {
             defer { saveTask = nil }
             do {

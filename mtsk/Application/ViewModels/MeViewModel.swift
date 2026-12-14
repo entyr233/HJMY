@@ -96,6 +96,17 @@ struct BackupPackage: Codable, Sendable {
     let bookData: BackupBookData?
     /// Local books have no online bookshelf progress row; iCloud carries their annotations separately.
     let localBookAnnotations: [BookAnnotationEntry]?
+    /// Whether `searchHistory` was explicitly present in the decoded JSON (vs omitted in sparse backups).
+    let includesSearchHistory: Bool
+
+    var hasRestorableContent: Bool {
+        !sources.isEmpty
+            || !readingProgress.isEmpty
+            || (includesSearchHistory && !searchHistory.isEmpty)
+            || !settings.isEmpty
+            || !(bookData?.isEmpty ?? true)
+            || !(localBookAnnotations?.isEmpty ?? true)
+    }
 
     init(
         version: Int,
@@ -106,7 +117,8 @@ struct BackupPackage: Codable, Sendable {
         searchHistory: [String],
         settings: [BackupSettingRecord],
         bookData: BackupBookData? = nil,
-        localBookAnnotations: [BookAnnotationEntry]? = nil
+        localBookAnnotations: [BookAnnotationEntry]? = nil,
+        includesSearchHistory: Bool = true
     ) {
         self.version = version
         self.exportedAt = exportedAt
@@ -117,6 +129,66 @@ struct BackupPackage: Codable, Sendable {
         self.settings = settings
         self.bookData = bookData
         self.localBookAnnotations = localBookAnnotations
+        self.includesSearchHistory = includesSearchHistory
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version
+        case exportedAt
+        case category
+        case sources
+        case readingProgress
+        case searchHistory
+        case settings
+        case bookData
+        case localBookAnnotations
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        exportedAt = try container.decode(Date.self, forKey: .exportedAt)
+        category = try container.decodeIfPresent(BackupContentCategory.self, forKey: .category)
+        sources = try container.decodeIfPresent([StoredSource].self, forKey: .sources) ?? []
+        readingProgress = try container.decodeIfPresent([ReadingProgressEntry].self, forKey: .readingProgress) ?? []
+        if container.contains(.searchHistory),
+           let decodedSearchHistory = try container.decodeIfPresent([String].self, forKey: .searchHistory) {
+            searchHistory = decodedSearchHistory
+            includesSearchHistory = true
+        } else {
+            searchHistory = []
+            includesSearchHistory = false
+        }
+        settings = try container.decodeIfPresent([BackupSettingRecord].self, forKey: .settings) ?? []
+        bookData = try container.decodeIfPresent(BackupBookData.self, forKey: .bookData)
+        localBookAnnotations = try container.decodeIfPresent([BookAnnotationEntry].self, forKey: .localBookAnnotations)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(version, forKey: .version)
+        try container.encode(exportedAt, forKey: .exportedAt)
+        try container.encodeIfPresent(category, forKey: .category)
+        try container.encode(sources, forKey: .sources)
+        try container.encode(readingProgress, forKey: .readingProgress)
+        if includesSearchHistory {
+            try container.encode(searchHistory, forKey: .searchHistory)
+        }
+        try container.encode(settings, forKey: .settings)
+        try container.encodeIfPresent(bookData, forKey: .bookData)
+        try container.encodeIfPresent(localBookAnnotations, forKey: .localBookAnnotations)
+    }
+
+    /// Bounded, UTF-8-safe top-level key inspection to distinguish backup JSON files from book sources, layout presets, or theme JSONs.
+    static func looksLikeBackupJSON(at url: URL) -> Bool {
+        ExternalJSONStructureInspector.inspect(at: url)?.looksLikeBackup == true
+    }
+
+    static func strippingUTF8BOM(_ data: Data) -> Data {
+        if data.count >= 3, data[data.startIndex] == 0xEF, data[data.startIndex + 1] == 0xBB, data[data.startIndex + 2] == 0xBF {
+            return data.dropFirst(3)
+        }
+        return data
     }
 
     static func exportableProgressEntries(_ entries: [ReadingProgressEntry]) -> [ReadingProgressEntry] {
@@ -157,16 +229,29 @@ struct BackupPackage: Codable, Sendable {
         let normalizer = SourceNormalizer()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        var seenAliases = Set<String>()
+        var deduplicatedByAlias: [String: (index: Int, source: StoredSource)] = [:]
+        deduplicatedByAlias.reserveCapacity(sources.count)
 
-        return try sources.map { storedSource in
+        for (index, storedSource) in sources.enumerated() {
             let alias = storedSource.alias.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !alias.isEmpty else {
                 throw ReaderError.invalidSource(String(localized: "备份中存在缺少标识的书源"))
             }
-            guard seenAliases.insert(alias).inserted else {
-                throw ReaderError.invalidSource(String(localized: "备份中存在重复书源标识：\(alias)"))
+            if let existing = deduplicatedByAlias[alias] {
+                if storedSource.updatedAt >= existing.source.updatedAt {
+                    deduplicatedByAlias[alias] = (existing.index, storedSource)
+                }
+            } else {
+                deduplicatedByAlias[alias] = (index, storedSource)
             }
+        }
+
+        let uniqueSources = deduplicatedByAlias.values
+            .sorted { $0.index < $1.index }
+            .map(\.source)
+
+        return try uniqueSources.map { storedSource in
+            let alias = storedSource.alias.trimmingCharacters(in: .whitespacesAndNewlines)
             // 按备份当时保存过的字段核对 rawJSON，匹配后保留原生香色规则；模型有改动时重新编码。
             let preservedRaw = Self.preservedRawSource(storedSource)
             let source = preservedRaw?.source ?? storedSource.source
@@ -260,10 +345,10 @@ struct BackupPackage: Codable, Sendable {
             throw ReaderError.storageFailure(String(localized: "备份包含过多设置项。"))
         }
 
-        let validatedHistory = try searchHistory.map { keyword in
+        let validatedHistory = try searchHistory.compactMap { keyword -> String? in
             let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty,
-                  trimmed.utf8.count <= BackupConstants.maxSearchKeywordBytes else {
+            guard !trimmed.isEmpty else { return nil }
+            guard trimmed.utf8.count <= BackupConstants.maxSearchKeywordBytes else {
                 throw ReaderError.storageFailure(String(localized: "备份包含无效搜索历史。"))
             }
             return trimmed
@@ -292,7 +377,7 @@ struct BackupPackage: Codable, Sendable {
             break
         }
 
-        return BackupPackage(
+        let validatedPackage = BackupPackage(
             version: version,
             exportedAt: exportedAt,
             category: category,
@@ -301,8 +386,13 @@ struct BackupPackage: Codable, Sendable {
             searchHistory: validatedHistory,
             settings: validatedSettings,
             bookData: validatedBookData,
-            localBookAnnotations: validatedLocalNotes.isEmpty ? nil : validatedLocalNotes
+            localBookAnnotations: validatedLocalNotes.isEmpty ? nil : validatedLocalNotes,
+            includesSearchHistory: includesSearchHistory
         )
+        guard validatedPackage.hasRestorableContent else {
+            throw ReaderError.storageFailure(String(localized: "备份文件中没有可恢复的数据。"))
+        }
+        return validatedPackage
     }
 
     static func validatedSettings(
@@ -317,20 +407,31 @@ struct BackupPackage: Codable, Sendable {
         }
 
         var totalValueBytes = 0
-        return try settings.map { setting in
-            let valueBytes = setting.value.utf8.count
-            let perValueLimit = setting.key == BackupConstants.rssArticlesKey
+        return try settings.compactMap { setting in
+            // 未知设置键（如来自上游官方版、旧版或新版独有开关）安全跳过，不写入 UserDefaults，避免整包恢复失败。
+            guard let expectedKind = BackupConstants.settingKinds[setting.key] else {
+                return nil
+            }
+            let normalizedSetting: BackupSettingRecord
+            if setting.kind == expectedKind {
+                normalizedSetting = setting
+            } else if expectedKind == .double, setting.kind == .int, Double(setting.value)?.isFinite == true {
+                normalizedSetting = BackupSettingRecord(key: setting.key, kind: .double, value: setting.value)
+            } else {
+                throw ReaderError.storageFailure(String(localized: "备份包含未授权或无效的设置项：\(setting.key)"))
+            }
+            let valueBytes = normalizedSetting.value.utf8.count
+            let perValueLimit = normalizedSetting.key == BackupConstants.rssArticlesKey
                 ? limits.maxRSSArticlesValueBytes
                 : limits.maxGenericValueBytes
-            guard BackupConstants.settingKinds[setting.key] == setting.kind,
-                  valueBytes <= perValueLimit,
+            guard valueBytes <= perValueLimit,
                   valueBytes <= limits.maxTotalValueBytes,
                   totalValueBytes <= limits.maxTotalValueBytes - valueBytes,
-                  Self.isValidSettingValue(setting, maxStringArrayCount: limits.maxStringArrayCount) else {
+                  Self.isValidSettingValue(normalizedSetting, maxStringArrayCount: limits.maxStringArrayCount) else {
                 throw ReaderError.storageFailure(String(localized: "备份包含未授权或无效的设置项：\(setting.key)"))
             }
             totalValueBytes += valueBytes
-            return setting
+            return normalizedSetting
         }
     }
 
@@ -361,6 +462,9 @@ struct BackupPackage: Codable, Sendable {
             if setting.key == BookReadingModeOverrideStore.storageKey {
                 return BookReadingModeOverrideStore.isValidBackupJSON(setting.value)
             }
+            if setting.key == ReaderLayoutPresetStore.storageKey {
+                return ReaderLayoutPresetStore.validateSerializedLibrary(setting.value)
+            }
             return true
         case .bool:
             return setting.value == "true" || setting.value == "false"
@@ -375,6 +479,84 @@ struct BackupPackage: Codable, Sendable {
             }
             return values.count <= maxStringArrayCount
         }
+    }
+}
+
+struct BackupImportSummary: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let version: Int
+    let exportedAt: Date
+    let category: BackupContentCategory?
+    let sourceCount: Int
+    let readingProgressCount: Int
+    let settingsCount: Int
+    let bookDataRecordCount: Int
+    let localBookAnnotationCount: Int
+    let includesSearchHistory: Bool
+    let searchHistoryCount: Int
+
+    init(package: BackupPackage, id: UUID = UUID()) {
+        self.id = id
+        self.version = package.version
+        self.exportedAt = package.exportedAt
+        self.category = package.category
+        self.sourceCount = package.sources.count
+        self.readingProgressCount = package.readingProgress.count
+        self.settingsCount = package.settings.count
+        if let bookData = package.bookData {
+            self.bookDataRecordCount = bookData.comicProgress.count
+                + bookData.bookmarks.count
+                + bookData.bookExtras.count
+                + bookData.annotations.count
+        } else {
+            self.bookDataRecordCount = 0
+        }
+        self.localBookAnnotationCount = package.localBookAnnotations?.count ?? 0
+        self.includesSearchHistory = package.includesSearchHistory
+        self.searchHistoryCount = package.searchHistory.count
+    }
+
+    var title: String {
+        if let category {
+            return String(localized: "恢复\(category.title)备份")
+        }
+        return String(localized: "恢复完整备份")
+    }
+
+    var scopeDescription: String {
+        var lines: [String] = []
+        if sourceCount > 0 {
+            lines.append(String(localized: "书源：\(sourceCount) 个（保留较新）"))
+        }
+        if readingProgressCount > 0 {
+            let label = category == .readingHistory
+                ? String(localized: "阅读足迹")
+                : String(localized: "书架与进度")
+            lines.append(String(localized: "\(label)：\(readingProgressCount) 条（保留较新）"))
+        }
+        if bookDataRecordCount > 0 {
+            lines.append(String(localized: "书籍资料与书签：\(bookDataRecordCount) 条"))
+        }
+        if localBookAnnotationCount > 0 {
+            lines.append(String(localized: "本地书籍笔记：\(localBookAnnotationCount) 条"))
+        }
+        if settingsCount > 0 {
+            lines.append(String(localized: "应用与阅读设置：\(settingsCount) 项（将覆盖对应项）"))
+        }
+        if category == nil {
+            if includesSearchHistory {
+                if searchHistoryCount > 0 {
+                    lines.append(String(localized: "搜索历史：\(searchHistoryCount) 条（将替换本机搜索历史）"))
+                } else {
+                    lines.append(String(localized: "搜索历史：空列表（将清空本机搜索历史）"))
+                }
+            } else {
+                lines.append(String(localized: "搜索历史：未包含（保持本机不变）"))
+            }
+        } else if category == .readingHistory, includesSearchHistory, searchHistoryCount > 0 {
+            lines.append(String(localized: "搜索历史：\(searchHistoryCount) 条（将合并）"))
+        }
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -402,12 +584,39 @@ enum BackupConstants {
     static let settingKinds: [String: BackupSettingKind] = [
         "reader.theme.index": .int,
         "reader.globalAppearance": .string,
+        ReaderLayoutPresetStore.storageKey: .string,
         "tr_fontName": .string,
         "tr_fontSize": .double,
         "reader.line.spacing": .double,
+        "reader.layout.presetID": .string,
+        "reader.layout.topMargin": .double,
+        "reader.layout.bottomMargin": .double,
+        "reader.layout.marginsAreExtraSpace.v1": .bool,
+        "reader.layout.widgetLeft": .double,
+        "reader.layout.widgetRight": .double,
+        "reader.layout.widgetBottom": .double,
+        "reader.layout.widgetTitleLeft": .double,
+        "reader.layout.widgetTitleTop": .double,
+        "reader.layout.headerHorizontalFollowsBody": .bool,
+        "reader.layout.footerHorizontalFollowsBody": .bool,
+        "reader.padding.horizontal": .double,
+        "reader.padding.vertical": .double,
         "reader.typography.headIndentCharacters": .double,
+        "reader.typography.fontWeight": .double,
+        "reader.typography.wordSpacing": .double,
+        "reader.typography.paragraphSpacing": .double,
+        "reader.typography.titleWordSpacing": .double,
+        "reader.typography.titleLineSpacing": .double,
         "reader.typography.titleParagraphSpacing": .double,
+        "reader.typography.titleFontWeight": .double,
+        "reader.typography.titleFontSizeOffset": .double,
+        "reader.typography.titleAlignment": .int,
         "reader.alignment": .int,
+        "reader.typeset.style": .int,
+        "reader.header.fontSize": .double,
+        "reader.header.fontWeight": .double,
+        "reader.footer.fontSize": .double,
+        "reader.footer.fontWeight": .double,
         "tr_speakType": .int,
         "tr_speechRate": .double,
         "tr_speechPitch": .double,
@@ -852,6 +1061,8 @@ final class MeViewModel: ObservableObject {
     private let imageCaches: ImageCacheMaintenance?
     private let speechCache: TTSAudioCache
     private let premiumGate: PremiumGate?
+    private let webDAVOperations: WebDAVOperations
+    private let now: () -> Date
     private var shouldCancelBookshelfBatchExport = false
     private var bookshelfExportBookTask: Task<ReaderExportDocument, Error>?
 
@@ -870,7 +1081,9 @@ final class MeViewModel: ObservableObject {
         bookDataStore: BackupBookDataStore? = nil,
         imageCaches: ImageCacheMaintenance? = nil,
         premiumGate: PremiumGate? = nil,
-        speechCache: TTSAudioCache = .shared
+        speechCache: TTSAudioCache = .shared,
+        webDAVOperations: WebDAVOperations = .live,
+        now: @escaping () -> Date = Date.init
     ) {
         self.sourceRepository = sourceRepository
         self.cacheRepository = cacheRepository
@@ -887,6 +1100,8 @@ final class MeViewModel: ObservableObject {
         self.imageCaches = imageCaches
         self.premiumGate = premiumGate
         self.speechCache = speechCache
+        self.webDAVOperations = webDAVOperations
+        self.now = now
     }
 
     func loadSummary() async {
@@ -1269,18 +1484,50 @@ final class MeViewModel: ObservableObject {
         }
     }
 
+    struct WebDAVOperations {
+        var upload: (Data, String, WebDAVBackupConfiguration) async throws -> WebDAVBackupUploadResult
+        var listBackups: (WebDAVBackupConfiguration) async throws -> [WebDAVBackupRemoteFile]
+        var delete: (WebDAVBackupRemoteFile, WebDAVBackupConfiguration) async throws -> Void
+
+        static var live: WebDAVOperations {
+            WebDAVOperations(
+                upload: { data, filename, configuration in
+                    try await WebDAVBackupClient().upload(
+                        data: data,
+                        suggestedFilename: filename,
+                        configuration: configuration
+                    )
+                },
+                listBackups: { configuration in
+                    try await WebDAVBackupClient().listBackups(configuration: configuration)
+                },
+                delete: { file, configuration in
+                    try await WebDAVBackupClient().delete(file: file, configuration: configuration)
+                }
+            )
+        }
+    }
+
     @discardableResult
     func uploadBackupToWebDAV(configuration: WebDAVBackupConfiguration) async -> Bool {
+        await uploadBackupToWebDAV(configuration: configuration, onUploadSucceeded: nil)
+    }
+
+    private func uploadBackupToWebDAV(
+        configuration: WebDAVBackupConfiguration,
+        onUploadSucceeded: (() -> Void)?
+    ) async -> Bool {
         guard !isSyncingBackup else { return false }
 
         do {
             let artifact = try await exportBackupData()
-            let result = try await WebDAVBackupClient().upload(
-                data: artifact.data,
-                suggestedFilename: artifact.suggestedFilename,
-                configuration: configuration
+            let result = try await webDAVOperations.upload(
+                artifact.data,
+                artifact.suggestedFilename,
+                configuration
             )
             markBackupExported()
+            onUploadSucceeded?()
             actionMessage = String(localized: "WebDAV 上传完成：\(result.finalURL.lastPathComponent)")
             let pruned = await pruneOldWebDAVBackups(configuration: configuration, keeping: result.finalURL)
             if pruned > 0 {
@@ -1326,10 +1573,11 @@ final class MeViewModel: ObservableObject {
     /// Keeps only the newest `retainCount` app-generated backups. Foreign files
     /// (plain `.json`, other names) are never touched. Failures are non-fatal.
     private func pruneOldWebDAVBackups(configuration: WebDAVBackupConfiguration, keeping latest: URL) async -> Int {
+        guard !Task.isCancelled else { return 0 }
         let stored = userDefaults.integer(forKey: BackupConstants.webDAVRetainCountKey)
         let retain = stored > 0 ? stored : BackupConstants.defaultWebDAVRetainCount
-        let client = WebDAVBackupClient()
-        guard let files = try? await client.listBackups(configuration: configuration) else { return 0 }
+        guard let files = try? await webDAVOperations.listBackups(configuration) else { return 0 }
+        guard !Task.isCancelled else { return 0 }
         // 只认 App 自动上传的全量备份名（`mtsk-backup-<时间>.mtskbackup`）：同目录里用户自己留的、
         // 或分类导出的 `.mtskbackup` 不算「旧备份」，不会被清掉。
         let owned = files.filter { Self.isAutoUploadedBackupName($0.name) }
@@ -1340,10 +1588,12 @@ final class MeViewModel: ObservableObject {
         let stale = sorted.dropFirst(retain).filter { $0.url != latest }
         var removed = 0
         for file in stale {
+            guard !Task.isCancelled else { break }
             do {
-                try await client.delete(file: file, configuration: configuration)
+                try await webDAVOperations.delete(file, configuration)
                 removed += 1
             } catch {
+                if Task.isCancelled { break }
                 logBackup("backup prune failed: file=\(file.name) error=\(error.localizedDescription)", level: .error)
             }
         }
@@ -1546,24 +1796,30 @@ final class MeViewModel: ObservableObject {
         }
         let interval = TimeInterval(max(intervalHours, 1) * 3600)
         let lastTimestamp = userDefaults.double(forKey: "webdav.lastAutoSyncAt")
-        if lastTimestamp > 0, Date().timeIntervalSince1970 - lastTimestamp < interval {
+        if lastTimestamp > 0, now().timeIntervalSince1970 - lastTimestamp < interval {
             return .skipped
         }
         // 新装/重置后的空数据不能自动传上去：它会排在恢复列表第一位，
         // 再按保留份数清理几轮，云端原来的正常备份就被挤掉了。
         if await isLocalBackupDataEmpty() {
-            let remoteFiles = try? await WebDAVBackupClient().listBackups(configuration: configuration)
+            let remoteFiles = try? await webDAVOperations.listBackups(configuration)
+            guard !Task.isCancelled else { return .failed }
             if Self.shouldSkipAutoUploadOfEmptyData(remoteFiles: remoteFiles) {
                 actionMessage = String(localized: "本机还没有书源和阅读记录，已跳过自动备份，避免覆盖云端已有备份。可先从云端恢复。")
                 logBackup("backup auto upload skipped: local data empty, remote listing=\(remoteFiles.map { "\($0.count)" } ?? "unavailable")")
                 return .skipped
             }
         }
-        let uploaded = await uploadBackupToWebDAV(configuration: configuration)
+        guard !Task.isCancelled else { return .failed }
+        let uploaded = await uploadBackupToWebDAV(
+            configuration: configuration,
+            onUploadSucceeded: { [userDefaults, now] in
+                userDefaults.set(now().timeIntervalSince1970, forKey: "webdav.lastAutoSyncAt")
+            }
+        )
         guard uploaded, !Task.isCancelled else {
             return .failed
         }
-        userDefaults.set(Date().timeIntervalSince1970, forKey: "webdav.lastAutoSyncAt")
         return .uploaded
     }
 
@@ -1580,32 +1836,73 @@ final class MeViewModel: ObservableObject {
         guard !isSyncingBackup else { throw ICloudBackupError.busy }
         isSyncingBackup = true
         defer { isSyncingBackup = false }
-        try await restoreValidatedBackupPackage(package, strategy: .keepNewer)
-        // Notes have their own modification dates. A newer reading position must not suppress them.
-        if let bookDataStore {
+        let restoredBookIDs = try await restoreValidatedBackupPackage(
+            package,
+            strategy: .keepNewer,
+            localBooks: localBooks
+        )
+        // Notes have their own modification dates. A newer reading position must not suppress
+        // online book notes whose progress row was skipped in `restoreValidatedBackupPackage`.
+        if let bookDataStore, let onlineNotes = package.bookData?.annotations, !onlineNotes.isEmpty {
             let onlineIDs = Set(package.readingProgress.map(\.bookID))
             let existingIDs = Set(try await progressRepository.fetchAll(limit: 10_000).map(\.bookID))
-            let localIDs = Set(localBooks.filter { $0.pendingArchiveRestore != true }
-                .map { LocalBookReadAloudSource.bookID(for: $0) })
-            let notes = (package.bookData?.annotations ?? []) + (package.localBookAnnotations ?? [])
-            try await bookDataStore.restore(BackupBookData(annotations: notes),
-                                            accepted: onlineIDs.intersection(existingIDs).union(localIDs)) { _ in false }
+            let remainingOnlineIDs = onlineIDs.intersection(existingIDs).subtracting(restoredBookIDs)
+            if !remainingOnlineIDs.isEmpty {
+                _ = try await bookDataStore.restoreAnnotations(
+                    onlineNotes,
+                    accepted: remainingOnlineIDs,
+                    overwrite: { _ in false }
+                )
+            }
         }
     }
 
-    func restoreBackup(from data: Data, expectedCategory: BackupContentCategory? = nil) async {
+    nonisolated static func inspectBackup(
+        from data: Data,
+        expectedCategory: BackupContentCategory? = nil
+    ) throws -> (package: BackupPackage, summary: BackupImportSummary) {
+        let package = try decodeValidatedBackupPackage(from: data)
+        if let expectedCategory {
+            guard package.category == expectedCategory else {
+                throw ReaderError.storageFailure(String(localized: "所选文件不是“\(expectedCategory.title)”分类备份。"))
+            }
+        }
+        return (package, BackupImportSummary(package: package))
+    }
+
+    func restoreValidatedBackup(
+        _ package: BackupPackage,
+        expectedCategory: BackupContentCategory? = nil,
+        localBooks: [LocalBook] = []
+    ) async {
         guard !isSyncingBackup else { return }
         isSyncingBackup = true
         defer { isSyncingBackup = false }
 
         do {
-            let package = try Self.decodeValidatedBackupPackage(from: data)
             if let expectedCategory {
                 guard package.category == expectedCategory else {
                     throw ReaderError.storageFailure(String(localized: "所选文件不是“\(expectedCategory.title)”分类备份。"))
                 }
             }
-            try await restoreValidatedBackupPackage(package, strategy: .keepNewer)
+            try await restoreValidatedBackupPackage(package, strategy: .keepNewer, localBooks: localBooks)
+        } catch {
+            actionMessage = String(localized: "恢复失败：\(error.localizedDescription)")
+        }
+    }
+
+    func restoreBackup(
+        from data: Data,
+        expectedCategory: BackupContentCategory? = nil,
+        localBooks: [LocalBook] = []
+    ) async {
+        guard !isSyncingBackup else { return }
+        isSyncingBackup = true
+        defer { isSyncingBackup = false }
+
+        do {
+            let (package, _) = try Self.inspectBackup(from: data, expectedCategory: expectedCategory)
+            try await restoreValidatedBackupPackage(package, strategy: .keepNewer, localBooks: localBooks)
         } catch {
             actionMessage = String(localized: "恢复失败：\(error.localizedDescription)")
         }
@@ -1779,7 +2076,7 @@ final class MeViewModel: ObservableObject {
                 try await restoreBookData(package, restoredBookIDs: restoredBookIDs, keyPrefix: "bookshelf",
                                           strategy: strategy, recordDecisions: recordDecisions)
             }
-            if category == .readingHistory {
+            if category == .readingHistory, package.includesSearchHistory {
                 for keyword in package.searchHistory.reversed() {
                     saveSearchHistoryUseCase.save(keyword: keyword)
                 }
@@ -1813,11 +2110,13 @@ final class MeViewModel: ObservableObject {
         try await restoreValidatedBackupPackage(package, strategy: strategy, recordDecisions: recordDecisions)
     }
 
+    @discardableResult
     private func restoreValidatedBackupPackage(
         _ package: BackupPackage,
         strategy: BackupRestoreMergeStrategy,
-        recordDecisions: [String: WebDAVRestoreRecordDecision] = [:]
-    ) async throws {
+        recordDecisions: [String: WebDAVRestoreRecordDecision] = [:],
+        localBooks: [LocalBook] = []
+    ) async throws -> Set<String> {
         if let category = package.category {
             try await restoreCategoryPackage(
                 package,
@@ -1825,7 +2124,7 @@ final class MeViewModel: ObservableObject {
                 strategy: strategy,
                 recordDecisions: recordDecisions
             )
-            return
+            return []
         }
 
         let localSources = try await sourceRepository.fetchAll()
@@ -1873,20 +2172,99 @@ final class MeViewModel: ObservableObject {
         try await restoreBookData(package, restoredBookIDs: restoredBookIDs, keyPrefix: "bookshelf",
                                   strategy: strategy, recordDecisions: recordDecisions)
 
-        saveSearchHistoryUseCase.clear()
-        for keyword in package.searchHistory.reversed() {
-            saveSearchHistoryUseCase.save(keyword: keyword)
+        if package.includesSearchHistory {
+            saveSearchHistoryUseCase.clear()
+            for keyword in package.searchHistory.reversed() {
+                saveSearchHistoryUseCase.save(keyword: keyword)
+            }
         }
 
-        try Self.applyBackupSettings(package.settings, userDefaults: userDefaults)
+        if !package.settings.isEmpty {
+            try Self.applyBackupSettings(package.settings, userDefaults: userDefaults)
+        }
+
+        let localNotes = package.localBookAnnotations ?? []
+        var localNoteReport = BackupAnnotationRestoreReport()
+        if !localNotes.isEmpty {
+            if let bookDataStore {
+                let localIDs = Set(
+                    localBooks
+                        .filter { $0.pendingArchiveRestore != true }
+                        .map { LocalBookReadAloudSource.bookID(for: $0) }
+                )
+                localNoteReport = try await bookDataStore.restoreAnnotations(
+                    localNotes,
+                    accepted: localIDs,
+                    overwrite: { _ in strategy == .remoteWins }
+                )
+            } else {
+                localNoteReport = BackupAnnotationRestoreReport(storeUnavailableCount: localNotes.count)
+            }
+        }
+
         await loadSummary()
         // 首页书架只在收到这个通知时重载；不发的话恢复的书要下拉或重启才出现。
         NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
-        if skippedNewerLocalProgressCount > 0 || skippedSourceCount > 0 {
-            actionMessage = String(localized: "恢复完成：已合并 \(restoredSourceCount) 个书源、\(restoredProgressCount) 条书架记录，按“\(strategy.title)”策略跳过 \(skippedSourceCount) 个书源、\(skippedNewerLocalProgressCount) 条书架记录。")
-        } else {
-            actionMessage = String(localized: "恢复完成：已合并 \(restoredSourceCount) 个书源、\(restoredProgressCount) 条书架记录，策略：\(strategy.title)。")
+
+        let hasOtherRestorableContent = !package.sources.isEmpty
+            || !package.readingProgress.isEmpty
+            || (package.includesSearchHistory && !package.searchHistory.isEmpty)
+            || !package.settings.isEmpty
+            || !(package.bookData?.isEmpty ?? true)
+
+        if !localNotes.isEmpty && !hasOtherRestorableContent {
+            if localNoteReport.storeUnavailableCount > 0 {
+                actionMessage = String(localized: "未恢复本地书籍笔记：当前环境暂不支持写入笔记数据，已跳过 \(localNoteReport.storeUnavailableCount) 条。")
+            } else if localNoteReport.restoredCount == 0 && localNoteReport.skippedNewerOrSameCount == 0 {
+                actionMessage = String(localized: "未恢复本地书籍笔记：本机未找到对应的本地书籍，已跳过 \(localNoteReport.skippedMissingBookCount) 条。")
+            } else if localNoteReport.restoredCount == 0 {
+                var parts: [String] = [
+                    String(localized: "保留本机较新或相同笔记 \(localNoteReport.skippedNewerOrSameCount) 条")
+                ]
+                if localNoteReport.skippedMissingBookCount > 0 {
+                    parts.append(String(localized: "因未找到对应本地书籍跳过 \(localNoteReport.skippedMissingBookCount) 条"))
+                }
+                actionMessage = String(localized: "本地书籍笔记无需更新：") + parts.joined(separator: "，") + String(localized: "。", comment: "Sentence terminator")
+            } else {
+                var parts: [String] = [
+                    String(localized: "已恢复本地书籍笔记 \(localNoteReport.restoredCount) 条")
+                ]
+                if localNoteReport.skippedNewerOrSameCount > 0 {
+                    parts.append(String(localized: "保留较新或相同笔记 \(localNoteReport.skippedNewerOrSameCount) 条"))
+                }
+                if localNoteReport.skippedMissingBookCount > 0 {
+                    parts.append(String(localized: "因未找到对应本地书籍跳过 \(localNoteReport.skippedMissingBookCount) 条"))
+                }
+                actionMessage = String(localized: "恢复完成：") + parts.joined(separator: "，") + String(localized: "。", comment: "Sentence terminator")
+            }
+            return restoredBookIDs
         }
+
+        var localNoteSummaryParts: [String] = []
+        if !localNotes.isEmpty {
+            if localNoteReport.restoredCount > 0 {
+                localNoteSummaryParts.append(String(localized: "已恢复本地书籍笔记 \(localNoteReport.restoredCount) 条"))
+            }
+            if localNoteReport.skippedNewerOrSameCount > 0 {
+                localNoteSummaryParts.append(String(localized: "保留较新或相同本地笔记 \(localNoteReport.skippedNewerOrSameCount) 条"))
+            }
+            if localNoteReport.skippedMissingBookCount > 0 {
+                localNoteSummaryParts.append(String(localized: "因未找到对应本地书籍跳过 \(localNoteReport.skippedMissingBookCount) 条本地笔记"))
+            }
+            if localNoteReport.storeUnavailableCount > 0 {
+                localNoteSummaryParts.append(String(localized: "因当前环境无法写入跳过 \(localNoteReport.storeUnavailableCount) 条本地笔记"))
+            }
+        }
+        let localNoteSuffix = localNoteSummaryParts.isEmpty
+            ? ""
+            : "；" + localNoteSummaryParts.joined(separator: "，")
+
+        if skippedNewerLocalProgressCount > 0 || skippedSourceCount > 0 {
+            actionMessage = String(localized: "恢复完成：已合并 \(restoredSourceCount) 个书源、\(restoredProgressCount) 条书架记录，按“\(strategy.title)”策略跳过 \(skippedSourceCount) 个书源、\(skippedNewerLocalProgressCount) 条书架记录") + localNoteSuffix + String(localized: "。", comment: "Sentence terminator")
+        } else {
+            actionMessage = String(localized: "恢复完成：已合并 \(restoredSourceCount) 个书源、\(restoredProgressCount) 条书架记录，策略：\(strategy.title)") + localNoteSuffix + String(localized: "。", comment: "Sentence terminator")
+        }
+        return restoredBookIDs
     }
 
     func decodeValidatedICloudBackup(from data: Data) throws -> BackupPackage {
@@ -1912,9 +2290,12 @@ final class MeViewModel: ObservableObject {
             let limit = maximumBytes / (1024 * 1024)
             throw ReaderError.storageFailure(String(localized: "备份数据超过 \(limit) MB。"))
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(BackupPackage.self, from: data)
+        let cleaned = BackupPackage.strippingUTF8BOM(data)
+        guard !cleaned.isEmpty else {
+            throw ReaderError.storageFailure(String(localized: "备份文件为空。"))
+        }
+        let decoder = JSONDecoder.backupPackageDecoder
+        return try decoder.decode(BackupPackage.self, from: cleaned)
             .validated(environment: .current, settingLimits: settingLimits)
     }
 
@@ -2122,6 +2503,7 @@ final class MeViewModel: ObservableObject {
            let mode = Int(legacy.value) {
             userDefaults.set(mode, forKey: comicKey)
         }
+        var hasGlobalAppearanceSetting = false
         for item in ordinarySettings where item.key != "r_popGestureType" {
             switch item.kind {
             case .string:
@@ -2143,7 +2525,16 @@ final class MeViewModel: ObservableObject {
                 }
             }
             if item.key == ReaderPreferencesStore.globalAppearanceStorageKey {
+                hasGlobalAppearanceSetting = true
+            }
+        }
+        if !ordinarySettings.isEmpty {
+            if hasGlobalAppearanceSetting {
                 ReaderPreferencesStore.notifyGlobalAppearanceReloaded(in: userDefaults)
+            }
+            ReaderPreferencesStore.notifyStandardLayoutReloaded(in: userDefaults)
+            if ordinarySettings.contains(where: { $0.key == ReaderLayoutPresetStore.storageKey }) {
+                ReaderLayoutPresetStore.notifyReloaded(in: userDefaults)
             }
         }
         if rssSubscriptions != nil || rssArticles != nil {
@@ -2185,6 +2576,31 @@ private extension JSONEncoder {
 }
 
 private extension JSONDecoder {
+    static var backupPackageDecoder: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            if let text = try? container.decode(String.self) {
+                let fractional = ISO8601DateFormatter()
+                fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let date = fractional.date(from: text) {
+                    return date
+                }
+                let standard = ISO8601DateFormatter()
+                standard.formatOptions = [.withInternetDateTime]
+                if let date = standard.date(from: text) {
+                    return date
+                }
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO-8601 date: \(text)")
+            }
+            if let timestamp = try? container.decode(Double.self), timestamp.isFinite {
+                return Date(timeIntervalSinceReferenceDate: timestamp)
+            }
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported date value in backup")
+        }
+        return decoder
+    }
+
     static var rssBackupDecoder: JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -2197,6 +2613,94 @@ private extension JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
+    }
+}
+
+/// Coordinated, security-scoped, bounded reader for backup files selected from iOS Files,
+/// iCloud Drive, or third-party File Providers (avoids uncoordinated reads and post-scope mmap faults).
+enum BackupFileLoader {
+    static func readBackupData(
+        from url: URL,
+        maximumBytes: Int = BackupConstants.maxDataBytes
+    ) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) {
+            try readBackupDataSync(from: url, maximumBytes: maximumBytes)
+        }.value
+    }
+
+    static func readBackupDataSync(
+        from url: URL,
+        maximumBytes: Int = BackupConstants.maxDataBytes
+    ) throws -> Data {
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        var coordinatorError: NSError?
+        var readResult: Result<Data, Error>?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordinatorError) { coordinatedURL in
+            readResult = Result {
+                try readBoundedFile(at: coordinatedURL, maximumBytes: maximumBytes)
+            }
+        }
+        if let coordinatorError {
+            throw coordinatorError
+        }
+        guard let readResult else {
+            throw ReaderError.storageFailure(String(localized: "无法读取所选备份文件。"))
+        }
+        return try readResult.get()
+    }
+
+    static func copyCoordinatedFile(from sourceURL: URL, to destinationURL: URL) throws {
+        let didAccess = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                sourceURL.stopAccessingSecurityScopedResource()
+            }
+        }
+        var coordinatorError: NSError?
+        var copyResult: Result<Void, Error>?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(readingItemAt: sourceURL, options: [], error: &coordinatorError) { coordinatedURL in
+            copyResult = Result {
+                if FileManager.default.fileExists(atPath: destinationURL.path) {
+                    try FileManager.default.removeItem(at: destinationURL)
+                }
+                try FileManager.default.copyItem(at: coordinatedURL, to: destinationURL)
+            }
+        }
+        if let coordinatorError {
+            throw coordinatorError
+        }
+        guard let copyResult else {
+            throw ReaderError.storageFailure(String(localized: "无法读取所选备份文件。"))
+        }
+        try copyResult.get()
+    }
+
+    private static func readBoundedFile(at url: URL, maximumBytes: Int) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var data = Data()
+        while true {
+            try Task.checkCancellation()
+            let remaining = maximumBytes + 1 - data.count
+            let chunk = try handle.read(upToCount: min(256 * 1024, remaining))
+            guard let chunk, !chunk.isEmpty else { break }
+            data.append(chunk)
+            if data.count > maximumBytes {
+                let limit = maximumBytes / (1024 * 1024)
+                throw ReaderError.storageFailure(String(localized: "备份数据超过 \(limit) MB。"))
+            }
+        }
+        guard !data.isEmpty else {
+            throw ReaderError.storageFailure(String(localized: "备份文件为空。"))
+        }
+        return data
     }
 }
 

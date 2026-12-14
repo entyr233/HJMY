@@ -98,6 +98,13 @@ struct BackupBookData: Codable, Equatable, Sendable {
     }
 }
 
+struct BackupAnnotationRestoreReport: Equatable, Sendable {
+    var restoredCount: Int = 0
+    var skippedNewerOrSameCount: Int = 0
+    var skippedMissingBookCount: Int = 0
+    var storeUnavailableCount: Int = 0
+}
+
 /// 读写备份书籍资料的仓库组合；`MeViewModel` 没注入时（测试里）备份照旧只含进度。
 struct BackupBookDataStore: Sendable {
     let comicProgress: any ComicReadingProgressRepositoryProtocol
@@ -147,18 +154,8 @@ struct BackupBookDataStore: Sendable {
             }
             try await bookmarks.save(bookmark)
         }
-        if let annotations {
-            var localAnnotations: [String: [String: BookAnnotationEntry]] = [:]
-            for annotation in data.annotations where accepted.contains(annotation.bookID) {
-                if !overwrite(annotation.bookID) {
-                    if localAnnotations[annotation.bookID] == nil {
-                        let existing = try await annotations.fetch(bookID: annotation.bookID)
-                        localAnnotations[annotation.bookID] = Dictionary(existing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                    }
-                    if let local = localAnnotations[annotation.bookID]?[annotation.id], local.updatedAt >= annotation.updatedAt { continue }
-                }
-                try await annotations.save(annotation)
-            }
+        if !data.annotations.isEmpty {
+            _ = try await restoreAnnotations(data.annotations, accepted: accepted, overwrite: overwrite)
         }
         for extra in data.bookExtras where accepted.contains(extra.bookID) {
             if overwrite(extra.bookID) {
@@ -167,5 +164,42 @@ struct BackupBookDataStore: Sendable {
                 try await bookExtras.save(extra)
             }
         }
+    }
+
+    func restoreAnnotations(
+        _ items: [BookAnnotationEntry],
+        accepted: Set<String>,
+        overwrite: (String) -> Bool
+    ) async throws -> BackupAnnotationRestoreReport {
+        guard !items.isEmpty else { return BackupAnnotationRestoreReport() }
+        guard let annotations else {
+            return BackupAnnotationRestoreReport(storeUnavailableCount: items.count)
+        }
+        var report = BackupAnnotationRestoreReport()
+        var localAnnotations: [String: [String: BookAnnotationEntry]] = [:]
+        for annotation in items {
+            guard accepted.contains(annotation.bookID) else {
+                report.skippedMissingBookCount += 1
+                continue
+            }
+            if !overwrite(annotation.bookID) {
+                if localAnnotations[annotation.bookID] == nil {
+                    let existing = try await annotations.fetch(bookID: annotation.bookID)
+                    localAnnotations[annotation.bookID] = Dictionary(
+                        existing.map { ($0.id, $0) },
+                        uniquingKeysWith: { first, _ in first }
+                    )
+                }
+                if let local = localAnnotations[annotation.bookID]?[annotation.id],
+                   local.updatedAt >= annotation.updatedAt {
+                    report.skippedNewerOrSameCount += 1
+                    continue
+                }
+            }
+            try await annotations.save(annotation)
+            localAnnotations[annotation.bookID, default: [:]][annotation.id] = annotation
+            report.restoredCount += 1
+        }
+        return report
     }
 }

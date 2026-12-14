@@ -296,15 +296,10 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         return metrics
     }
 
-    /// 页内信息可见性。连续滚动模式没有页脚挂件，这里只用到 `showChapterTitle`
-    /// ——章节标题是滚动视图里唯一的内建页内信息（每章首行的那行标题）。
-    /// 关闭后标题不再渲染，也不再占用行高。
-    public var pageInfoVisibility = ReaderPageInfoVisibility() {
-        didSet {
-            guard oldValue.showChapterTitle != pageInfoVisibility.showChapterTitle else { return }
-            tableView.reloadData()
-        }
-    }
+    /// 页内信息可见性。连续滚动模式的顶部页眉和底部页脚由 SwiftUI 覆盖层负责，
+    /// 章首大标题（每章首行）归属「标题」设置，与「页眉 → 显示章节标题」独立解耦，
+    /// 因此关闭页眉不会隐藏滚动模式中的章首大标题。
+    public var pageInfoVisibility = ReaderPageInfoVisibility()
 
     // 章节数据列表：每一个元素为一个章节的所有分页切片
     public struct ChapterSlice: Equatable {
@@ -765,13 +760,13 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     /// Preserve the title region separately: every point above the first body
     /// line otherwise maps to the same source character offset of zero.
     var visibleChapterHeaderOffset: CGFloat? {
-        guard pageInfoVisibility.showChapterTitle,
-              let section = chapters.firstIndex(where: { $0.chapterIndex == currentChapterIndex }),
+        guard let section = chapters.firstIndex(where: { $0.chapterIndex == currentChapterIndex }),
               !chapters[section].slices.isEmpty else { return nil }
-        let rect = tableView.rectForRow(at: IndexPath(row: 0, section: section))
-        let offset = tableView.contentOffset.y - rect.minY
         let width = max(0, viewportLayout?.body.width ?? (view.bounds.width - 40))
         let height = chapterHeaderMetrics(for: chapters[section].chapterTitle, width: width).totalHeight
+        guard height > 0 else { return nil }
+        let rect = tableView.rectForRow(at: IndexPath(row: 0, section: section))
+        let offset = tableView.contentOffset.y - rect.minY
         return offset >= 0 && offset < height ? offset : nil
     }
 
@@ -802,11 +797,13 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
             let rect = tableView.rectForRow(at: path)
             let minY = -tableView.adjustedContentInset.top
             let maxY = max(minY, tableView.contentSize.height - tableView.bounds.height + tableView.adjustedContentInset.bottom)
-            if let headerOffset = initialHeaderOffset, row == 0, pageInfoVisibility.showChapterTitle {
+            if let headerOffset = initialHeaderOffset, row == 0 {
                 let width = max(0, viewportLayout?.body.width ?? (view.bounds.width - 40))
                 let height = chapterHeaderMetrics(for: chapters[section].chapterTitle, width: width).totalHeight
-                let offset = min(max(headerOffset, 0), max(height - 1, 0))
-                tableView.contentOffset.y = min(max(rect.minY + offset, minY), maxY)
+                if height > 0 {
+                    let offset = min(max(headerOffset, 0), max(height - 1, 0))
+                    tableView.contentOffset.y = min(max(rect.minY + offset, minY), maxY)
+                }
             } else if let offset = initialTextOffset {
                 let range = chapters[section].slices[row].sourceUTF16Range
                 let fraction = min(max(CGFloat(offset - range.location) / CGFloat(max(range.length, 1)), 0), 1)
@@ -815,7 +812,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
                 cell?.layoutIfNeeded()
                 cell?.textView.layoutIfNeeded()
                 let width = max(0, (viewportLayout?.body.width ?? (view.bounds.width - 40)))
-                let defaultHeader: CGFloat = (row == 0 && pageInfoVisibility.showChapterTitle)
+                let defaultHeader: CGFloat = row == 0
                     ? chapterHeaderMetrics(for: chapters[section].chapterTitle, width: width).totalHeight
                     : 0
                 let header = cell?.textView.frame.minY ?? defaultHeader
@@ -913,7 +910,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         let width = max(0, (viewportLayout?.body.width ?? (view.bounds.width - 40)))
         let metrics = chapterHeaderMetrics(for: chapter.chapterTitle, width: width)
         for (row, baseHeight) in chapter.heights.enumerated() {
-            if row == 0, pageInfoVisibility.showChapterTitle {
+            if row == 0, metrics.totalHeight > 0 {
                 total += baseHeight + metrics.totalHeight
             } else {
                 total += baseHeight
@@ -1048,8 +1045,8 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         let chapter = chapters[indexPath.section]
         guard indexPath.row < chapter.heights.count else { return 44 }
         let baseHeight = chapter.heights[indexPath.row]
-        // 章节标题只在每章首行出现；关闭后首行与普通行同高。
-        guard indexPath.row == 0, pageInfoVisibility.showChapterTitle else { return baseHeight }
+        // 章首大标题只在每章首行出现，与「页眉」开关解耦。
+        guard indexPath.row == 0 else { return baseHeight }
         let width = max(0, (viewportLayout?.body.width ?? (view.bounds.width - 40)))
         let metrics = chapterHeaderMetrics(for: chapter.chapterTitle, width: width)
         return baseHeight + metrics.totalHeight
@@ -1078,7 +1075,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         cell.titleMediaButton.commentColor = commentColor
         cell.textView.inlineMediaColor = commentColor
 
-        if indexPath.row == 0, pageInfoVisibility.showChapterTitle {
+        if indexPath.row == 0, metrics.totalHeight > 0 {
             cell.chapterHeaderLabel.attributedText = MTSKChapterTitleBlock.make(
                 title: chapter.chapterTitle, bodyFontSize: fontSize, fontName: fontName,
                 fontWeight: fontWeight, style: titleStyle, width: width

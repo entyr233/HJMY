@@ -569,25 +569,32 @@ struct ReaderFloatingCircleButton: View {
 struct WKJBatteryView: View {
     let level: Double
     let tintColor: Color
+    var scale: CGFloat = 1.0
 
     var body: some View {
-        HStack(spacing: 1.2) {
+        let s = scale.isFinite ? max(0.5, scale) : 1.0
+        let clamped = max(0, min(1, level))
+        let bodyWidth = 19 * s
+        let bodyHeight = 9 * s
+        let fillMaxWidth = 16 * s
+        let fillHeight = 6.2 * s
+        HStack(spacing: 1.2 * s) {
             ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 1.8, style: .continuous)
-                    .stroke(tintColor, lineWidth: 0.9)
-                    .frame(width: 19, height: 9)
-                RoundedRectangle(cornerRadius: 0.9, style: .continuous)
+                RoundedRectangle(cornerRadius: 1.8 * s, style: .continuous)
+                    .stroke(tintColor, lineWidth: max(0.8, 0.9 * s))
+                    .frame(width: bodyWidth, height: bodyHeight)
+                RoundedRectangle(cornerRadius: 0.9 * s, style: .continuous)
                     .fill(tintColor)
-                    .frame(width: max(1.5, 16 * CGFloat(max(0, min(1, level)))), height: 6.2)
-                    .padding(.leading, 1.4)
+                    .frame(width: max(1.5 * s, fillMaxWidth * CGFloat(clamped)), height: fillHeight)
+                    .padding(.leading, 1.4 * s)
             }
-            RoundedRectangle(cornerRadius: 0.6, style: .continuous)
+            RoundedRectangle(cornerRadius: 0.6 * s, style: .continuous)
                 .fill(tintColor)
-                .frame(width: 1.6, height: 4.2)
+                .frame(width: 1.6 * s, height: 4.2 * s)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("电池电量")
-        .accessibilityValue("\(Int((max(0, min(1, level)) * 100).rounded()))%")
+        .accessibilityValue("\(Int((clamped * 100).rounded()))%")
     }
 }
 

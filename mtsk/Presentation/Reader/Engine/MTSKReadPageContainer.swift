@@ -96,12 +96,15 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     public var leftMargin: CGFloat = 20
     public var rightMargin: CGFloat = 20
 
-    /// 页内信息可见性。变更时同步到容器已知的**所有**页，保证设置面板里
-    /// 拨动开关后当前页立即生效。
+    /// 页内信息可见性。变更时同步到容器已知的**所有**页（在屏与对象池），保证设置面板里
+    /// 拨动开关或修改页眉/页脚字号字重后当前页及复用页立即生效。
     public var pageInfoVisibility = ReaderPageInfoVisibility() {
         didSet {
             guard oldValue != pageInfoVisibility else { return }
-            forEachKnownPageVC { $0.pageInfoVisibility = pageInfoVisibility }
+            forEachKnownPageVC { vc in
+                vc.pageInfoVisibility = pageInfoVisibility
+                vc.viewIfLoaded?.setNeedsLayout()
+            }
         }
     }
 
@@ -109,7 +112,10 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     public var widgetInsets = ReaderPageWidgetInsets() {
         didSet {
             guard oldValue != widgetInsets else { return }
-            forEachKnownPageVC { $0.widgetInsets = widgetInsets }
+            forEachKnownPageVC { vc in
+                vc.widgetInsets = widgetInsets
+                vc.viewIfLoaded?.setNeedsLayout()
+            }
         }
     }
 

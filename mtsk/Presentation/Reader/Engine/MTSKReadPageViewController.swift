@@ -249,18 +249,24 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         footerWidget.backgroundColor = .clear
         view.addSubview(footerWidget)
 
-        timeLabel.font = .systemFont(ofSize: 11, weight: .regular)
+        let footerFont = pageInfoVisibility.footerStyle.font
+        timeLabel.font = footerFont
+        timeLabel.lineBreakMode = .byTruncatingTail
         footerWidget.addSubview(timeLabel)
 
-        progressLabel.font = .systemFont(ofSize: 11, weight: .regular)
+        progressLabel.font = footerFont
+        progressLabel.lineBreakMode = .byTruncatingTail
+        progressLabel.textAlignment = .right
         // 分页模式下 SwiftUI 外层状态栏整体关闭，页内信息只此一份；UI 测试
         // 依赖这个标识读取进度，所以由阅读内核的页脚继续提供。
         progressLabel.accessibilityIdentifier = "reader.progress"
         footerWidget.addSubview(progressLabel)
 
-        batteryLabel.font = .systemFont(ofSize: 11, weight: .regular)
+        batteryLabel.font = footerFont
+        batteryLabel.lineBreakMode = .byTruncatingTail
         footerWidget.addSubview(batteryLabel)
 
+        batteryIndicator.targetSize = pageInfoVisibility.footerStyle.batterySize
         footerWidget.addSubview(batteryIndicator)
 
         applyThemeTextColor()
@@ -289,9 +295,9 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
     }
 
 
-    /// 顶部标题与底部页脚的行高。页脚坐标依赖它，故作为常量单独声明。
+    /// 顶部标题与底部页脚的默认基准行高（实际布局以 `ReaderPageFooterLayoutMetrics` 为准）。
     static let titleHeight = ReaderPageLayout.titleHeight
-    static let footerHeight: CGFloat = 18
+    static let footerHeight: CGFloat = ReaderViewportLayout.footerHeight
 
     static let longPressSelectionDefaultsKey = "tr_useLongPress"
 
@@ -460,6 +466,12 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
     private func applyChromeContent() {
         let model = pageModel
         titleLabel.font = pageInfoVisibility.headerStyle.font
+        let footerStyle = pageInfoVisibility.footerStyle
+        let footerFont = footerStyle.font
+        timeLabel.font = footerFont
+        batteryLabel.font = footerFont
+        progressLabel.font = footerFont
+        batteryIndicator.targetSize = footerStyle.batterySize
         viewIfLoaded?.setNeedsLayout()
 
         // 顶部章节标题
@@ -520,40 +532,131 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         footerWidget.isHidden = !pageInfoVisibility.showsFooter
             || (timeLabel.isHidden && batteryIndicator.isHidden && batteryLabel.isHidden && progressLabel.isHidden)
 
-        view.setNeedsLayout()
+        viewIfLoaded?.setNeedsLayout()
     }
 
-    /// 页脚从左到右排布当前可见的项：时间 → 电池图标 → 电量，进度靠右。
-    /// 隐藏项不占位，因此任一项关闭后其余项会自然左移贴合。
+    /// 按 `ReaderPageFooterLayoutMetrics` 自适应排布页脚（支持单行压缩、缩小字号及双行折行）。
+    /// 保证左右内容互不重叠、不裁切、不超出 `footerWidget.bounds`。
     private func layoutFooterItems() {
-        let rowHeight: CGFloat = 18
-        let spacing: CGFloat = 6
-        var cursorX: CGFloat = 0
+        let availableWidth = max(0, footerWidget.bounds.width)
+        let availableHeight = max(0, footerWidget.bounds.height)
+        guard !footerWidget.isHidden, availableWidth > 0, availableHeight > 0 else { return }
 
-        for item in [timeLabel, batteryIndicator, batteryLabel] as [UIView] where !item.isHidden {
-            if cursorX > 0 { cursorX += spacing }
-            if let label = item as? UILabel {
-                label.sizeToFit()
-                label.frame = CGRect(x: cursorX, y: 0, width: label.frame.width, height: rowHeight)
+        let metrics = ReaderPageFooterLayoutMetrics.solve(
+            availableWidth: availableWidth,
+            timeText: timeLabel.isHidden ? nil : timeLabel.text,
+            showsBattery: !batteryIndicator.isHidden,
+            batteryLevelText: batteryLabel.isHidden ? nil : batteryLabel.text,
+            progressText: progressLabel.isHidden ? nil : progressLabel.text,
+            style: pageInfoVisibility.footerStyle,
+            maximumHeight: availableHeight
+        )
+        guard metrics.lineCount > 0 else { return }
+
+        timeLabel.font = metrics.leadingFont
+        batteryLabel.font = metrics.leadingFont
+        progressLabel.font = metrics.trailingFont
+        batteryIndicator.targetSize = metrics.batterySize
+
+        let rowHeight = min(metrics.rowHeight, availableHeight)
+        let spacing = metrics.itemSpacing
+
+        if metrics.lineCount == 1 {
+            let rowY = max(0, (availableHeight - rowHeight) / 2)
+            let trailingReserved: CGFloat
+            if metrics.hasTrailing {
+                if metrics.hasLeading {
+                    let usable = max(0, availableWidth - metrics.minGroupGap)
+                    let desiredTotal = metrics.leadingWidth + metrics.progressWidth
+                    if desiredTotal > usable, desiredTotal > 0 {
+                        let trailingShare = min(metrics.progressWidth, max(usable * 0.45, usable - metrics.leadingWidth))
+                        trailingReserved = trailingShare + metrics.minGroupGap
+                    } else {
+                        trailingReserved = min(metrics.progressWidth, usable) + metrics.minGroupGap
+                    }
+                } else {
+                    trailingReserved = min(metrics.progressWidth, availableWidth)
+                }
             } else {
-                let size = item.intrinsicContentSize
-                item.frame = CGRect(
-                    x: cursorX,
-                    y: (rowHeight - size.height) / 2,
-                    width: size.width,
-                    height: size.height
+                trailingReserved = 0
+            }
+
+            let leadingLimit = max(0, availableWidth - trailingReserved)
+            var cursorX: CGFloat = 0
+            for item in [timeLabel, batteryIndicator, batteryLabel] as [UIView] where !item.isHidden {
+                if cursorX > 0 { cursorX += spacing }
+                let remaining = max(0, leadingLimit - cursorX)
+                if item === timeLabel {
+                    let width = min(metrics.timeWidth, remaining)
+                    timeLabel.frame = CGRect(x: cursorX, y: rowY, width: width, height: rowHeight)
+                } else if item === batteryIndicator {
+                    let width = min(metrics.batterySize.width, remaining)
+                    let height = min(metrics.batterySize.height, rowHeight)
+                    batteryIndicator.frame = CGRect(
+                        x: cursorX,
+                        y: rowY + (rowHeight - height) / 2,
+                        width: width,
+                        height: height
+                    )
+                } else if item === batteryLabel {
+                    let width = min(metrics.batteryLevelWidth, remaining)
+                    batteryLabel.frame = CGRect(x: cursorX, y: rowY, width: width, height: rowHeight)
+                }
+                cursorX = item.frame.maxX
+            }
+
+            if !progressLabel.isHidden {
+                let minTrailingX = cursorX > 0 ? (cursorX + metrics.minGroupGap) : 0
+                let maxProgressWidth = max(0, availableWidth - minTrailingX)
+                let width = min(metrics.progressWidth, maxProgressWidth)
+                progressLabel.frame = CGRect(
+                    x: max(minTrailingX, availableWidth - width),
+                    y: rowY,
+                    width: width,
+                    height: rowHeight
                 )
             }
-            cursorX = item.frame.maxX
-        }
+        } else {
+            // 2-row layout: row 1 leading left-aligned, row 2 trailing right-aligned.
+            let totalContentHeight = min(metrics.totalHeight, availableHeight)
+            let startY = max(0, (availableHeight - totalContentHeight) / 2)
+            let clampedRowHeight = min(metrics.rowHeight, max(0, (availableHeight - metrics.rowSpacing) / 2))
+            let row1Y = startY
+            let row2Y = startY + clampedRowHeight + metrics.rowSpacing
 
-        progressLabel.sizeToFit()
-        progressLabel.frame = CGRect(
-            x: footerWidget.frame.width - progressLabel.frame.width,
-            y: 0,
-            width: progressLabel.frame.width,
-            height: rowHeight
-        )
+            var cursorX: CGFloat = 0
+            for item in [timeLabel, batteryIndicator, batteryLabel] as [UIView] where !item.isHidden {
+                if cursorX > 0 { cursorX += spacing }
+                let remaining = max(0, availableWidth - cursorX)
+                if item === timeLabel {
+                    let width = min(metrics.timeWidth, remaining)
+                    timeLabel.frame = CGRect(x: cursorX, y: row1Y, width: width, height: clampedRowHeight)
+                } else if item === batteryIndicator {
+                    let width = min(metrics.batterySize.width, remaining)
+                    let height = min(metrics.batterySize.height, clampedRowHeight)
+                    batteryIndicator.frame = CGRect(
+                        x: cursorX,
+                        y: row1Y + (clampedRowHeight - height) / 2,
+                        width: width,
+                        height: height
+                    )
+                } else if item === batteryLabel {
+                    let width = min(metrics.batteryLevelWidth, remaining)
+                    batteryLabel.frame = CGRect(x: cursorX, y: row1Y, width: width, height: clampedRowHeight)
+                }
+                cursorX = item.frame.maxX
+            }
+
+            if !progressLabel.isHidden {
+                let width = min(metrics.progressWidth, availableWidth)
+                progressLabel.frame = CGRect(
+                    x: max(0, availableWidth - width),
+                    y: row2Y,
+                    width: width,
+                    height: clampedRowHeight
+                )
+            }
+        }
     }
 
     // MARK: - 长按选词与放大镜 (Long Press & Loupe)

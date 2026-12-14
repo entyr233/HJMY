@@ -6,6 +6,7 @@ import WebKit
 struct LocalBookReaderView: View {
     @Environment(\.colorScheme) private var inheritedColorScheme
     @Environment(\.readerSystemColorScheme) private var readerSystemColorScheme
+    @Environment(\.windowMetrics) private var windowMetrics
     let book: LocalBook
     @ObservedObject var library: LocalBookLibrary
     private let epubSpineLayout: EPUBPublicationParser.SpineLayout
@@ -54,8 +55,16 @@ struct LocalBookReaderView: View {
     @State private var visiblePage = 0
     @State private var visiblePageCount = 1
     @State private var currentPageUTF16Length = 1
-    @State private var previousIdleTimer = false
-    private enum Panel { case contents, settings, layout, fonts, theme, paging, interaction, more }
+    @State private var previousIdleTimer: Bool?
+    private struct LocalTypographyEditorSession: Identifiable {
+        let id = UUID()
+        let context: ReaderLivePreviewContext
+        let anchorChapter: Int
+        let anchorTextOffset: Int
+    }
+
+    private enum Panel { case contents, settings, fonts, theme, paging, interaction, more }
+    @State private var typographyEditorSession: LocalTypographyEditorSession?
     @State private var pdf: PDFDocument?
     @State private var pdfOutline: [PDFOutlineRow] = []
     @State private var loadingError: String?
@@ -176,7 +185,6 @@ struct LocalBookReaderView: View {
             let chromeVisible = barsVisible && panel == nil
             let topBarHeight = safeTop + ReadingChromeStyle.topBarHeight
             let bottomBarHeight = safeBottom + ReadingChromeStyle.stepperHeight + ReadingChromeStyle.toolbarHeight
-            let footerHeight = ReaderViewportLayout.footerHeight
             ZStack {
                 theme.fallbackBackgroundColor.ignoresSafeArea()
                 ReaderThemeTextureView(theme: theme).ignoresSafeArea()
@@ -186,13 +194,33 @@ struct LocalBookReaderView: View {
                     // The native engine applies its own viewport insets.
                     readerContent.ignoresSafeArea()
                 }
-                if !usesOriginalEPUB && preferences.turnPageType == 3 {
-                    VStack {
-                        Spacer()
-                        footer.frame(height: footerHeight)
-                            .padding(.bottom, ReaderViewportLayout.footerSafeAreaPadding(CGFloat(preferences.widgetBottom), safeAreaBottom: safeBottom))
+                if !usesOriginalEPUB && preferences.turnPageType == 3 && !barsVisible && panel == nil {
+                    TimelineView(.everyMinute) { context in
+                        let chapterPageText = usesPageControls
+                            ? ReaderPageInfoText.chapterPage(pageIndex: chapter, totalPages: max(chapterCount, 1))
+                            : ReaderPageInfoText.chapterPage(pageIndex: visiblePage, totalPages: max(visiblePageCount, 1))
+                        let bookProgressText = String(format: "%.1f%%", min(max(bookProgress, 0), 1) * 100)
+                        let snapshot = ReaderPageInfoSnapshot(
+                            clockText: ReaderPageInfoText.clock(context.date),
+                            batteryLevel: UIDevice.current.batteryLevel >= 0 ? UIDevice.current.batteryLevel : nil
+                        )
+                        ReaderScrollPageInfoOverlay(
+                            chapterTitle: title,
+                            chapterPageText: chapterPageText,
+                            bookProgressText: bookProgressText,
+                            visibility: preferences.pageInfoVisibility,
+                            widgetInsets: preferences.widgetInsets,
+                            snapshot: snapshot,
+                            safeAreaInsets: UIEdgeInsets(
+                                top: viewportSafeAreaInsets.top,
+                                left: viewportSafeAreaInsets.leading,
+                                bottom: viewportSafeAreaInsets.bottom,
+                                right: viewportSafeAreaInsets.trailing
+                            ),
+                            fontSize: CGFloat(preferences.fontSize),
+                            textColor: theme.subTextColor
+                        )
                     }
-                        .allowsHitTesting(false)
                 }
                 if barsVisible && panel == nil {
                     TextReaderChromeSurface(
@@ -205,7 +233,7 @@ struct LocalBookReaderView: View {
                 }
                 if !usesOriginalEPUB && !barsVisible && panel == nil {
                     ReaderAutoReadControls(session: autoReadSession, onStart: startAutoRead)
-                        .padding(.bottom, 32)
+                        .padding(.bottom, localDynamicFooterClearance(viewportWidth: geometry.size.width, safeBottom: safeBottom))
                         .frame(maxHeight: .infinity, alignment: .bottom)
                 }
                 VStack(spacing: 0) {
@@ -313,8 +341,10 @@ struct LocalBookReaderView: View {
         }
         .onAppear {
             UIDevice.current.isBatteryMonitoringEnabled = true
-            previousIdleTimer = UIApplication.shared.isIdleTimerDisabled
-            UIApplication.shared.isIdleTimerDisabled = preferences.keepScreenOn
+            if previousIdleTimer == nil {
+                previousIdleTimer = UIApplication.shared.isIdleTimerDisabled
+            }
+            UIApplication.shared.isIdleTimerDisabled = preferences.keepScreenOn || autoReadSession.phase.isAdvancing
         }
         .onChangeCompat(of: preferences.keepScreenOn) {
             UIApplication.shared.isIdleTimerDisabled = $0 || autoReadSession.phase.isAdvancing
@@ -533,11 +563,16 @@ struct LocalBookReaderView: View {
             await library.saveProgress(id: book.id, chapter: chapter, progression: progression, resourcePath: resourcePath, textOffset: textOffset)
         }
         .onDisappear {
+            // 全屏排版编辑器弹出时会触发底层阅读页的 onDisappear，此时不终止阅读态或取消任务（自动阅读已在 openTypographyEditor 中暂停）。
+            guard typographyEditorSession == nil else { return }
             autoReadSession.end()
             wallpaperActionTask?.cancel()
             if !isClosingEPUB { save() }
             speech.cancelPendingStart()
-            UIApplication.shared.isIdleTimerDisabled = previousIdleTimer
+            if let previousIdleTimer {
+                UIApplication.shared.isIdleTimerDisabled = previousIdleTimer
+                self.previousIdleTimer = nil
+            }
         }
         .onReceive(PremiumGate.observedAccess(for: .dialogueHighlight)) { allowsDialogueHighlight = $0 }
         .onChangeCompat(of: scenePhase) { phase in
@@ -560,6 +595,29 @@ struct LocalBookReaderView: View {
         .fullScreenCover(isPresented: $speech.isPlayerPresented) {
             AudioBookPlayerModalView(sessionStore: speechSession).environmentObject(container)
         }
+        .background(
+            Color.clear
+                .fullScreenCover(item: $typographyEditorSession) { editor in
+                    ReaderUnifiedTypographyEditorView(
+                        preferences: preferences,
+                        presetStore: .shared,
+                        appearance: appearance,
+                        previewContext: editor.context,
+                        forceStandardScope: false,
+                        bookID: annotationBookID,
+                        allowsDialogueHighlight: allowsDialogueHighlight,
+                        showDialogueHighlight: true,
+                        onDidCommit: { _ in
+                            if chapter == editor.anchorChapter {
+                                initialTextOffset = editor.anchorTextOffset
+                                textOffset = editor.anchorTextOffset
+                                navigationRevision += 1
+                            }
+                        },
+                        onDidCancel: {}
+                    )
+                }
+        )
         .listeningSetup($listeningRequest)
         .sheet(isPresented: $speech.needsConfiguration) {
             CompatibleNavigationRoot { TTSConfigSettingsView() }
@@ -680,29 +738,72 @@ struct LocalBookReaderView: View {
         .frame(height: ReadingChromeStyle.topBarHeight)
     }
 
-    private var footer: some View {
-        HStack(spacing: 6) {
-            if preferences.showTime {
-                TimelineView(.everyMinute) { context in
-                    Text(context.date, style: .time)
-                }
-            }
-            if preferences.showBatteryView && UIDevice.current.batteryLevel >= 0 {
-                WKJBatteryView(level: Double(UIDevice.current.batteryLevel), tintColor: theme.subTextColor)
-            }
-            if preferences.showBatteryLabel && UIDevice.current.batteryLevel >= 0 {
-                Text("\(Int(UIDevice.current.batteryLevel * 100))%")
-            }
-            Spacer()
-            if preferences.showChapterProgress {
-                Text(usesPageControls ? "\(chapter + 1)/\(max(chapterCount, 1))" : "\(visiblePage + 1)/\(visiblePageCount)")
-            }
-            if preferences.showBookProgress { Text(String(format: "· %.1f%%", bookProgress * 100)) }
-        }
-        .appChromeFont(size: 11).foregroundStyle(theme.subTextColor)
-        .padding(.leading, max(preferences.widgetLeft - viewportSafeAreaInsets.leading, viewportSafeAreaInsets.leading > 0 ? 8 : 0))
-        .padding(.trailing, max(preferences.widgetRight - viewportSafeAreaInsets.trailing, viewportSafeAreaInsets.trailing > 0 ? 8 : 0))
+    private func localDynamicFooterClearance(viewportWidth: CGFloat, safeBottom: CGFloat) -> CGFloat {
+        let insets = preferences.widgetInsets
+        let footerWidth = max(0, viewportWidth - insets.left - insets.right)
+        let footerHeight = ReaderViewportLayout.resolvedFooterHeight(
+            for: preferences.pageInfoVisibility,
+            availableWidth: footerWidth
+        )
+        let footerAboveSafeArea = ReaderViewportLayout.footerSafeAreaPadding(insets.bottom, safeAreaBottom: safeBottom)
+        return max(16, footerAboveSafeArea + footerHeight + 12)
     }
+
+    private func openTypographyEditor() {
+        guard !usesOriginalEPUB && !usesPDFImageLayout else { return }
+        autoReadSession.pause()
+        closePanel()
+        let viewportSize = windowMetrics.size
+        let safeInsets = UIEdgeInsets(
+            top: viewportSafeAreaInsets.top,
+            left: viewportSafeAreaInsets.leading,
+            bottom: viewportSafeAreaInsets.bottom,
+            right: viewportSafeAreaInsets.trailing
+        )
+        let dialogueHighlight = preferences.effectiveDialogueHighlight(
+            for: annotationBookID,
+            allowed: allowsDialogueHighlight
+        )
+        let anchorChapter = chapter
+        let anchorOffset = textOffset ?? initialTextOffset
+        let context: ReaderLivePreviewContext
+        if let content = paging.chapters[chapter],
+           !content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            context = ReaderLivePreviewContext(
+                chapterTitle: title,
+                contentTitle: nil,
+                bodyText: content.text,
+                mediaHTML: content.mediaHTML,
+                textOffset: anchorOffset,
+                isSampleContent: false,
+                referenceViewportSize: viewportSize,
+                referenceSafeAreaInsets: safeInsets,
+                theme: theme,
+                dialogueHighlight: dialogueHighlight,
+                allowsDoubleColumn: preferences.iPadDoubleCol,
+                turnPageType: preferences.turnPageType,
+                currentPageNumber: visiblePage + 1,
+                totalPageCount: max(visiblePageCount, 1),
+                bookProgress: bookProgress
+            )
+        } else {
+            var sample = ReaderLivePreviewContext.sample(
+                referenceViewportSize: viewportSize,
+                referenceSafeAreaInsets: safeInsets,
+                theme: theme,
+                allowsDoubleColumn: preferences.iPadDoubleCol,
+                turnPageType: preferences.turnPageType
+            )
+            sample.dialogueHighlight = dialogueHighlight
+            context = sample
+        }
+        typographyEditorSession = LocalTypographyEditorSession(
+            context: context,
+            anchorChapter: anchorChapter,
+            anchorTextOffset: anchorOffset
+        )
+    }
+
     private func setBars(_ visible: Bool) {
         if visible { autoReadSession.pause() }
         else { originalImageInToolbar = nil }
@@ -798,15 +899,12 @@ struct LocalBookReaderView: View {
             typesetStyle: preferences.typesetStyle,
             dialogueHighlight: preferences.effectiveDialogueHighlight(for: annotationBookID, allowed: allowsDialogueHighlight),
             pageTurnAnimationEnabled: preferences.pageTurnAnimationEnabled && !reduceMotion,
-            pageInfoVisibility: .init(showChapterTitle: preferences.showChapterTitle,
-                showChapterProgress: preferences.showChapterProgress, showBookProgress: preferences.showBookProgress,
-                showTime: preferences.showTime, showBattery: preferences.showBatteryView, showBatteryLevel: preferences.showBatteryLabel),
-            pageInfoSnapshot: .init(clockText: date.formatted(date: .omitted, time: .shortened),
+            pageInfoVisibility: preferences.pageInfoVisibility,
+            pageInfoSnapshot: .init(clockText: ReaderPageInfoText.clock(date),
                 batteryLevel: UIDevice.current.batteryLevel >= 0 ? UIDevice.current.batteryLevel : nil),
             useDoubleColumnOnPad: !usesPDFImageLayout && preferences.iPadDoubleCol, horizontalPadding: preferences.horizontalPadding,
             verticalPadding: preferences.verticalPadding, topMargin: preferences.topMargin, bottomMargin: preferences.bottomMargin,
-            widgetInsets: .init(left: preferences.widgetLeft, right: preferences.widgetRight, bottom: preferences.widgetBottom,
-                titleLeft: preferences.widgetTitleLeft, titleTop: preferences.widgetTitleTop),
+            widgetInsets: preferences.widgetInsets,
             turnPageType: preferences.turnPageType, totalChapterCount: chapterCount,
             textColor: theme.textColor, readerBackgroundColor: theme.fallbackBackgroundColor,
             currentPage: $visiblePage, totalPages: $visiblePageCount,
@@ -1091,7 +1189,7 @@ struct LocalBookReaderView: View {
         case .settings: preferred = 368
         case .interaction: preferred = 340
         case .more: preferred = usesPDFImageLayout ? 314 : 248
-        case .contents, .layout, .fonts, .theme, .paging: preferred = 480
+        case .contents, .fonts, .theme, .paging: preferred = 480
         }
         return min(viewportHeight * 0.72, preferred)
     }
@@ -1100,7 +1198,6 @@ struct LocalBookReaderView: View {
         switch target {
         case .contents: return "目录"
         case .settings: return "阅读设置"
-        case .layout: return "排版方案"
         case .fonts: return "字体"
         case .theme: return "主题"
         case .paging: return "翻页方式"
@@ -1135,7 +1232,7 @@ struct LocalBookReaderView: View {
                             onThemeSelect: { choice in
                                 if choice.opensThemePanel { open(.theme) }
                                 else { selectTheme(choice.theme) }
-                            }, onOpenPageSettings: { open(.paging) }, onOpenLayoutSettings: { open(.layout) },
+                            }, onOpenPageSettings: { open(.paging) }, onOpenLayoutSettings: { openTypographyEditor() },
                             onOpenFontSettings: { open(.fonts) }, onOpenMoreSettings: { open(.interaction) },
                             onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) },
                             isBookAppearanceEnabled: preferences.isBookAppearanceEnabled,
@@ -1161,24 +1258,13 @@ struct LocalBookReaderView: View {
                     onThemeSelect: { choice in
                         if choice.opensThemePanel { open(.theme) }
                         else { selectTheme(choice.theme) }
-                    }, onOpenPageSettings: { open(.paging) }, onOpenLayoutSettings: { open(.layout) },
+                    }, onOpenPageSettings: { open(.paging) }, onOpenLayoutSettings: { openTypographyEditor() },
                     onOpenFontSettings: { open(.fonts) }, onOpenMoreSettings: { open(.interaction) },
                     onBrightnessChange: { UIScreen.main.brightness = CGFloat($0) },
                     isBookAppearanceEnabled: preferences.isBookAppearanceEnabled,
                     bookAppearanceStatus: preferences.appearanceSchemeSummary,
                     editingScopeNotice: preferences.activeEditingScopeNotice,
                     onOpenBookAppearance: preferences.isBookAppearanceAvailable ? { openBookAppearanceEditor() } : nil)
-            }
-        case .layout:
-            VStack(spacing: 0) {
-                ForEach(ReaderLayoutPreset.presets(for: ReaderPreferencesStore.defaultDeviceClass)) { preset in
-                    settingsAction(preset.title, selected: preferences.layoutPresetID == preset.id) { preferences.applyLayoutPreset(preset) }
-                }
-                ReaderTypographyAdjustmentRows(preferences: preferences, theme: theme,
-                                               bookID: usesPDFImageLayout ? nil : annotationBookID,
-                                               viewportInsets: viewportSafeAreaInsets,
-                                               allowsDialogueHighlight: allowsDialogueHighlight)
-                    .padding(.horizontal, AppSpacing.large)
             }
         case .fonts:
             let selected = ReaderFontOption.normalizedFontName(preferences.fontName)

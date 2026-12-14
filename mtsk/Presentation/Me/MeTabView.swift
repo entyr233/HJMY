@@ -136,7 +136,7 @@ struct MeTabView: View {
             }
         }
         .alert("提示", isPresented: Binding(
-            get: { viewModel.actionMessage != nil },
+            get: { selectedDestination != .cloudBackup && viewModel.actionMessage != nil },
             set: { newValue in
                 if !newValue {
                     viewModel.dismissMessage()
@@ -217,21 +217,22 @@ struct MeTabView: View {
 }
 
 private struct ReaderSettingsPage: View {
+    private struct TypographyEditorPresentation: Identifiable {
+        let id = UUID()
+        let context: ReaderLivePreviewContext
+    }
+
     @ObservedObject private var appearance = ReaderAppearanceLibrary.shared
+    @ObservedObject private var presetStore = ReaderLayoutPresetStore.shared
     @StateObject private var appearancePreferences = ReaderPreferencesStore()
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.windowMetrics) private var windowMetrics
     @State private var appearanceManagerMode: ReaderAppearanceManagerMode?
     @State private var globalAppearanceDraft: ReaderBookAppearanceDraft?
+    @State private var typographyEditorPresentation: TypographyEditorPresentation?
     @State private var paywallFeature: PremiumFeature?
     @State private var themeSelectionTask: Task<Void, Never>?
     @AppStorage("reader.theme.index") private var themeIndex = 0
-    @AppStorage("tr_fontName") private var fontName = ""
-    @AppStorage("tr_fontSize") private var fontSize = 20.0
-    @AppStorage("reader.line.spacing") private var lineSpacing = 8.0
-    @AppStorage("reader.typography.paragraphSpacing") private var paragraphSpacing = 14.0
-    @AppStorage("reader.typography.headIndentCharacters") private var headIndentCharacters = 2.0
-    @AppStorage("reader.alignment") private var alignmentRaw = ReaderLayoutPreset.defaultAlignmentRaw
-    @AppStorage("reader.typeset.style") private var typesetStyleRaw = ReaderTypesetStyle.classic.rawValue
     @AppStorage("fanjianZi") private var fanjianMode = 0
     @AppStorage("tr_iPadDoubleCol") private var iPadDoubleCol = false
     @AppStorage("changLiang") private var keepScreenOn = false
@@ -239,16 +240,58 @@ private struct ReaderSettingsPage: View {
     @AppStorage("reader.page.turn.animation") private var pageTurnAnimationEnabled = true
     @State private var showsTapZoneEditor = false
     @AppStorage(ReaderPrefetchPolicy.forwardCountKey) private var prefetchForwardCount = ReaderPrefetchPolicy.normalForwardCount
-    @AppStorage("tr_showTime") private var showTime = false
-    @AppStorage("tr_showBatView") private var showBatteryView = false
-    @AppStorage("tr_showBatLabel") private var showBatteryLabel = false
-    @AppStorage("reader.header.fontSize") private var headerFontSize = 12.0
-    @AppStorage("reader.header.fontWeight") private var headerFontWeight = 0.0
-    @AppStorage("tr_showCpTitle") private var showChapterTitle = true
-    @AppStorage("tr_showProgress") private var showChapterProgress = true
-    @AppStorage("tr_showFProgress") private var showBookProgress = false
     @AppStorage("tr_useLongPress") private var longPressSelectText = true
     @AppStorage(ReaderPreferencesStore.readerTutorialNeverShowKey) private var hidesReaderTutorial = false
+
+    private var currentWindowSafeAreaInsets: UIEdgeInsets {
+        #if canImport(UIKit)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        if let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first {
+            return window.safeAreaInsets
+        }
+        #endif
+        return .zero
+    }
+
+    private var activePresetSummary: String {
+        switch presetStore.matchState(for: appearancePreferences.currentLayoutPreferences, deviceClass: windowMetrics.readerDeviceClass) {
+        case .exact(let entry):
+            return entry.name
+        case .modified(let entry):
+            return "\(entry.name) · 已修改"
+        case .unsaved:
+            return "自定义排版"
+        }
+    }
+
+    private var typographyDetailSummary: String {
+        let headerStatus = appearancePreferences.showChapterTitle ? "页眉开" : "页眉关"
+        let footerStatus = appearancePreferences.pageInfoVisibility.showsFooter ? "页脚开" : "页脚关"
+        return "字号 \(Int(appearancePreferences.fontSize)) · 行距 \(Int(appearancePreferences.lineSpacing)) · \(headerStatus) · \(footerStatus)"
+    }
+
+    private func openTypographyEditor() {
+        appearancePreferences.syncStandardPreferencesFromDefaults()
+        let context = ReaderLivePreviewContext.sample(
+            referenceViewportSize: windowMetrics.size,
+            referenceSafeAreaInsets: currentWindowSafeAreaInsets,
+            theme: appearance.theme(for: themeIndex),
+            allowsDoubleColumn: iPadDoubleCol,
+            turnPageType: appearancePreferences.turnPageType
+        )
+        typographyEditorPresentation = TypographyEditorPresentation(context: context)
+    }
+
+    private var fontNameBinding: Binding<String> {
+        Binding(
+            get: { appearancePreferences.fontName },
+            set: { newValue in
+                appearancePreferences.fontName = newValue
+                ReaderPreferencesStore.notifyStandardLayoutReloaded(in: .standard)
+            }
+        )
+    }
 
     var body: some View {
         Form {
@@ -300,59 +343,38 @@ private struct ReaderSettingsPage: View {
                 .accessibilityIdentifier("reader.settings.defaultBackground")
                 Button("自定义背景与 XMS 主题") { appearanceManagerMode = .backgrounds }
                     .accessibilityIdentifier("reader.settings.manageBackgrounds")
-                Picker("字体", selection: $fontName) {
+                Picker("字体", selection: fontNameBinding) {
                     ForEach(appearance.fontOptions.filter { $0.fontName.isEmpty || UIFont(name: $0.fontName, size: 20) != nil }) { option in
                         Text(option.title).tag(option.fontName)
                     }
                 }
                 Button("字体管理") { appearanceManagerMode = .fonts }
                     .accessibilityIdentifier("reader.settings.manageFonts")
-                HStack {
-                    Text("字号")
-                    Slider(value: $fontSize, in: ReaderTypographyLimits.fontSize, step: 1)
-                    Text("\(Int(fontSize))")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                HStack {
-                    Text("行距")
-                    Slider(value: $lineSpacing, in: 0...20, step: 1)
-                    Text("\(Int(lineSpacing))")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                HStack {
-                    Text("段间距")
-                    Slider(value: $paragraphSpacing, in: 0...40, step: 1)
-                    Text("\(Int(paragraphSpacing))")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                HStack {
-                    Text("首行缩进")
-                    Slider(value: $headIndentCharacters, in: ReaderTypographyLimits.headIndentCharacters, step: 1)
-                    Text("\(Int(headIndentCharacters))字")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                Text("0 字为不缩进，默认 2 字。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Picker("对齐", selection: $alignmentRaw) {
-                    Text("左对齐").tag(0)
-                    Text("居中").tag(1)
-                    Text("右对齐").tag(2)
-                    Text("两端对齐").tag(3)
-                }
-                Picker("排版算法", selection: $typesetStyleRaw) {
-                    ForEach(ReaderTypesetStyle.allCases) { style in
-                        Text("\(style.title) · \(style.detail)").tag(style.rawValue)
+                Button {
+                    openTypographyEditor()
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("排版设置")
+                                .foregroundStyle(.primary)
+                            Text(typographyDetailSummary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Text(activePresetSummary)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                     }
                 }
+                .accessibilityIdentifier("reader.settings.typographyEditor")
             } header: {
                 Text("字体与排版（默认值）")
             } footer: {
-                Text("此处为默认阅读设置；优先级：单书独立方案 > 全局昼夜方案 > 默认阅读设置。关闭对应方案后自动恢复下一层设置。")
+                Text("在「排版设置」中可实时预览并调整正文、标题、页眉、页脚与自定义排版方案。优先级：单书独立方案 > 全局昼夜方案 > 默认阅读设置。")
             }
 
             Section {
@@ -380,7 +402,7 @@ private struct ReaderSettingsPage: View {
                 }
                 Toggle("阅读时自动隐藏小横条", isOn: $autoHideHomeIndicator)
                 ReaderStatusBarSettings()
-                Text("控制系统状态栏的时间、信号和电量。章节标题、阅读进度、时间与电池请在下方「页眉页脚」中调整。")
+                Text("控制系统状态栏的时间、信号和电量。章节标题、阅读进度、时间与电池请在上方「排版设置」中调整。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Toggle("轻点翻页动画", isOn: $pageTurnAnimationEnabled)
@@ -393,16 +415,6 @@ private struct ReaderSettingsPage: View {
                     }
                 }
                 Toggle("宽屏时双栏阅读", isOn: $iPadDoubleCol)
-            }
-
-            Section("页眉页脚") {
-                Toggle("显示章节标题", isOn: $showChapterTitle)
-                ReaderHeaderTypographyControls(fontSize: $headerFontSize, fontWeight: $headerFontWeight)
-                Toggle("显示章节页进度", isOn: $showChapterProgress)
-                Toggle("显示全书百分比进度", isOn: $showBookProgress)
-                Toggle("显示时间", isOn: $showTime)
-                Toggle("显示电池", isOn: $showBatteryView)
-                Toggle("显示电池电量", isOn: $showBatteryLabel)
             }
 
             Section("交互") {
@@ -424,7 +436,7 @@ private struct ReaderSettingsPage: View {
         }
         .appReadableListWidth()
         .sheet(item: $appearanceManagerMode) { mode in
-            ReaderAppearanceManager(fontName: $fontName, themeIndex: $themeIndex, mode: mode)
+            ReaderAppearanceManager(fontName: fontNameBinding, themeIndex: $themeIndex, mode: mode)
         }
         .sheet(item: $globalAppearanceDraft) { draft in
             ReaderBookAppearanceEditor(draft: draft, preferences: appearancePreferences, appearance: appearance)
@@ -433,12 +445,31 @@ private struct ReaderSettingsPage: View {
             ReaderTapZoneEditor()
         }
         .premiumPaywallSheet(feature: $paywallFeature)
+        .background(
+            Color.clear
+                .fullScreenCover(item: $typographyEditorPresentation) { presentation in
+                    ReaderUnifiedTypographyEditorView(
+                        preferences: appearancePreferences,
+                        presetStore: presetStore,
+                        appearance: appearance,
+                        previewContext: presentation.context,
+                        forceStandardScope: true,
+                        bookID: nil,
+                        allowsDialogueHighlight: false,
+                        showDialogueHighlight: false,
+                        onDidCommit: { _ in
+                            ReaderPreferencesStore.notifyStandardLayoutReloaded(in: .standard)
+                        },
+                        onDidCancel: {}
+                    )
+                }
+        )
         .onAppear { appearancePreferences.syncStandardPreferencesFromDefaults() }
         .onDisappear { themeSelectionTask?.cancel() }
         .inkScrollBackground()
         .navigationTitle("文本阅读")
         .pageLifecycleLog("ReaderSettingsPage") {
-            "fontSize=\(Int(fontSize)) lineSpacing=\(Int(lineSpacing)) headIndent=\(Int(headIndentCharacters))"
+            "fontSize=\(Int(appearancePreferences.fontSize)) lineSpacing=\(Int(appearancePreferences.lineSpacing)) headIndent=\(Int(appearancePreferences.headIndentCharacters))"
         }
     }
 }
@@ -1341,113 +1372,154 @@ struct CloudBackupPage: View {
     @State private var isBookshelfIndexExporterPresented = false
     @State private var isBookshelfArchiveExporterPresented = false
     @State private var isImporterPresented = false
+    @State private var isCategoryPageActive = false
     @State private var isICloudWorking = false
     @State private var exportPaywallFeature: PremiumFeature?
 
     var body: some View {
-        backupList
-        .appReadableListWidth()
-        .inkScrollBackground()
-        .navigationTitle("备份与同步")
-        .navigationBarTitleDisplayMode(.inline)
-        .hidesNavigationBarCompat(false)
-        .disabled(isICloudWorking)
-        .onReceive(container.iCloudBackupController.$isWorking) { isICloudWorking = $0 }
-        .premiumPaywallSheet(feature: $exportPaywallFeature)
-        .tint(XiangseStyle.accent)
-        .onAppear {
-            webDAVPassword = WebDAVCredentialStore.password(for: webDAVEndpoint)
-            Task {
-                await viewModel.loadSummary()
-                await viewModel.loadBookshelfExportItems()
-                await viewModel.performWebDAVAutoSyncIfNeeded(
-                    configuration: webDAVConfiguration,
-                    enabled: webDAVAutoSync,
-                    intervalHours: webDAVAutoSyncIntervalHours
-                )
-            }
-        }
-        .onChangeCompat(of: webDAVEndpoint) { endpoint in
-            webDAVPassword = WebDAVCredentialStore.password(for: endpoint)
-            WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
-        }
-        .onChangeCompat(of: webDAVAutoSync) { _ in
-            WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
-        }
-        .onChangeCompat(of: webDAVAutoSyncIntervalHours) { _ in
-            WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
-        }
-        .fileExporter(
-            isPresented: $isExporterPresented,
-            document: exportDocument,
-            contentType: .json,
-            defaultFilename: exportDocument?.suggestedFilename ?? "mtsk-backup.json"
-        ) { result in
-            switch result {
-            case .success:
-                viewModel.markBackupExported()
-            case .failure(let error):
-                viewModel.actionMessage = String(localized: "导出失败：\(error.localizedDescription)")
-            }
-            exportDocument = nil
-        }
-        .fileExporter(
-            isPresented: $isBookshelfIndexExporterPresented,
-            document: bookshelfIndexDocument,
-            contentType: .plainText,
-            defaultFilename: bookshelfIndexDocument?.suggestedFilename ?? "mtsk-bookshelf.txt"
-        ) { result in
-            switch result {
-            case .success:
-                viewModel.actionMessage = String(localized: "书架清单已导出。")
-            case .failure(let error):
-                viewModel.actionMessage = String(localized: "书架清单导出失败：\(error.localizedDescription)")
-            }
-            bookshelfIndexDocument = nil
-        }
-        .fileExporter(
-            isPresented: $isBookshelfArchiveExporterPresented,
-            document: bookshelfArchiveDocument,
-            contentType: UTType(filenameExtension: "zip") ?? .data,
-            defaultFilename: bookshelfArchiveDocument?.suggestedFilename ?? "mtsk-bookshelf.zip"
-        ) { result in
-            switch result {
-            case .success:
-                viewModel.actionMessage = String(localized: "书架整本 ZIP 已导出。")
-            case .failure(let error):
-                viewModel.actionMessage = String(localized: "书架整本导出失败：\(error.localizedDescription)")
-            }
-            bookshelfArchiveDocument = nil
-        }
-        .fileImporter(
-            isPresented: $isImporterPresented,
-            allowedContentTypes: [.json, BackupFileDocument.backupType],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                Task {
-                    do {
-                        let data = try loadBackupData(from: url)
-                        await viewModel.restoreBackup(from: data)
-                    } catch {
-                        viewModel.actionMessage = String(localized: "读取备份失败：\(error.localizedDescription)")
+        backupListContent
+            .background(backupFileTransferHooks)
+            .alert("提示", isPresented: Binding(
+                get: { !isCategoryPageActive && viewModel.actionMessage != nil },
+                set: { newValue in
+                    if !newValue {
+                        viewModel.dismissMessage()
                     }
                 }
-            case .failure(let error):
-                viewModel.actionMessage = String(localized: "打开备份失败：\(error.localizedDescription)")
+            )) {
+                Button("知道了", role: .cancel) {
+                    viewModel.dismissMessage()
+                }
+            } message: {
+                Text(viewModel.actionMessage ?? "")
             }
-        }
-        .overlay {
-            if viewModel.isSyncingBackup {
-                ProgressView("处理中…")
-                    .padding(AppSpacing.standard)
-                    .appBlurBackground(in: RoundedRectangle(cornerRadius: 14))
+            .overlay {
+                if viewModel.isSyncingBackup {
+                    ProgressView("处理中…")
+                        .padding(AppSpacing.standard)
+                        .appBlurBackground(in: RoundedRectangle(cornerRadius: 14))
+                }
             }
+            .pageLifecycleLog("CloudBackupPage") {
+                "syncing=\(viewModel.isSyncingBackup) webdavAutoSync=\(webDAVAutoSync) webdavFiles=\(viewModel.webDAVRemoteFiles.count)"
+            }
+    }
+
+    private var backupListContent: some View {
+        backupList
+            .appReadableListWidth()
+            .inkScrollBackground()
+            .navigationTitle("备份与同步")
+            .navigationBarTitleDisplayMode(.inline)
+            .hidesNavigationBarCompat(false)
+            .disabled(isICloudWorking)
+            .onReceive(container.iCloudBackupController.$isWorking) { isICloudWorking = $0 }
+            .premiumPaywallSheet(feature: $exportPaywallFeature)
+            .tint(XiangseStyle.accent)
+            .onAppear {
+                webDAVPassword = WebDAVCredentialStore.password(for: webDAVEndpoint)
+                Task {
+                    await viewModel.loadSummary()
+                    await viewModel.loadBookshelfExportItems()
+                    await viewModel.performWebDAVAutoSyncIfNeeded(
+                        configuration: webDAVConfiguration,
+                        enabled: webDAVAutoSync,
+                        intervalHours: webDAVAutoSyncIntervalHours
+                    )
+                }
+            }
+            .onChangeCompat(of: webDAVEndpoint) { endpoint in
+                webDAVPassword = WebDAVCredentialStore.password(for: endpoint)
+                WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
+            }
+            .onChangeCompat(of: webDAVAutoSync) { _ in
+                WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
+            }
+            .onChangeCompat(of: webDAVAutoSyncIntervalHours) { _ in
+                WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
+            }
+    }
+
+    private var backupFileTransferHooks: some View {
+        ZStack {
+            Color.clear
+                .fileExporter(
+                    isPresented: $isExporterPresented,
+                    document: exportDocument,
+                    contentType: BackupFileDocument.backupType,
+                    defaultFilename: exportDocument?.suggestedFilename ?? "mtsk-backup.mtskbackup"
+                ) { result in
+                    switch result {
+                    case .success:
+                        viewModel.markBackupExported()
+                    case .failure(let error):
+                        viewModel.actionMessage = String(localized: "导出失败：\(error.localizedDescription)")
+                    }
+                    exportDocument = nil
+                }
+
+            Color.clear
+                .fileExporter(
+                    isPresented: $isBookshelfIndexExporterPresented,
+                    document: bookshelfIndexDocument,
+                    contentType: .plainText,
+                    defaultFilename: bookshelfIndexDocument?.suggestedFilename ?? "mtsk-bookshelf.txt"
+                ) { result in
+                    switch result {
+                    case .success:
+                        viewModel.actionMessage = String(localized: "书架清单已导出。")
+                    case .failure(let error):
+                        viewModel.actionMessage = String(localized: "书架清单导出失败：\(error.localizedDescription)")
+                    }
+                    bookshelfIndexDocument = nil
+                }
+
+            Color.clear
+                .fileExporter(
+                    isPresented: $isBookshelfArchiveExporterPresented,
+                    document: bookshelfArchiveDocument,
+                    contentType: UTType(filenameExtension: "zip") ?? .data,
+                    defaultFilename: bookshelfArchiveDocument?.suggestedFilename ?? "mtsk-bookshelf.zip"
+                ) { result in
+                    switch result {
+                    case .success:
+                        viewModel.actionMessage = String(localized: "书架整本 ZIP 已导出。")
+                    case .failure(let error):
+                        viewModel.actionMessage = String(localized: "书架整本导出失败：\(error.localizedDescription)")
+                    }
+                    bookshelfArchiveDocument = nil
+                }
+
+            Color.clear
+                .fileImporter(
+                    isPresented: $isImporterPresented,
+                    allowedContentTypes: BackupFileDocument.importContentTypes,
+                    allowsMultipleSelection: false,
+                    onCompletion: handleBackupImportResult
+                )
         }
-        .pageLifecycleLog("CloudBackupPage") {
-            "syncing=\(viewModel.isSyncingBackup) webdavAutoSync=\(webDAVAutoSync) webdavFiles=\(viewModel.webDAVRemoteFiles.count)"
+    }
+
+    private func handleBackupImportResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            Task {
+                do {
+                    let data = try await BackupFileLoader.readBackupData(from: url)
+                    let localBooks: [LocalBook]
+                    if let localLibrary {
+                        localBooks = (try? await localLibrary.snapshotForBackup()) ?? []
+                    } else {
+                        localBooks = []
+                    }
+                    await viewModel.restoreBackup(from: data, localBooks: localBooks)
+                } catch {
+                    viewModel.actionMessage = String(localized: "读取备份失败：\(error.localizedDescription)")
+                }
+            }
+        case .failure(let error):
+            viewModel.actionMessage = String(localized: "打开备份失败：\(error.localizedDescription)")
         }
     }
 
@@ -1475,7 +1547,8 @@ struct CloudBackupPage: View {
                 CloudBackupCategoryPage(
                     viewModel: viewModel,
                     category: .sources,
-                    count: viewModel.librarySummary.sourceCount
+                    count: viewModel.librarySummary.sourceCount,
+                    isActive: $isCategoryPageActive
                 )
             } label: {
                 cloudCategoryRow(.sources, count: viewModel.librarySummary.sourceCount)
@@ -1484,7 +1557,8 @@ struct CloudBackupPage: View {
                 CloudBackupCategoryPage(
                     viewModel: viewModel,
                     category: .bookshelf,
-                    count: viewModel.librarySummary.bookshelfCount
+                    count: viewModel.librarySummary.bookshelfCount,
+                    isActive: $isCategoryPageActive
                 )
             } label: {
                 cloudCategoryRow(.bookshelf, count: viewModel.librarySummary.bookshelfCount)
@@ -1493,7 +1567,8 @@ struct CloudBackupPage: View {
                 CloudBackupCategoryPage(
                     viewModel: viewModel,
                     category: .readingHistory,
-                    count: viewModel.librarySummary.readingHistoryCount
+                    count: viewModel.librarySummary.readingHistoryCount,
+                    isActive: $isCategoryPageActive
                 )
             } label: {
                 cloudCategoryRow(.readingHistory, count: viewModel.librarySummary.readingHistoryCount)
@@ -2009,22 +2084,13 @@ struct CloudBackupPage: View {
         }
         .padding(.vertical, AppSpacing.xSmall)
     }
-
-    private func loadBackupData(from url: URL) throws -> Data {
-        let didAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if didAccess {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-        return try Data(contentsOf: url, options: .mappedIfSafe)
-    }
 }
 
 private struct CloudBackupCategoryPage: View {
     @ObservedObject var viewModel: MeViewModel
     let category: BackupContentCategory
     let count: Int
+    @Binding var isActive: Bool
     @State private var document: BackupFileDocument?
     @State private var isExporterPresented = false
     @State private var isImporterPresented = false
@@ -2077,46 +2143,68 @@ private struct CloudBackupCategoryPage: View {
         .inkScrollBackground()
         .navigationTitle(category.title)
         .premiumPaywallSheet(feature: $exportPaywallFeature)
-        .fileExporter(
-            isPresented: $isExporterPresented,
-            document: document,
-            contentType: BackupFileDocument.backupType,
-            defaultFilename: document?.suggestedFilename ?? "mtsk-\(category.fileNameComponent).mtskbackup"
-        ) { result in
-            switch result {
-            case .success:
-                viewModel.markBackupExported()
-            case .failure(let error):
-                viewModel.actionMessage = String(localized: "\(category.title)导出失败：\(error.localizedDescription)")
-            }
-            document = nil
-        }
-        .fileImporter(
-            isPresented: $isImporterPresented,
-            allowedContentTypes: [.json, BackupFileDocument.backupType],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                Task {
-                    do {
-                        let data = try loadBackupData(from: url)
-                        await viewModel.restoreBackup(from: data, expectedCategory: category)
-                    } catch {
-                        viewModel.actionMessage = String(localized: "读取\(category.title)备份失败：\(error.localizedDescription)")
+        .background(
+            Color.clear
+                .fileExporter(
+                    isPresented: $isExporterPresented,
+                    document: document,
+                    contentType: BackupFileDocument.backupType,
+                    defaultFilename: document?.suggestedFilename ?? "mtsk-\(category.fileNameComponent).mtskbackup"
+                ) { result in
+                    switch result {
+                    case .success:
+                        viewModel.markBackupExported()
+                    case .failure(let error):
+                        viewModel.actionMessage = String(localized: "\(category.title)导出失败：\(error.localizedDescription)")
+                    }
+                    document = nil
+                }
+        )
+        .background(
+            Color.clear
+                .fileImporter(
+                    isPresented: $isImporterPresented,
+                    allowedContentTypes: BackupFileDocument.importContentTypes,
+                    allowsMultipleSelection: false
+                ) { result in
+                    switch result {
+                    case .success(let urls):
+                        guard let url = urls.first else { return }
+                        Task {
+                            do {
+                                let data = try await BackupFileLoader.readBackupData(from: url)
+                                await viewModel.restoreBackup(from: data, expectedCategory: category)
+                            } catch {
+                                viewModel.actionMessage = String(localized: "读取\(category.title)备份失败：\(error.localizedDescription)")
+                            }
+                        }
+                    case .failure(let error):
+                        viewModel.actionMessage = String(localized: "打开\(category.title)备份失败：\(error.localizedDescription)")
                     }
                 }
-            case .failure(let error):
-                viewModel.actionMessage = String(localized: "打开\(category.title)备份失败：\(error.localizedDescription)")
-            }
-        }
+        )
         .overlay {
             if viewModel.isSyncingBackup {
                 ProgressView("处理中…")
                     .padding(AppSpacing.standard)
                     .appBlurBackground(in: RoundedRectangle(cornerRadius: 14))
             }
+        }
+        .onAppear { isActive = true }
+        .onDisappear { isActive = false }
+        .alert("提示", isPresented: Binding(
+            get: { isActive && viewModel.actionMessage != nil },
+            set: { newValue in
+                if !newValue {
+                    viewModel.dismissMessage()
+                }
+            }
+        )) {
+            Button("知道了", role: .cancel) {
+                viewModel.dismissMessage()
+            }
+        } message: {
+            Text(viewModel.actionMessage ?? "")
         }
     }
 
@@ -2130,21 +2218,13 @@ private struct CloudBackupCategoryPage: View {
             return String(localized: "单独管理不在书架中的阅读足迹，并一并备份搜索历史。")
         }
     }
-
-    private func loadBackupData(from url: URL) throws -> Data {
-        let didAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if didAccess {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-        return try Data(contentsOf: url, options: .mappedIfSafe)
-    }
 }
 
 private struct BackupFileDocument: FileDocument {
-    static let backupType = UTType(filenameExtension: "mtskbackup") ?? .json
-    static var readableContentTypes: [UTType] { [.json, backupType] }
+    static let backupType = UTType("com.mantou.mtsk.backup") ?? UTType(filenameExtension: "mtskbackup") ?? .json
+    static var readableContentTypes: [UTType] { [backupType, .json] }
+    /// 包含 `.data`，避免 iCloud Drive、微信/QQ 或第三方网盘把 `.mtskbackup` 识别为通用二进制时在系统文件选择器中被置灰。
+    static var importContentTypes: [UTType] { [backupType, .json, .data] }
 
     let data: Data
     let suggestedFilename: String

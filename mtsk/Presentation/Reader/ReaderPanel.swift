@@ -3,7 +3,6 @@ import Foundation
 enum ReaderPanel: String, Identifiable {
     case tools
     case settings
-    case typography
     case fonts
     case theme
     case interaction
@@ -20,7 +19,6 @@ enum ReaderPanel: String, Identifiable {
     var title: String {
         switch self {
         case .settings: return "阅读设置"
-        case .typography: return "排版方案"
         case .fonts: return "字体选择"
         case .paging: return "翻页方式"
         case .theme: return "主题与背景"
@@ -36,7 +34,7 @@ enum ReaderPanel: String, Identifiable {
     }
 
     var isSettingsDetail: Bool {
-        [.typography, .fonts, .paging, .theme, .interaction, .tools].contains(self)
+        [.fonts, .paging, .theme, .interaction, .tools].contains(self)
     }
 }
 

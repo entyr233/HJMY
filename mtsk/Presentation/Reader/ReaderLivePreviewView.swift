@@ -1,0 +1,1302 @@
+//
+//  ReaderLivePreviewView.swift
+//  mtsk
+//
+//  Side-effect-free live typography preview canvas & fullscreen preview overlay.
+//  Reuses MTSKReaderTypesettingPipeline, MTSKTextReadTV, MTSKChapterTitleBlock,
+//  ReaderViewportLayout, and ReaderScrollPageInfoOverlay against a fixed reference
+//  viewport so actual-size, fit-page, and fullscreen previews match real reading 1:1.
+//
+
+import CoreText
+import SwiftUI
+import UIKit
+
+enum ReaderLivePreviewMode: String, CaseIterable, Identifiable {
+    case actualSize
+    case fitPage
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .actualSize: return "原大"
+        case .fitPage: return "整页"
+        }
+    }
+}
+
+struct ReaderLivePreviewContext: Equatable {
+    var chapterTitle: String
+    var contentTitle: String?
+    var bodyText: String
+    var mediaHTML: String?
+    var textOffset: Int
+    var isSampleContent: Bool
+    var referenceViewportSize: CGSize
+    var referenceSafeAreaInsets: UIEdgeInsets
+    var theme: ReaderThemeOption
+    var dialogueHighlight: ReaderDialogueHighlightSettings
+    var allowsDoubleColumn: Bool
+    var turnPageType: Int
+    var currentPageNumber: Int
+    var totalPageCount: Int
+    var bookProgress: Double
+
+    static func sample(
+        referenceViewportSize: CGSize,
+        referenceSafeAreaInsets: UIEdgeInsets,
+        theme: ReaderThemeOption,
+        allowsDoubleColumn: Bool = false,
+        turnPageType: Int = 0
+    ) -> ReaderLivePreviewContext {
+        let sampleBody = """
+        暮色沿着青石长街缓缓漫开，檐下灯笼逐一亮起，暖黄的光晕落在微湿的石板路上，将远处的山影衬得愈发深沉。
+
+        “雨快来了，先在廊下避一避吧。”沈砚收起手里的竹伞，轻声说道，“前头那段山路泥滑，天黑之前赶不到驿站，不如等云气散些再走。”
+
+        风从竹林深处穿过来，吹得纸窗微微作响。案上的茶汤尚带着余温，翻开的旧书停在第七章，字里行间仍留着前人朱笔批注的痕迹。窗外细雨初落，敲在芭蕉叶上沙沙有声，屋内却格外安静，正好借着这一盏灯火细细品读。
+
+        过了半晌，雨势渐稳，远处钟楼传来低沉的报时声。两人各自拾起行囊，相视一笑，推开木门步入微凉的夜色之中。石阶两旁的灯影在水洼里轻轻晃动，像是替远行的人照亮了下一段路程。
+        """
+        return ReaderLivePreviewContext(
+            chapterTitle: "第七章 山雨欲来",
+            contentTitle: "第七章 山雨欲来",
+            bodyText: sampleBody,
+            mediaHTML: nil,
+            textOffset: 0,
+            isSampleContent: true,
+            referenceViewportSize: referenceViewportSize,
+            referenceSafeAreaInsets: referenceSafeAreaInsets,
+            theme: theme,
+            dialogueHighlight: .init(),
+            allowsDoubleColumn: allowsDoubleColumn,
+            turnPageType: turnPageType,
+            currentPageNumber: 1,
+            totalPageCount: 6,
+            bookProgress: 0.368
+        )
+    }
+    /// Resolves a valid positive preview viewport size without imposing artificial
+    /// portrait clamps (e.g. iPhone landscape 852×393 stays 852×393, never clamped to 480).
+    @MainActor
+    static func resolvedReferenceSize(
+        _ proposed: CGSize,
+        fallback: CGSize? = nil
+    ) -> CGSize {
+        if proposed.width.isFinite, proposed.height.isFinite,
+           proposed.width > 0, proposed.height > 0 {
+            return proposed
+        }
+        if let fallback, fallback.width.isFinite, fallback.height.isFinite,
+           fallback.width > 0, fallback.height > 0 {
+            return fallback
+        }
+        let current = WindowMetrics.current.size
+        if current.width.isFinite, current.height.isFinite,
+           current.width > 0, current.height > 0 {
+            return current
+        }
+        return WindowMetrics.fallback.size
+    }
+}
+
+// MARK: - 3-Tier Invalidation Planner (Overlay-Only / Geometry Re-Slice / Full Text Rebuild)
+
+enum ReaderPreviewFocusMode: Equatable, Hashable, Sendable {
+    /// Focuses page 0 (chapter start) for title & header sections so long chapters never paginate past page 0.
+    case chapterStart
+    /// Focuses the page covering `context.textOffset` for body & footer sections.
+    case readingAnchor
+
+    init(section: ReaderTypographySection) {
+        switch section {
+        case .title, .header:
+            self = .chapterStart
+        case .body, .footer:
+            self = .readingAnchor
+        }
+    }
+
+    var prioritizesChapterStart: Bool {
+        self == .chapterStart
+    }
+}
+
+struct ReaderPreviewColorSignature: Equatable, Hashable, Sendable {
+    let r: Int
+    let g: Int
+    let b: Int
+    let a: Int
+    let themeID: String
+
+    init(color: UIColor, themeID: String) {
+        var rf: CGFloat = 0
+        var gf: CGFloat = 0
+        var bf: CGFloat = 0
+        var af: CGFloat = 0
+        if color.getRed(&rf, green: &gf, blue: &bf, alpha: &af) {
+            self.r = Int((rf * 1000).rounded())
+            self.g = Int((gf * 1000).rounded())
+            self.b = Int((bf * 1000).rounded())
+            self.a = Int((af * 1000).rounded())
+        } else {
+            var white: CGFloat = 0
+            if color.getWhite(&white, alpha: &af) {
+                let w = Int((white * 1000).rounded())
+                self.r = w
+                self.g = w
+                self.b = w
+                self.a = Int((af * 1000).rounded())
+            } else {
+                self.r = -1
+                self.g = -1
+                self.b = -1
+                self.a = -1
+            }
+        }
+        self.themeID = themeID
+    }
+}
+
+/// Tier 1 key: changes here require rebuilding `NSAttributedString` and/or chapter title text, then preview slicing.
+struct ReaderPreviewTypographyTextKey: Equatable, Hashable, Sendable {
+    let fontName: String
+    let fontSize: Double
+    let fontWeight: Double
+    let lineSpacing: Double
+    let paragraphSpacing: Double
+    let wordSpacing: Double
+    let headIndentCharacters: Double
+    let alignmentRaw: Int
+    let typesetStyleRaw: Int
+    let titleAlignmentRaw: Int
+    let titleFontSizeOffset: Double
+    let titleFontWeight: Double
+    let titleLineSpacing: Double
+    let titleParagraphSpacing: Double
+    let titleWordSpacing: Double
+    let dialogueHighlight: ReaderDialogueHighlightSettings
+    let textColor: ReaderPreviewColorSignature
+    let chapterTitle: String
+    let contentTitle: String
+    let bodyText: String
+    let mediaHTML: String
+
+    init(draft: ReaderLayoutPreferences, context: ReaderLivePreviewContext) {
+        self.fontName = draft.fontName
+        self.fontSize = draft.fontSize
+        self.fontWeight = draft.fontWeight
+        self.lineSpacing = draft.lineSpacing
+        self.paragraphSpacing = draft.paragraphSpacing
+        self.wordSpacing = draft.wordSpacing
+        self.headIndentCharacters = draft.headIndentCharacters
+        self.alignmentRaw = draft.alignmentRaw
+        self.typesetStyleRaw = draft.typesetStyleRaw
+        self.titleAlignmentRaw = draft.titleAlignmentRaw
+        self.titleFontSizeOffset = draft.titleFontSizeOffset
+        self.titleFontWeight = draft.titleFontWeight
+        self.titleLineSpacing = draft.titleLineSpacing
+        self.titleParagraphSpacing = draft.titleParagraphSpacing
+        self.titleWordSpacing = draft.titleWordSpacing
+        self.dialogueHighlight = context.dialogueHighlight
+        self.textColor = ReaderPreviewColorSignature(
+            color: UIColor(context.theme.textColor),
+            themeID: context.theme.id
+        )
+        self.chapterTitle = context.chapterTitle
+        self.contentTitle = context.contentTitle ?? ""
+        self.bodyText = context.bodyText
+        self.mediaHTML = context.mediaHTML ?? ""
+    }
+}
+
+/// Tier 2 key: changes here recompute `ReaderViewportLayout` and only re-slice if body/column geometry or slice coverage changed.
+struct ReaderPreviewViewportGeometryKey: Equatable, Hashable, Sendable {
+    let viewportWidthHalfPt: Int
+    let viewportHeightHalfPt: Int
+    let safeTopHalfPt: Int
+    let safeBottomHalfPt: Int
+    let safeLeftHalfPt: Int
+    let safeRightHalfPt: Int
+    let horizontalPadding: Double
+    let topMargin: Double
+    let bottomMargin: Double
+    let widgetTitleTop: Double
+    let widgetBottom: Double
+    let effectiveWidgetTitleLeft: Double
+    let effectiveWidgetLeft: Double
+    let effectiveWidgetRight: Double
+    let showChapterTitle: Bool
+    let showChapterProgress: Bool
+    let showBookProgress: Bool
+    let showTime: Bool
+    let showBatteryView: Bool
+    let showBatteryLabel: Bool
+    let headerFontSize: Double
+    let footerFontSize: Double
+    let allowsDoubleColumn: Bool
+    let turnPageType: Int
+    let focusMode: ReaderPreviewFocusMode
+
+    var isScrollMode: Bool {
+        turnPageType == 3
+    }
+
+    init(
+        draft: ReaderLayoutPreferences,
+        context: ReaderLivePreviewContext,
+        referenceSize: CGSize,
+        activeSection: ReaderTypographySection
+    ) {
+        self.viewportWidthHalfPt = Int((referenceSize.width * 2).rounded())
+        self.viewportHeightHalfPt = Int((referenceSize.height * 2).rounded())
+        self.safeTopHalfPt = Int((context.referenceSafeAreaInsets.top * 2).rounded())
+        self.safeBottomHalfPt = Int((context.referenceSafeAreaInsets.bottom * 2).rounded())
+        self.safeLeftHalfPt = Int((context.referenceSafeAreaInsets.left * 2).rounded())
+        self.safeRightHalfPt = Int((context.referenceSafeAreaInsets.right * 2).rounded())
+        self.horizontalPadding = draft.horizontalPadding
+        self.topMargin = draft.topMargin
+        self.bottomMargin = draft.bottomMargin
+        self.widgetTitleTop = draft.widgetTitleTop
+        self.widgetBottom = draft.widgetBottom
+        self.effectiveWidgetTitleLeft = draft.effectiveWidgetTitleLeft
+        self.effectiveWidgetLeft = draft.effectiveWidgetLeft
+        self.effectiveWidgetRight = draft.effectiveWidgetRight
+        self.showChapterTitle = draft.showChapterTitle
+        self.showChapterProgress = draft.showChapterProgress
+        self.showBookProgress = draft.showBookProgress
+        self.showTime = draft.showTime
+        self.showBatteryView = draft.showBatteryView
+        self.showBatteryLabel = draft.showBatteryLabel
+        self.headerFontSize = draft.headerFontSize
+        self.footerFontSize = draft.footerFontSize
+        self.allowsDoubleColumn = context.allowsDoubleColumn
+        self.turnPageType = context.turnPageType
+        self.focusMode = ReaderPreviewFocusMode(section: activeSection)
+    }
+}
+
+struct ReaderLivePreviewRenderState: Equatable {
+    let textKey: ReaderPreviewTypographyTextKey
+    let geometryKey: ReaderPreviewViewportGeometryKey
+    let viewportLayout: ReaderViewportLayout
+    let isPartial: Bool
+    let maxSlicedUTF16Offset: Int
+}
+
+enum ReaderLivePreviewInvalidationAction: Equatable {
+    /// Only overlay/chrome properties changed (or widget/toggle tweaks that kept body & column geometry intact).
+    /// Apply `viewportLayout` synchronously on MainActor with zero typesetting and zero background task.
+    case overlayOnly(viewportLayout: ReaderViewportLayout)
+    /// Body container / column geometry or required slice coverage changed while text typography is unchanged.
+    /// Re-slice on background task reusing the cached `NSAttributedString`.
+    case resliceOnly(viewportLayout: ReaderViewportLayout)
+    /// Text typography, chapter content, dialogue highlight, or text color changed (or refined/media width changed).
+    /// Rebuild `NSAttributedString` and slice on background task.
+    case fullRebuild(viewportLayout: ReaderViewportLayout)
+}
+
+/// Pure, testable invalidation planner distinguishing overlay-only vs geometry-only vs full-text rebuilds.
+struct ReaderLivePreviewInvalidationPlanner {
+    /// Returns the slice coverage guaranteed by a newly scheduled background render task
+    /// for `(context, focusMode)`. Chapter-start tasks only promise page 0 (offset 0),
+    /// whereas reading-anchor tasks promise slicing past `context.textOffset`.
+    private static func promisedCoverage(
+        for context: ReaderLivePreviewContext,
+        focusMode: ReaderPreviewFocusMode
+    ) -> (isPartial: Bool, maxSlicedUTF16Offset: Int) {
+        let totalUTF16 = context.bodyText.utf16.count
+        guard totalUTF16 > 0 else {
+            return (isPartial: false, maxSlicedUTF16Offset: 0)
+        }
+        if focusMode.prioritizesChapterStart {
+            return (isPartial: true, maxSlicedUTF16Offset: 1)
+        }
+        let clampedTarget = min(max(0, context.textOffset), totalUTF16 - 1)
+        let exclusiveEnd = clampedTarget + 1
+        return (isPartial: exclusiveEnd < totalUTF16, maxSlicedUTF16Offset: exclusiveEnd)
+    }
+
+    static func plan(
+        previous: ReaderLivePreviewRenderState?,
+        draft: ReaderLayoutPreferences,
+        context: ReaderLivePreviewContext,
+        referenceSize: CGSize,
+        activeSection: ReaderTypographySection
+    ) -> (action: ReaderLivePreviewInvalidationAction, nextState: ReaderLivePreviewRenderState) {
+        let nextTextKey = ReaderPreviewTypographyTextKey(draft: draft, context: context)
+        let nextGeometryKey = ReaderPreviewViewportGeometryKey(
+            draft: draft,
+            context: context,
+            referenceSize: referenceSize,
+            activeSection: activeSection
+        )
+        let nextLayout = ReaderViewportLayout.make(
+            for: draft,
+            bounds: CGRect(origin: .zero, size: referenceSize),
+            safeAreaInsets: context.referenceSafeAreaInsets,
+            allowsDoubleColumn: context.allowsDoubleColumn,
+            isScroll: context.turnPageType == 3
+        )
+        let promised = promisedCoverage(for: context, focusMode: nextGeometryKey.focusMode)
+
+        guard let previous else {
+            let nextState = ReaderLivePreviewRenderState(
+                textKey: nextTextKey,
+                geometryKey: nextGeometryKey,
+                viewportLayout: nextLayout,
+                isPartial: promised.isPartial,
+                maxSlicedUTF16Offset: promised.maxSlicedUTF16Offset
+            )
+            return (.fullRebuild(viewportLayout: nextLayout), nextState)
+        }
+
+        if previous.textKey != nextTextKey {
+            let nextState = ReaderLivePreviewRenderState(
+                textKey: nextTextKey,
+                geometryKey: nextGeometryKey,
+                viewportLayout: nextLayout,
+                isPartial: promised.isPartial,
+                maxSlicedUTF16Offset: promised.maxSlicedUTF16Offset
+            )
+            return (.fullRebuild(viewportLayout: nextLayout), nextState)
+        }
+
+        let prevCol = previous.viewportLayout.columnSize
+        let nextCol = nextLayout.columnSize
+        let columnWidthChanged = abs(prevCol.width - nextCol.width) > 0.01
+        let columnHeightChanged = abs(prevCol.height - nextCol.height) > 0.01
+        let doubleColumnChanged = previous.viewportLayout.isDoubleColumn != nextLayout.isDoubleColumn
+        let scrollModeChanged = previous.geometryKey.isScrollMode != nextGeometryKey.isScrollMode
+        let totalUTF16 = context.bodyText.utf16.count
+        let clampedTarget = totalUTF16 > 0 ? min(max(0, context.textOffset), totalUTF16 - 1) : 0
+        let needsFurtherSlicing = totalUTF16 > 0
+            && previous.isPartial
+            && !nextGeometryKey.focusMode.prioritizesChapterStart
+            && clampedTarget >= previous.maxSlicedUTF16Offset
+
+        let needsReslice = columnWidthChanged
+            || columnHeightChanged
+            || doubleColumnChanged
+            || scrollModeChanged
+            || needsFurtherSlicing
+
+        if !needsReslice {
+            let nextState = ReaderLivePreviewRenderState(
+                textKey: nextTextKey,
+                geometryKey: nextGeometryKey,
+                viewportLayout: nextLayout,
+                isPartial: previous.isPartial,
+                maxSlicedUTF16Offset: previous.maxSlicedUTF16Offset
+            )
+            return (.overlayOnly(viewportLayout: nextLayout), nextState)
+        }
+
+        let canReuse = MTSKReaderTypesettingPipeline.canReuseAttributedString(
+            typesetStyle: draft.typesetStyle,
+            hasMediaHTML: !(context.mediaHTML ?? "").isEmpty,
+            previousColumnSize: prevCol,
+            nextColumnSize: nextCol
+        )
+        let nextState = ReaderLivePreviewRenderState(
+            textKey: nextTextKey,
+            geometryKey: nextGeometryKey,
+            viewportLayout: nextLayout,
+            isPartial: promised.isPartial,
+            maxSlicedUTF16Offset: promised.maxSlicedUTF16Offset
+        )
+        if canReuse {
+            return (.resliceOnly(viewportLayout: nextLayout), nextState)
+        } else {
+            return (.fullRebuild(viewportLayout: nextLayout), nextState)
+        }
+    }
+}
+
+// MARK: - Live Preview View
+
+struct ReaderLivePreviewView: View {
+    let context: ReaderLivePreviewContext
+    let draft: ReaderLayoutPreferences
+    let activeSection: ReaderTypographySection
+    let mode: ReaderLivePreviewMode
+    let activeGuide: ReaderPreviewGuideKind?
+    let appearanceLibrary: ReaderAppearanceLibrary
+
+    @Environment(\.windowMetrics) private var windowMetrics
+
+    @State private var renderedOutput: MTSKReaderTypesettingOutput?
+    @State private var committedRenderState: ReaderLivePreviewRenderState?
+    @State private var inFlightRenderState: ReaderLivePreviewRenderState?
+    @State private var latestOverlayLayout: ReaderViewportLayout?
+    @State private var latestRequestID: UInt64 = 0
+    @State private var lastBackgroundScheduleNs: UInt64 = 0
+    @State private var renderTask: Task<Void, Never>?
+    @State private var userPanOffset: CGSize = .zero
+    @GestureState private var activeDragTranslation: CGSize = .zero
+
+    private static let burstWindowNs: UInt64 = 120_000_000
+    private static let coalesceDebounceNs: UInt64 = 40_000_000
+
+    private var referenceSize: CGSize {
+        ReaderLivePreviewContext.resolvedReferenceSize(
+            context.referenceViewportSize,
+            fallback: windowMetrics.size
+        )
+    }
+
+    private var inputTrigger: PreviewInputTrigger {
+        PreviewInputTrigger(
+            textKey: ReaderPreviewTypographyTextKey(draft: draft, context: context),
+            geometryKey: ReaderPreviewViewportGeometryKey(
+                draft: draft,
+                context: context,
+                referenceSize: referenceSize,
+                activeSection: activeSection
+            ),
+            headerFontWeight: draft.headerFontWeight,
+            footerFontWeight: draft.footerFontWeight,
+            textOffset: context.textOffset
+        )
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let containerSize = geometry.size
+            ZStack {
+                previewBackdrop
+
+                if let output = renderedOutput {
+                    let resolvedPage = selectPage(from: output)
+                    let canvas = MTSKPreviewPageCanvasView(
+                        referenceSize: referenceSize,
+                        safeAreaInsets: context.referenceSafeAreaInsets,
+                        theme: context.theme,
+                        draft: draft,
+                        output: output,
+                        pageModel: resolvedPage.model,
+                        displayPageIndex: resolvedPage.pageIndex,
+                        displayTotalPages: resolvedPage.totalPages,
+                        bookProgress: context.bookProgress,
+                        activeGuide: activeGuide,
+                        appearanceLibrary: appearanceLibrary
+                    )
+                    .frame(width: referenceSize.width, height: referenceSize.height)
+
+                    if mode == .fitPage {
+                        let pad: CGFloat = 12
+                        let availW = max(1, containerSize.width - pad * 2)
+                        let availH = max(1, containerSize.height - pad * 2)
+                        let scale = min(availW / referenceSize.width, availH / referenceSize.height)
+                        canvas
+                            .scaleEffect(scale, anchor: .center)
+                            .frame(
+                                width: referenceSize.width * scale,
+                                height: referenceSize.height * scale
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                            )
+                            .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
+                    } else {
+                        let baseOffset = computeActualSizeOffset(
+                            containerSize: containerSize,
+                            output: output,
+                            pageModel: resolvedPage.model
+                        )
+                        let combinedOffset = clampedActualOffset(
+                            CGSize(
+                                width: baseOffset.width + userPanOffset.width + activeDragTranslation.width,
+                                height: baseOffset.height + userPanOffset.height + activeDragTranslation.height
+                            ),
+                            containerSize: containerSize
+                        )
+                        canvas
+                            .frame(width: containerSize.width, height: containerSize.height, alignment: .topLeading)
+                            .offset(combinedOffset)
+                            .clipped()
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 6)
+                                    .updating($activeDragTranslation) { value, state, _ in
+                                        state = value.translation
+                                    }
+                                    .onEnded { value in
+                                        let proposed = CGSize(
+                                            width: baseOffset.width + userPanOffset.width + value.translation.width,
+                                            height: baseOffset.height + userPanOffset.height + value.translation.height
+                                        )
+                                        let clamped = clampedActualOffset(proposed, containerSize: containerSize)
+                                        userPanOffset = CGSize(
+                                            width: clamped.width - baseOffset.width,
+                                            height: clamped.height - baseOffset.height
+                                        )
+                                    }
+                            )
+                    }
+                } else {
+                    context.theme.fallbackBackgroundColor
+                }
+
+                if context.isSampleContent {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Text("示例内容")
+                                .appChromeFont(size: 11, weight: .medium)
+                                .foregroundStyle(context.theme.textColor.opacity(0.78))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(context.theme.fallbackBackgroundColor.opacity(0.86))
+                                )
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .stroke(context.theme.textColor.opacity(0.18), lineWidth: 0.6)
+                                )
+                                .padding(8)
+                                .accessibilityIdentifier("reader.preview.sampleBadge")
+                        }
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .frame(width: containerSize.width, height: containerSize.height)
+            .clipped()
+        }
+        .onAppear {
+            handleInputChange()
+        }
+        .onChangeCompat(of: inputTrigger) { _ in
+            handleInputChange()
+        }
+        .onChangeCompat(of: activeSection) { _ in
+            userPanOffset = .zero
+        }
+        .onChangeCompat(of: activeGuide) { _ in
+            userPanOffset = .zero
+        }
+        .onChangeCompat(of: mode) { _ in
+            userPanOffset = .zero
+        }
+        .onDisappear {
+            renderTask?.cancel()
+            renderTask = nil
+            inFlightRenderState = nil
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(context.isSampleContent ? "排版实时预览，示例内容" : "排版实时预览")
+        .accessibilityIdentifier("reader.preview.canvas")
+    }
+
+    private var previewBackdrop: some View {
+        Group {
+            if mode == .fitPage {
+                Color.black.opacity(context.theme.isDark ? 0.35 : 0.10)
+            } else {
+                context.theme.fallbackBackgroundColor
+            }
+        }
+    }
+
+    private func handleInputChange() {
+        // If a background render is already in flight and the incoming edit is purely overlay-only
+        // relative to that in-flight state, apply the overlay layout immediately without cancelling.
+        if renderTask != nil, let inFlight = inFlightRenderState {
+            let probe = ReaderLivePreviewInvalidationPlanner.plan(
+                previous: inFlight,
+                draft: draft,
+                context: context,
+                referenceSize: referenceSize,
+                activeSection: activeSection
+            )
+            if case .overlayOnly(let nextLayout) = probe.action {
+                latestOverlayLayout = nextLayout
+                inFlightRenderState = probe.nextState
+                if let current = renderedOutput,
+                   abs(current.viewportLayout.columnSize.width - nextLayout.columnSize.width) <= 0.01,
+                   abs(current.viewportLayout.columnSize.height - nextLayout.columnSize.height) <= 0.01,
+                   current.viewportLayout.isDoubleColumn == nextLayout.isDoubleColumn {
+                    renderedOutput = current.updatingViewportLayout(nextLayout)
+                }
+                return
+            }
+        }
+
+        let planned = ReaderLivePreviewInvalidationPlanner.plan(
+            previous: committedRenderState,
+            draft: draft,
+            context: context,
+            referenceSize: referenceSize,
+            activeSection: activeSection
+        )
+
+        switch planned.action {
+        case .overlayOnly(let nextLayout):
+            if renderTask != nil {
+                renderTask?.cancel()
+                renderTask = nil
+                inFlightRenderState = nil
+                latestRequestID &+= 1
+            }
+            latestOverlayLayout = nextLayout
+            committedRenderState = planned.nextState
+            if let current = renderedOutput {
+                renderedOutput = current.updatingViewportLayout(nextLayout)
+            }
+
+        case .resliceOnly(let nextLayout):
+            scheduleBackgroundRender(
+                nextState: planned.nextState,
+                overlayLayout: nextLayout,
+                cachedAttributedString: renderedOutput?.attributedString
+            )
+
+        case .fullRebuild(let nextLayout):
+            scheduleBackgroundRender(
+                nextState: planned.nextState,
+                overlayLayout: nextLayout,
+                cachedAttributedString: nil
+            )
+        }
+    }
+
+    private func scheduleBackgroundRender(
+        nextState: ReaderLivePreviewRenderState,
+        overlayLayout: ReaderViewportLayout,
+        cachedAttributedString: NSAttributedString?
+    ) {
+        renderTask?.cancel()
+        latestRequestID &+= 1
+        let requestID = latestRequestID
+        latestOverlayLayout = overlayLayout
+        inFlightRenderState = nextState
+
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        let elapsedNs = nowNs >= lastBackgroundScheduleNs ? (nowNs - lastBackgroundScheduleNs) : UInt64.max
+        let shouldDebounce = renderedOutput != nil && elapsedNs <= Self.burstWindowNs
+        let debounceNs: UInt64 = shouldDebounce ? Self.coalesceDebounceNs : 0
+        lastBackgroundScheduleNs = nowNs
+
+        let config = makeTypesettingConfig()
+        let text = context.bodyText
+        let mediaHTML = context.mediaHTML ?? ""
+        let contentTitle = context.contentTitle ?? ""
+        let chapterTitle = context.chapterTitle
+        let targetOffset = context.textOffset
+        let prioritizeStart = nextState.geometryKey.focusMode.prioritizesChapterStart
+
+        renderTask = Task.detached(priority: .userInitiated) {
+            if debounceNs > 0 {
+                try? await Task.sleep(nanoseconds: debounceNs)
+                guard !Task.isCancelled else { return }
+            }
+            guard let output = MTSKReaderTypesettingPipeline.renderPreview(
+                text: text,
+                mediaHTML: mediaHTML,
+                contentTitle: contentTitle,
+                chapterTitle: chapterTitle,
+                config: config,
+                targetUTF16Offset: targetOffset,
+                prioritizeChapterStart: prioritizeStart,
+                cachedAttributedString: cachedAttributedString,
+                shouldCancel: { Task.isCancelled }
+            ) else {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard !Task.isCancelled, self.latestRequestID == requestID else { return }
+                let finalLayout = self.latestOverlayLayout ?? output.viewportLayout
+                let finalOutput = output.updatingViewportLayout(finalLayout)
+                self.renderedOutput = finalOutput
+                self.committedRenderState = ReaderLivePreviewRenderState(
+                    textKey: nextState.textKey,
+                    geometryKey: self.inFlightRenderState?.geometryKey ?? nextState.geometryKey,
+                    viewportLayout: finalLayout,
+                    isPartial: finalOutput.isPartial,
+                    maxSlicedUTF16Offset: finalOutput.maxSlicedUTF16Offset
+                )
+                self.inFlightRenderState = nil
+                self.renderTask = nil
+
+                let currentFocusMode = ReaderPreviewFocusMode(section: self.activeSection)
+                if !currentFocusMode.prioritizesChapterStart,
+                   !finalOutput.coversUTF16Offset(self.context.textOffset) {
+                    self.handleInputChange()
+                }
+            }
+        }
+    }
+
+    private func makeTypesettingConfig() -> MTSKReaderTypesettingConfig {
+        MTSKReaderTypesettingConfig(
+            fontName: draft.fontName,
+            fontSize: CGFloat(draft.fontSize),
+            lineSpacing: CGFloat(draft.lineSpacing),
+            alignmentRaw: draft.alignmentRaw,
+            typography: draft.typographySettings,
+            typesetStyle: draft.typesetStyle,
+            textColor: UIColor(context.theme.textColor),
+            dialogueHighlight: context.dialogueHighlight,
+            allowsDoubleColumn: context.allowsDoubleColumn,
+            turnPageType: context.turnPageType,
+            viewportBounds: CGRect(origin: .zero, size: referenceSize),
+            safeAreaInsets: context.referenceSafeAreaInsets,
+            horizontalPadding: CGFloat(draft.horizontalPadding),
+            topMargin: CGFloat(draft.topMargin),
+            bottomMargin: CGFloat(draft.bottomMargin),
+            widgetInsets: draft.widgetInsets,
+            pageInfoVisibility: draft.pageInfoVisibility
+        )
+    }
+
+    private struct ResolvedPreviewPage {
+        let model: MTSKPageViewModel?
+        let pageIndex: Int
+        let totalPages: Int
+    }
+
+    private func selectPage(from output: MTSKReaderTypesettingOutput) -> ResolvedPreviewPage {
+        let prioritizeStart = ReaderPreviewFocusMode(section: activeSection).prioritizesChapterStart
+        if !output.pageModels.isEmpty {
+            let targetIndex: Int
+            if prioritizeStart {
+                targetIndex = 0
+            } else {
+                targetIndex = MTSKReaderTypesettingPipeline.pageIndex(
+                    forUTF16Offset: context.textOffset,
+                    in: output.pageModels
+                )
+            }
+            let clamped = min(max(targetIndex, 0), output.pageModels.count - 1)
+            let displayTotal = (output.isPartial || context.isSampleContent)
+                ? max(context.totalPageCount, output.pageModels.count)
+                : output.pageModels.count
+            return ResolvedPreviewPage(
+                model: output.pageModels[clamped],
+                pageIndex: clamped,
+                totalPages: displayTotal
+            )
+        }
+
+        // Scroll mode: synthesize a page model from the matching text slice.
+        if !output.slices.isEmpty {
+            let sliceIndex: Int
+            if prioritizeStart {
+                sliceIndex = 0
+            } else {
+                sliceIndex = MTSKReaderTypesettingPipeline.pageIndex(
+                    forUTF16Offset: context.textOffset,
+                    in: output.pageRanges
+                )
+            }
+            let clamped = min(max(sliceIndex, 0), output.slices.count - 1)
+            let slice = output.slices[clamped]
+            let displayTitle = ReaderInlineMedia.displayTitle(
+                contentTitle: context.contentTitle ?? "",
+                chapterTitle: context.chapterTitle
+            )
+            let synthetic = MTSKPageViewModel(
+                chapterIndex: 0,
+                chapterTitle: displayTitle,
+                titleMediaSource: context.contentTitle ?? "",
+                pageIndex: clamped,
+                totalPages: output.slices.count,
+                attributedString: slice.attributedString,
+                sourceUTF16Range: slice.sourceUTF16Range,
+                titleBlock: clamped == 0 ? output.titleBlock : nil
+            )
+            let displayTotal = (output.isPartial || context.isSampleContent)
+                ? max(context.totalPageCount, output.slices.count)
+                : output.slices.count
+            return ResolvedPreviewPage(model: synthetic, pageIndex: clamped, totalPages: displayTotal)
+        }
+
+        return ResolvedPreviewPage(
+            model: nil,
+            pageIndex: max(0, context.currentPageNumber - 1),
+            totalPages: max(1, context.totalPageCount)
+        )
+    }
+
+    private func computeActualSizeOffset(
+        containerSize: CGSize,
+        output: MTSKReaderTypesettingOutput,
+        pageModel: MTSKPageViewModel?
+    ) -> CGSize {
+        let layout = output.viewportLayout
+        let maxOffsetX = max(0, referenceSize.width - containerSize.width)
+        let offsetX: CGFloat = maxOffsetX > 0 ? -(maxOffsetX / 2) : (containerSize.width - referenceSize.width) / 2
+
+        let maxScrollY = max(0, referenceSize.height - containerSize.height)
+        guard maxScrollY > 0 else {
+            return CGSize(width: offsetX, height: (containerSize.height - referenceSize.height) / 2)
+        }
+
+        let targetTopY: CGFloat
+        if activeGuide == .topMargin || activeGuide == .headerMargins || activeSection == .header {
+            targetTopY = 0
+        } else if activeGuide == .bottomMargin || activeGuide == .footerMargins || activeSection == .footer {
+            targetTopY = maxScrollY
+        } else if activeSection == .title {
+            let headingHeight = pageModel?.titleBlock?.height ?? 0
+            if activeGuide == .titleParagraphSpacing, headingHeight > 0 {
+                // Keep heading last line + first paragraph start centered in the preview viewport.
+                let junctionY = layout.body.minY + headingHeight
+                targetTopY = junctionY - containerSize.height * 0.48
+            } else {
+                targetTopY = max(0, layout.body.minY - 14)
+            }
+        } else {
+            // Body tab: focus around the current reading anchor within the page.
+            let anchorFraction = anchorFractionInPage(pageModel: pageModel)
+            let anchorY = layout.body.minY + layout.body.height * anchorFraction
+            targetTopY = anchorY - containerSize.height * 0.25
+        }
+
+        let clampedY = min(max(targetTopY, 0), maxScrollY)
+        return CGSize(width: offsetX, height: -clampedY)
+    }
+
+    private func anchorFractionInPage(pageModel: MTSKPageViewModel?) -> CGFloat {
+        guard let pageModel else { return 0 }
+        let range = pageModel.sourceUTF16Range
+        guard range.length > 0 else { return 0 }
+        let localOffset = max(0, min(context.textOffset - range.location, range.length))
+        return CGFloat(localOffset) / CGFloat(range.length)
+    }
+
+    private func clampedActualOffset(_ proposed: CGSize, containerSize: CGSize) -> CGSize {
+        let minX: CGFloat
+        let maxX: CGFloat
+        if referenceSize.width > containerSize.width {
+            minX = containerSize.width - referenceSize.width
+            maxX = 0
+        } else {
+            let centered = (containerSize.width - referenceSize.width) / 2
+            minX = centered
+            maxX = centered
+        }
+
+        let minY: CGFloat
+        let maxY: CGFloat
+        if referenceSize.height > containerSize.height {
+            minY = containerSize.height - referenceSize.height
+            maxY = 0
+        } else {
+            let centered = (containerSize.height - referenceSize.height) / 2
+            minY = centered
+            maxY = centered
+        }
+
+        return CGSize(
+            width: min(max(proposed.width, minX), maxX),
+            height: min(max(proposed.height, minY), maxY)
+        )
+    }
+}
+
+private struct PreviewInputTrigger: Equatable {
+    let textKey: ReaderPreviewTypographyTextKey
+    let geometryKey: ReaderPreviewViewportGeometryKey
+    let headerFontWeight: Double
+    let footerFontWeight: Double
+    let textOffset: Int
+}
+
+// MARK: - Fullscreen Preview Overlay
+
+struct ReaderFullscreenPreviewOverlay: View {
+    let context: ReaderLivePreviewContext
+    let draft: ReaderLayoutPreferences
+    let activeSection: ReaderTypographySection
+    let appearanceLibrary: ReaderAppearanceLibrary
+    let onDismiss: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            context.theme.fallbackBackgroundColor
+                .ignoresSafeArea()
+
+            ReaderLivePreviewView(
+                context: context,
+                draft: draft,
+                activeSection: activeSection,
+                mode: .fitPage,
+                activeGuide: nil,
+                appearanceLibrary: appearanceLibrary
+            )
+            .ignoresSafeArea()
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onDismiss()
+            }
+
+            Button {
+                AppHaptics.light()
+                onDismiss()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                        .appChromeFont(size: 12, weight: .semibold)
+                    Text("返回编辑")
+                        .appChromeFont(size: 14, weight: .semibold)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.black.opacity(0.68))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
+                )
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 12)
+            .padding(.trailing, 16)
+            .accessibilityLabel("返回编辑")
+            .accessibilityIdentifier("reader.preview.fullscreenDismiss")
+        }
+        .transition(.opacity)
+    }
+}
+
+// MARK: - Full Reference Page Canvas
+
+private struct MTSKPreviewPageCanvasView: View {
+    let referenceSize: CGSize
+    let safeAreaInsets: UIEdgeInsets
+    let theme: ReaderThemeOption
+    let draft: ReaderLayoutPreferences
+    let output: MTSKReaderTypesettingOutput
+    let pageModel: MTSKPageViewModel?
+    let displayPageIndex: Int
+    let displayTotalPages: Int
+    let bookProgress: Double
+    let activeGuide: ReaderPreviewGuideKind?
+    let appearanceLibrary: ReaderAppearanceLibrary
+
+    private var previewSnapshot: ReaderPageInfoSnapshot {
+        ReaderPageInfoSnapshot(clockText: "09:41", batteryLevel: 0.8)
+    }
+
+    private var chapterPageText: String {
+        ReaderPageInfoText.chapterPage(pageIndex: displayPageIndex, totalPages: displayTotalPages)
+    }
+
+    private var bookProgressText: String {
+        let clamped = min(max(bookProgress.isFinite ? bookProgress : 0, 0), 1)
+        return clamped.formatted(.percent.precision(.fractionLength(1)))
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            // 1. Theme solid fallback + paper texture
+            theme.fallbackBackgroundColor
+            if let image = appearanceLibrary.image(for: theme) {
+                ReaderBackgroundImage(
+                    image: Image(uiImage: image),
+                    style: theme.backgroundStyle ?? (theme.shouldTileImage ? .tile : .fill)
+                )
+                .opacity(theme.effectiveImageOpacity)
+            }
+
+            // 2. Real CoreText page canvas (chapter heading + left/right columns)
+            if let pageModel {
+                MTSKPreviewTextLayerView(
+                    layout: output.viewportLayout,
+                    pageModel: pageModel,
+                    textColor: UIColor(theme.textColor),
+                    subTextColor: UIColor(theme.subTextColor)
+                )
+                .frame(width: referenceSize.width, height: referenceSize.height)
+            }
+
+            // 3. Exact header & footer overlay
+            ReaderScrollPageInfoOverlay(
+                chapterTitle: pageModel?.chapterTitle ?? "",
+                chapterPageText: chapterPageText,
+                bookProgressText: bookProgressText,
+                visibility: draft.pageInfoVisibility,
+                widgetInsets: draft.widgetInsets,
+                snapshot: previewSnapshot,
+                safeAreaInsets: safeAreaInsets,
+                fontSize: CGFloat(draft.fontSize),
+                textColor: theme.subTextColor,
+                viewportLayout: output.viewportLayout,
+                ignoresSafeArea: false,
+                showsAccessibilityIdentifiers: false
+            )
+            .frame(width: referenceSize.width, height: referenceSize.height)
+
+            // 4. Transient margin / spacing guide overlay (only while actively adjusting)
+            if let activeGuide {
+                ReaderPreviewGuideOverlay(
+                    guide: activeGuide,
+                    referenceSize: referenceSize,
+                    safeAreaInsets: safeAreaInsets,
+                    layout: output.viewportLayout,
+                    draft: draft,
+                    titleBlock: pageModel?.titleBlock
+                )
+                .frame(width: referenceSize.width, height: referenceSize.height)
+                .allowsHitTesting(false)
+            }
+        }
+        .frame(width: referenceSize.width, height: referenceSize.height)
+        .clipped()
+    }
+}
+
+// MARK: - UIKit CoreText Layer (MTSKTextReadTV + Chapter Heading)
+
+private struct MTSKPreviewTextLayerView: UIViewRepresentable {
+    let layout: ReaderViewportLayout
+    let pageModel: MTSKPageViewModel
+    let textColor: UIColor
+    let subTextColor: UIColor
+
+    func makeUIView(context: Context) -> PreviewCanvasHostView {
+        PreviewCanvasHostView()
+    }
+
+    func updateUIView(_ view: PreviewCanvasHostView, context: Context) {
+        view.configure(
+            layout: layout,
+            pageModel: pageModel,
+            textColor: textColor,
+            subTextColor: subTextColor
+        )
+    }
+
+    final class PreviewCanvasHostView: UIView {
+        private let headingLabel = UILabel()
+        private let textViewL = MTSKTextReadTV()
+        private let textViewR = MTSKTextReadTV()
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .clear
+            isOpaque = false
+            isUserInteractionEnabled = false
+
+            headingLabel.numberOfLines = 0
+            headingLabel.isHidden = true
+            addSubview(headingLabel)
+
+            textViewL.isUserInteractionEnabled = false
+            addSubview(textViewL)
+
+            textViewR.isUserInteractionEnabled = false
+            textViewR.isHidden = true
+            addSubview(textViewR)
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        func configure(
+            layout: ReaderViewportLayout,
+            pageModel: MTSKPageViewModel,
+            textColor: UIColor,
+            subTextColor: UIColor
+        ) {
+            let columnSize = layout.columnSize
+            let headingHeight = min(pageModel.titleBlock?.height ?? 0, max(columnSize.height - 40, 0))
+
+            if let block = pageModel.titleBlock, headingHeight > 0 {
+                headingLabel.attributedText = block.attributedText
+                headingLabel.textColor = textColor
+                headingLabel.isHidden = false
+                headingLabel.frame = CGRect(
+                    x: layout.body.minX,
+                    y: layout.body.minY,
+                    width: columnSize.width,
+                    height: headingHeight
+                )
+            } else {
+                headingLabel.isHidden = true
+                headingLabel.attributedText = nil
+            }
+
+            textViewL.inlineMediaColor = subTextColor
+            textViewL.frame = CGRect(
+                x: layout.body.minX,
+                y: layout.body.minY + headingHeight,
+                width: columnSize.width,
+                height: max(0, columnSize.height - headingHeight)
+            )
+            textViewL.attributedString = pageModel.attributedString
+
+            if layout.isDoubleColumn, let rightText = pageModel.secondaryAttributedString {
+                textViewR.inlineMediaColor = subTextColor
+                textViewR.isHidden = false
+                textViewR.frame = textViewL.frame.offsetBy(
+                    dx: columnSize.width + ReaderViewportLayout.columnSpacing,
+                    dy: 0
+                )
+                textViewR.attributedString = rightText
+            } else {
+                textViewR.isHidden = true
+                textViewR.attributedString = nil
+                textViewR.frame = .zero
+            }
+        }
+    }
+}
+
+// MARK: - Transient Margin / Spacing Guide Overlay
+
+private struct ReaderPreviewGuideOverlay: View {
+    let guide: ReaderPreviewGuideKind
+    let referenceSize: CGSize
+    let safeAreaInsets: UIEdgeInsets
+    let layout: ReaderViewportLayout
+    let draft: ReaderLayoutPreferences
+    let titleBlock: MTSKChapterTitleBlock?
+
+    private let guideColor = Color(red: 0.90, green: 0.34, blue: 0.24)
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            switch guide {
+            case .topMargin:
+                let protected = ReaderViewportLayout.protectedInsets(
+                    safeAreaInsets: safeAreaInsets,
+                    widgetInsets: draft.widgetInsets,
+                    visibility: draft.pageInfoVisibility,
+                    isScroll: false,
+                    availableFooterWidth: layout.footer.width
+                )
+                let bandTop = protected.top
+                let bandHeight = max(0, layout.body.minY - bandTop)
+                Rectangle()
+                    .fill(guideColor.opacity(0.14))
+                    .frame(width: referenceSize.width, height: bandHeight)
+                    .offset(y: bandTop)
+                dashedHorizontalLine(y: bandTop)
+                dashedHorizontalLine(y: layout.body.minY)
+                guidePill("上边距 \(Int(draft.topMargin.rounded()))")
+                    .position(x: referenceSize.width / 2, y: max(bandTop + 14, layout.body.minY - max(bandHeight / 2, 14)))
+
+            case .bottomMargin:
+                let protected = ReaderViewportLayout.protectedInsets(
+                    safeAreaInsets: safeAreaInsets,
+                    widgetInsets: draft.widgetInsets,
+                    visibility: draft.pageInfoVisibility,
+                    isScroll: false,
+                    availableFooterWidth: layout.footer.width
+                )
+                let bandBottom = referenceSize.height - protected.bottom
+                let bandHeight = max(0, bandBottom - layout.body.maxY)
+                Rectangle()
+                    .fill(guideColor.opacity(0.14))
+                    .frame(width: referenceSize.width, height: bandHeight)
+                    .offset(y: layout.body.maxY)
+                dashedHorizontalLine(y: layout.body.maxY)
+                dashedHorizontalLine(y: bandBottom)
+                guidePill("下边距 \(Int(draft.bottomMargin.rounded()))")
+                    .position(x: referenceSize.width / 2, y: min(bandBottom - 14, layout.body.maxY + max(bandHeight / 2, 14)))
+
+            case .horizontalMargin:
+                let leftW = max(0, layout.body.minX)
+                let rightX = layout.body.maxX
+                let rightW = max(0, referenceSize.width - rightX)
+                Rectangle()
+                    .fill(guideColor.opacity(0.12))
+                    .frame(width: leftW, height: referenceSize.height)
+                Rectangle()
+                    .fill(guideColor.opacity(0.12))
+                    .frame(width: rightW, height: referenceSize.height)
+                    .offset(x: rightX)
+                dashedVerticalLine(x: layout.body.minX)
+                dashedVerticalLine(x: layout.body.maxX)
+                guidePill("左右边距 \(Int(draft.horizontalPadding.rounded()))")
+                    .position(x: referenceSize.width / 2, y: layout.body.minY + 24)
+
+            case .titleParagraphSpacing:
+                let headingHeight = min(titleBlock?.height ?? 0, max(layout.columnSize.height - 40, 0))
+                let bodyStartY = layout.body.minY + headingHeight
+                let textHeight: CGFloat = {
+                    guard let block = titleBlock else { return 0 }
+                    let rect = block.attributedText.boundingRect(
+                        with: CGSize(width: layout.columnSize.width, height: .greatestFiniteMagnitude),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading],
+                        context: nil
+                    )
+                    return min(ceil(rect.height), headingHeight)
+                }()
+                let gapTop = layout.body.minY + textHeight
+                let gapHeight = max(0, bodyStartY - gapTop)
+                Rectangle()
+                    .fill(guideColor.opacity(0.16))
+                    .frame(width: layout.columnSize.width, height: gapHeight)
+                    .offset(x: layout.body.minX, y: gapTop)
+                dashedHorizontalLine(y: gapTop)
+                dashedHorizontalLine(y: bodyStartY)
+                guidePill("标题段距 \(Int(draft.titleParagraphSpacing.rounded()))")
+                    .position(x: referenceSize.width / 2, y: gapTop + max(gapHeight / 2, 14))
+
+            case .headerMargins:
+                Rectangle()
+                    .stroke(guideColor.opacity(0.85), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .frame(width: max(1, layout.title.width), height: max(1, layout.title.height))
+                    .offset(x: layout.title.minX, y: layout.title.minY)
+                dashedHorizontalLine(y: layout.title.minY)
+                dashedVerticalLine(x: layout.title.minX)
+                guidePill("页眉 上 \(Int(draft.widgetTitleTop.rounded())) · 左 \(Int(draft.effectiveWidgetTitleLeft.rounded()))")
+                    .position(x: referenceSize.width / 2, y: layout.title.maxY + 18)
+
+            case .footerMargins:
+                Rectangle()
+                    .stroke(guideColor.opacity(0.85), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .frame(width: max(1, layout.footer.width), height: max(1, layout.footer.height))
+                    .offset(x: layout.footer.minX, y: layout.footer.minY)
+                dashedHorizontalLine(y: layout.footer.maxY)
+                dashedVerticalLine(x: layout.footer.minX)
+                dashedVerticalLine(x: layout.footer.maxX)
+                guidePill("页脚 下 \(Int(draft.widgetBottom.rounded())) · 左 \(Int(draft.effectiveWidgetLeft.rounded())) · 右 \(Int(draft.effectiveWidgetRight.rounded()))")
+                    .position(x: referenceSize.width / 2, y: max(20, layout.footer.minY - 18))
+            }
+        }
+    }
+
+    private func dashedHorizontalLine(y: CGFloat) -> some View {
+        Path { path in
+            path.move(to: CGPoint(x: 0, y: y))
+            path.addLine(to: CGPoint(x: referenceSize.width, y: y))
+        }
+        .stroke(guideColor.opacity(0.82), style: StrokeStyle(lineWidth: 1, dash: [5, 3]))
+    }
+
+    private func dashedVerticalLine(x: CGFloat) -> some View {
+        Path { path in
+            path.move(to: CGPoint(x: x, y: 0))
+            path.addLine(to: CGPoint(x: x, y: referenceSize.height))
+        }
+        .stroke(guideColor.opacity(0.82), style: StrokeStyle(lineWidth: 1, dash: [5, 3]))
+    }
+
+    private func guidePill(_ text: String) -> some View {
+        Text(text)
+            .appChromeFont(size: 11, weight: .semibold)
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(guideColor.opacity(0.92))
+            )
+    }
+}

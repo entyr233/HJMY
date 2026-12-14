@@ -15,6 +15,36 @@ struct AppTopBarTitleView: View {
     }
 }
 
+/// Resolves leading/trailing insets for `AppTopBar`'s center slot.
+/// Keeps true horizontal bar-centering whenever the symmetric span fits comfortably,
+/// and falls back to exact per-side safe insets when asymmetric actions would otherwise
+/// squeeze the center slot (e.g. a 3-segment Picker on a compact iPhone width).
+struct AppTopBarCenterInsets: Equatable, Sendable {
+    let leading: CGFloat
+    let trailing: CGFloat
+
+    static func resolve(
+        barWidth: CGFloat,
+        leadingWidth: CGFloat,
+        trailingWidth: CGFloat,
+        gap: CGFloat = AppSpacing.topBarActionGap,
+        minimumSymmetricCenterWidth: CGFloat = 180
+    ) -> AppTopBarCenterInsets {
+        let leftInset = leadingWidth > 0 ? leadingWidth + gap : 0
+        let rightInset = trailingWidth > 0 ? trailingWidth + gap : 0
+        let symmetricInset = max(leftInset, rightInset)
+        guard barWidth > 0 else {
+            return AppTopBarCenterInsets(leading: symmetricInset, trailing: symmetricInset)
+        }
+        let symmetricWidth = max(0, barWidth - symmetricInset * 2)
+        let asymmetricWidth = max(0, barWidth - leftInset - rightInset)
+        if symmetricWidth < minimumSymmetricCenterWidth && asymmetricWidth > symmetricWidth + 1 {
+            return AppTopBarCenterInsets(leading: leftInset, trailing: rightInset)
+        }
+        return AppTopBarCenterInsets(leading: symmetricInset, trailing: symmetricInset)
+    }
+}
+
 /// Shared top bar for feature surfaces that need custom leading, center, and trailing
 /// actions while retaining the app's unified navigation presentation.
 ///
@@ -28,6 +58,7 @@ struct AppTopBar<Leading: View, Center: View, Trailing: View>: View {
     private let showsDivider: Bool
     private let background: Color
 
+    @State private var barWidth: CGFloat = 0
     @State private var leadingWidth: CGFloat = 0
     @State private var trailingWidth: CGFloat = 0
 
@@ -109,6 +140,11 @@ struct AppTopBar<Leading: View, Center: View, Trailing: View>: View {
     }
 
     var body: some View {
+        let centerInsets = AppTopBarCenterInsets.resolve(
+            barWidth: barWidth,
+            leadingWidth: leadingWidth,
+            trailingWidth: trailingWidth
+        )
         HStack(spacing: AppSpacing.topBarActionGap) {
             leading
                 .background(SideWidthReader<LeadingWidthKey>())
@@ -116,10 +152,14 @@ struct AppTopBar<Leading: View, Center: View, Trailing: View>: View {
             trailing
                 .background(SideWidthReader<TrailingWidthKey>())
         }
+        .background(SideWidthReader<BarWidthKey>())
         .overlay(alignment: .center) {
             center
-                .padding(.horizontal, max(leadingWidth, trailingWidth) + AppSpacing.topBarActionGap)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.leading, centerInsets.leading)
+                .padding(.trailing, centerInsets.trailing)
         }
+        .onPreferenceChange(BarWidthKey.self) { barWidth = $0 }
         .onPreferenceChange(LeadingWidthKey.self) { leadingWidth = $0 }
         .onPreferenceChange(TrailingWidthKey.self) { trailingWidth = $0 }
         .frame(minHeight: AppControlMetrics.topBarMinimumHeight)
@@ -198,6 +238,13 @@ struct AppTopBarIconButton: View {
         .buttonStyle(AppPressableButtonStyle())
         .accessibilityLabel(accessibilityLabel)
         .optionalAccessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+private struct BarWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
