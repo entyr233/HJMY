@@ -562,6 +562,10 @@ struct LocalBookReaderView: View {
                     showsDoneButton: true,
                     allowsSourceSwitch: false,
                     allowsBookmark: false,
+                    onBackToInteraction: {
+                        showsSwipeGestureEditor = false
+                        open(.interaction)
+                    },
                     onShowTutorial: {
                         showsSwipeGestureEditor = false
                         tutorialPresented = true
@@ -570,11 +574,22 @@ struct LocalBookReaderView: View {
             }
         }
         .sheet(isPresented: $showsTapZoneEditor) {
-            ReaderTapZoneEditor()
+            ReaderTapZoneEditor(
+                onBackToInteraction: {
+                    showsTapZoneEditor = false
+                    open(.interaction)
+                }
+            )
         }
         .sheet(isPresented: $showsSelectionMenuEditor) {
             CompatibleNavigationRoot {
-                ReaderSelectionMenuEditorView(showsDoneButton: true)
+                ReaderSelectionMenuEditorView(
+                    showsDoneButton: true,
+                    onBackToInteraction: {
+                        showsSelectionMenuEditor = false
+                        open(.interaction)
+                    }
+                )
             }
         }
         .task(id: locationKey) {

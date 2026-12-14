@@ -776,6 +776,10 @@ private struct ReaderScreen: View {
             CompatibleNavigationRoot {
                 ReaderSwipeGestureEditor(
                     showsDoneButton: true,
+                    onBackToInteraction: {
+                        showsSwipeGestureEditor = false
+                        openPanel(.interaction)
+                    },
                     onShowTutorial: {
                         showsSwipeGestureEditor = false
                         openTutorialPanel()
@@ -784,11 +788,22 @@ private struct ReaderScreen: View {
             }
         }
         .sheet(isPresented: $showsTapZoneEditor) {
-            ReaderTapZoneEditor()
+            ReaderTapZoneEditor(
+                onBackToInteraction: {
+                    showsTapZoneEditor = false
+                    openPanel(.interaction)
+                }
+            )
         }
         .sheet(isPresented: $showsSelectionMenuEditor) {
             CompatibleNavigationRoot {
-                ReaderSelectionMenuEditorView(showsDoneButton: true)
+                ReaderSelectionMenuEditorView(
+                    showsDoneButton: true,
+                    onBackToInteraction: {
+                        showsSelectionMenuEditor = false
+                        openPanel(.interaction)
+                    }
+                )
             }
         }
         .sheet(item: $annotationController.activeNoteDraft) { draft in

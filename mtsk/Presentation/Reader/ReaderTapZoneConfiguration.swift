@@ -40,6 +40,7 @@ struct ReaderTapZoneConfiguration: Equatable {
 
 struct ReaderTapZoneEditor: View {
     @Environment(\.dismiss) private var dismiss
+    var onBackToInteraction: (() -> Void)? = nil
     @AppStorage(ReaderTapZoneConfiguration.key) private var stored = ReaderTapZoneConfiguration.standard
     @State private var showsMenuWarning = false
     private var configuration: ReaderTapZoneConfiguration { .init(rawValue: stored) }
@@ -75,7 +76,24 @@ struct ReaderTapZoneEditor: View {
             .padding()
             .navigationTitle("翻页区域")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if let onBackToInteraction {
+                        Button {
+                            dismiss()
+                            onBackToInteraction()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.backward")
+                                    .font(.system(size: 15, weight: .semibold))
+                                Text("交互")
+                            }
+                        }
+                        .accessibilityIdentifier("reader.tapZone.backToInteraction")
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
             .alert("请保留一个菜单区域", isPresented: $showsMenuWarning) { Button("知道了", role: .cancel) {} }
         }
     }

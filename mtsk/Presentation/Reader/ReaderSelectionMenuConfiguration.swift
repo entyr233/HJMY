@@ -222,6 +222,7 @@ public struct ReaderSelectionMenuConfiguration: Codable, Equatable, Sendable {
 struct ReaderSelectionMenuEditorView: View {
     @Environment(\.dismiss) private var dismiss
     var showsDoneButton: Bool = false
+    var onBackToInteraction: (() -> Void)? = nil
 
     @AppStorage(ReaderSelectionMenuConfiguration.storageKey) private var storedJSON = ""
     @State private var configuration: ReaderSelectionMenuConfiguration = .current()
@@ -325,6 +326,21 @@ struct ReaderSelectionMenuEditorView: View {
         .navigationTitle("选字工具栏")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                if let onBackToInteraction {
+                    Button {
+                        dismiss()
+                        onBackToInteraction()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.backward")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text("交互")
+                        }
+                    }
+                    .accessibilityIdentifier("reader.selectionMenu.backToInteraction")
+                }
+            }
             ToolbarItem(placement: .confirmationAction) {
                 if showsDoneButton {
                     Button("完成") { dismiss() }

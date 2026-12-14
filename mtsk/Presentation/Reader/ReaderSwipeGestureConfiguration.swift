@@ -497,6 +497,7 @@ struct ReaderSwipeGestureEditor: View {
     var showsDoneButton: Bool = false
     var allowsSourceSwitch: Bool = true
     var allowsBookmark: Bool = true
+    var onBackToInteraction: (() -> Void)? = nil
     var onShowTutorial: (() -> Void)? = nil
 
     @AppStorage(ReaderSwipeDirection.up.storageKey) private var upActionRaw = ReaderSwipeGestureAction.none.rawValue
@@ -554,6 +555,21 @@ struct ReaderSwipeGestureEditor: View {
         .navigationTitle("手势操作")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                if let onBackToInteraction {
+                    Button {
+                        dismiss()
+                        onBackToInteraction()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.backward")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text("交互")
+                        }
+                    }
+                    .accessibilityIdentifier("reader.swipeGesture.backToInteraction")
+                }
+            }
             ToolbarItem(placement: .confirmationAction) {
                 if showsDoneButton {
                     Button("完成") { dismiss() }
