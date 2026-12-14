@@ -232,6 +232,10 @@ public final class ReaderSelectionMenuBar: UIView {
             self.currentColor = item.color
         }
         rebuildButtons()
+        guard !actionsRow.arrangedSubviews.isEmpty || !styleScrollView.isHidden else {
+            dismiss()
+            return
+        }
         if superview !== containerView {
             removeFromSuperview()
             containerView.addSubview(self)

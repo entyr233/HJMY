@@ -1,4 +1,36 @@
+import Foundation
 import SwiftUI
+
+/// 长按选字开关的统一存储键与试用版旧键一次性迁移工具。
+public enum ReaderLongPressSelectionPreference {
+    /// 与阅读引擎（`MTSKReadPageViewController` / `MTSKReadScrollContainer`）及备份白名单一致的唯一生效键。
+    public static let storageKey = "tr_useLongPress"
+    /// 试用版交互面板曾误写入的旧键，仅用于一次性迁移后清理，避免后续分叉。
+    public static let legacyTrialStorageKey = "reader.interaction.longPressSelectText"
+    /// 保持既有 UI 与无障碍测试兼容的开关标识符。
+    public static let toggleAccessibilityIdentifier = "reader.interaction.longPressSelectText"
+
+    public static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: storageKey) as? Bool ?? true
+    }
+
+    /// 一次性将试用版写入的 `reader.interaction.longPressSelectText` 合并回 `tr_useLongPress` 并删除试用键。
+    /// - Returns: 本次调用是否检测到并清理了试用键。
+    @discardableResult
+    public static func migrateLegacyTrialKeyIfNeeded(defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.object(forKey: legacyTrialStorageKey) != nil else {
+            return false
+        }
+        if let trialValue = defaults.object(forKey: legacyTrialStorageKey) as? Bool {
+            let existingCanonical = defaults.object(forKey: storageKey) as? Bool
+            if existingCanonical == nil || existingCanonical != trialValue {
+                defaults.set(trialValue, forKey: storageKey)
+            }
+        }
+        defaults.removeObject(forKey: legacyTrialStorageKey)
+        return true
+    }
+}
 
 /// 交互面板与交互设置页共用的右上角「？」菜单：聚合阅读手势说明与「显示阅读提示按钮」开关。
 struct ReaderInteractionHelpMenu: View {
@@ -87,7 +119,7 @@ struct ReaderInteractionPanelView: View {
     @AppStorage(ReaderSwipeGestureConfiguration.hintEnabledStorageKey) private var showSwipeHint = true
     @AppStorage("tr_turnPageType") private var turnPageType = 0
     @AppStorage(ReaderTapZoneConfiguration.key) private var storedTapZones = ReaderTapZoneConfiguration.standard
-    @AppStorage("reader.interaction.longPressSelectText") private var longPressSelectText = true
+    @AppStorage(ReaderLongPressSelectionPreference.storageKey) private var longPressSelectText = true
     @AppStorage(ReaderSelectionMenuConfiguration.storageKey) private var storedSelectionMenuJSON = ""
 
     private var availableActions: [ReaderSwipeGestureAction] {
@@ -134,7 +166,7 @@ struct ReaderInteractionPanelView: View {
 
     private var enabledSelectionMenuCount: Int {
         let config = ReaderSelectionMenuConfiguration.decoded(from: storedSelectionMenuJSON)
-        return config.enabledItems.filter { supportedSelectionItems.contains($0) }.count
+        return config.resolvedItems(for: .newSelection, supportedItems: supportedSelectionItems).count
     }
 
     private var usesSingleColumnGrid: Bool {
@@ -425,7 +457,7 @@ struct ReaderInteractionPanelView: View {
             .toggleStyle(.switch)
             .tint(accentColor)
             .frame(minHeight: 46)
-            .accessibilityIdentifier("reader.interaction.longPressSelectText")
+            .accessibilityIdentifier(ReaderLongPressSelectionPreference.toggleAccessibilityIdentifier)
 
             if longPressSelectText {
                 Rectangle()
@@ -501,6 +533,12 @@ struct ReaderInteractionPanelView: View {
     }
 
     private func normalizeLegacyStoredValues() {
+        if ReaderLongPressSelectionPreference.migrateLegacyTrialKeyIfNeeded() {
+            let migrated = ReaderLongPressSelectionPreference.isEnabled()
+            if longPressSelectText != migrated {
+                longPressSelectText = migrated
+            }
+        }
         let bindings: [Binding<String>] = [$upActionRaw, $downActionRaw, $leftActionRaw, $rightActionRaw]
         for binding in bindings {
             let resolved = ReaderSwipeGestureConfiguration.resolvedAction(from: binding.wrappedValue).rawValue

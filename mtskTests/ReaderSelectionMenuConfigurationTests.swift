@@ -206,4 +206,220 @@ final class ReaderSelectionMenuConfigurationTests: XCTestCase {
             .string
         )
     }
+
+    func testLocalSelectionMenuFallsBackToCopyWithoutMutatingGlobalConfig() {
+        var onlySearch = ReaderSelectionMenuConfiguration.default
+        // 把「搜索」移到首位并仅启用「搜索」，验证兜底不破坏全局排序与开关
+        onlySearch.move(fromOffsets: IndexSet(integer: 8), toOffset: 0)
+        for item in ReaderSelectionMenuItem.allCases where item != .searchInBook {
+            XCTAssertTrue(onlySearch.setEnabled(false, for: item))
+        }
+        let originalEntries = onlySearch.entries
+        let originalEnabled = onlySearch.enabledItems
+        XCTAssertEqual(originalEnabled, [.searchInBook])
+
+        var localTextSupported = Set(ReaderSelectionMenuItem.allCases)
+        localTextSupported.remove(.searchInBook)
+
+        XCTAssertEqual(
+            onlySearch.resolvedItems(for: .newSelection, supportedItems: localTextSupported),
+            [.copy]
+        )
+        XCTAssertTrue(onlySearch.usesFallbackForNewSelection(supportedItems: localTextSupported))
+        XCTAssertEqual(onlySearch.entries, originalEntries)
+        XCTAssertEqual(onlySearch.enabledItems, originalEnabled)
+        XCTAssertEqual(onlySearch.resolvedItems(for: .newSelection), [.searchInBook])
+        XCTAssertFalse(onlySearch.usesFallbackForNewSelection())
+
+        // 本地 PDF 同时剔除「搜索」与「净化」时，仅开启这两项也应临时提供「复制」
+        var onlySearchAndFilter = ReaderSelectionMenuConfiguration.default
+        for item in ReaderSelectionMenuItem.allCases where item != .searchInBook && item != .filterContent {
+            XCTAssertTrue(onlySearchAndFilter.setEnabled(false, for: item))
+        }
+        let originalPDFEntries = onlySearchAndFilter.entries
+        var localPDFSupported = localTextSupported
+        localPDFSupported.remove(.filterContent)
+
+        XCTAssertEqual(
+            onlySearchAndFilter.resolvedItems(for: .newSelection, supportedItems: localPDFSupported),
+            [.copy]
+        )
+        XCTAssertTrue(onlySearchAndFilter.usesFallbackForNewSelection(supportedItems: localPDFSupported))
+        XCTAssertEqual(onlySearchAndFilter.entries, originalPDFEntries)
+        XCTAssertEqual(onlySearchAndFilter.enabledItems, [.filterContent, .searchInBook])
+
+        // 若受限环境连「复制」也不支持，则按默认顺序稳定回退到首个支持项；空支持集返回空数组
+        let nonCopySupported: Set<ReaderSelectionMenuItem> = [.lookupDictionary, .share]
+        XCTAssertEqual(
+            onlySearch.resolvedItems(for: .newSelection, supportedItems: nonCopySupported),
+            [.share]
+        )
+        XCTAssertTrue(onlySearch.usesFallbackForNewSelection(supportedItems: nonCopySupported))
+        XCTAssertEqual(
+            onlySearch.resolvedItems(for: .newSelection, supportedItems: []),
+            []
+        )
+        XCTAssertFalse(onlySearch.usesFallbackForNewSelection(supportedItems: []))
+
+        // 已有划线模式已有固定「删划线」与样式条，不应额外注入「复制」
+        let annotation = ReaderTextAnnotationItem(
+            id: "ann-local-fallback",
+            chapterID: "ch-1",
+            chapterIndex: 0,
+            range: NSRange(location: 0, length: 4),
+            style: .wave,
+            color: .terracotta,
+            hasNote: false
+        )
+        XCTAssertEqual(
+            onlySearch.resolvedItems(for: .existingAnnotation(annotation), supportedItems: localTextSupported),
+            []
+        )
+        XCTAssertEqual(
+            onlySearchAndFilter.resolvedItems(for: .existingAnnotation(annotation), supportedItems: localPDFSupported),
+            []
+        )
+    }
+
+    @MainActor
+    func testSelectionMenuBarLocalFallbackAndExistingAnnotationBehavior() {
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let anchor = CGRect(x: 80, y: 260, width: 160, height: 24)
+        let bar = ReaderSelectionMenuBar()
+
+        var onlySearch = ReaderSelectionMenuConfiguration.default
+        for item in ReaderSelectionMenuItem.allCases where item != .searchInBook {
+            onlySearch.setEnabled(false, for: item)
+        }
+        var localTextSupported = Set(ReaderSelectionMenuItem.allCases)
+        localTextSupported.remove(.searchInBook)
+
+        // 本地 TXT/EPUB 仅启用「搜索」：新选区菜单栏临时提供「复制」
+        bar.present(
+            mode: .newSelection,
+            around: anchor,
+            in: container,
+            safeAreaInsets: .zero,
+            configuration: onlySearch,
+            supportedItems: localTextSupported
+        )
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertEqual(bar.renderedActionIdentifiers, ["reader.selection.copy"])
+        XCTAssertTrue(bar.isStyleRowHidden)
+
+        // 本地 PDF 仅启用「搜索」+「净化」：新选区菜单栏临时提供「复制」
+        var onlySearchAndFilter = ReaderSelectionMenuConfiguration.default
+        for item in ReaderSelectionMenuItem.allCases where item != .searchInBook && item != .filterContent {
+            onlySearchAndFilter.setEnabled(false, for: item)
+        }
+        var localPDFSupported = localTextSupported
+        localPDFSupported.remove(.filterContent)
+        bar.present(
+            mode: .newSelection,
+            around: anchor,
+            in: container,
+            safeAreaInsets: .zero,
+            configuration: onlySearchAndFilter,
+            supportedItems: localPDFSupported
+        )
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertEqual(bar.renderedActionIdentifiers, ["reader.selection.copy"])
+        XCTAssertTrue(bar.isStyleRowHidden)
+
+        // 已有划线模式：即使所有启用项均在当前场景不可用，仍保留「删划线」与样式条
+        let annotation = ReaderTextAnnotationItem(
+            id: "ann-local-1",
+            chapterID: "ch-1",
+            chapterIndex: 0,
+            range: NSRange(location: 1, length: 5),
+            style: .underline,
+            color: .sage,
+            hasNote: false
+        )
+        bar.present(
+            mode: .existingAnnotation(annotation),
+            around: anchor,
+            in: container,
+            safeAreaInsets: .zero,
+            configuration: onlySearch,
+            supportedItems: localTextSupported
+        )
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertEqual(bar.renderedActionIdentifiers, ["reader.selection.delete"])
+        XCTAssertFalse(bar.isStyleRowHidden)
+
+        // 空支持集的新选区不会渲染零动作空胶囊
+        bar.present(
+            mode: .newSelection,
+            around: anchor,
+            in: container,
+            safeAreaInsets: .zero,
+            configuration: onlySearch,
+            supportedItems: []
+        )
+        XCTAssertTrue(bar.isHidden)
+        XCTAssertNil(bar.superview)
+    }
+
+    @MainActor
+    func testLongPressSelectionKeyUnifiesWithEngineAndBackupWhitelist() {
+        XCTAssertEqual(ReaderLongPressSelectionPreference.storageKey, "tr_useLongPress")
+        XCTAssertEqual(
+            ReaderLongPressSelectionPreference.storageKey,
+            MTSKReadPageViewController.longPressSelectionDefaultsKey
+        )
+        XCTAssertEqual(
+            ReaderLongPressSelectionPreference.toggleAccessibilityIdentifier,
+            "reader.interaction.longPressSelectText"
+        )
+        XCTAssertEqual(
+            BackupConstants.settingKinds[ReaderLongPressSelectionPreference.storageKey],
+            .bool
+        )
+    }
+
+    func testLongPressSelectionTrialKeyMigrationIsOneTimeAndIdempotent() throws {
+        let suiteName = "ReaderLongPressSelectionPreferenceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 1. 全新状态：默认开启，迁移无操作
+        XCTAssertTrue(ReaderLongPressSelectionPreference.isEnabled(defaults: defaults))
+        XCTAssertFalse(ReaderLongPressSelectionPreference.migrateLegacyTrialKeyIfNeeded(defaults: defaults))
+        XCTAssertNil(defaults.object(forKey: ReaderLongPressSelectionPreference.storageKey))
+
+        // 2. 已有旧正式键 false、未写试用键：保持 false 不被改写
+        defaults.set(false, forKey: ReaderLongPressSelectionPreference.storageKey)
+        XCTAssertFalse(ReaderLongPressSelectionPreference.migrateLegacyTrialKeyIfNeeded(defaults: defaults))
+        XCTAssertFalse(ReaderLongPressSelectionPreference.isEnabled(defaults: defaults))
+
+        // 3. 试用版写入 false 且正式键未设置：迁移至 tr_useLongPress 并删除试用键
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults.set(false, forKey: ReaderLongPressSelectionPreference.legacyTrialStorageKey)
+        XCTAssertTrue(ReaderLongPressSelectionPreference.migrateLegacyTrialKeyIfNeeded(defaults: defaults))
+        XCTAssertFalse(ReaderLongPressSelectionPreference.isEnabled(defaults: defaults))
+        XCTAssertEqual(defaults.object(forKey: ReaderLongPressSelectionPreference.storageKey) as? Bool, false)
+        XCTAssertNil(defaults.object(forKey: ReaderLongPressSelectionPreference.legacyTrialStorageKey))
+        // 再次调用为幂等无操作
+        XCTAssertFalse(ReaderLongPressSelectionPreference.migrateLegacyTrialKeyIfNeeded(defaults: defaults))
+
+        // 4. 正式键与试用键分叉（正式键 true，试用键 false）：以试用版最新开关为准并删除试用键
+        defaults.set(true, forKey: ReaderLongPressSelectionPreference.storageKey)
+        defaults.set(false, forKey: ReaderLongPressSelectionPreference.legacyTrialStorageKey)
+        XCTAssertTrue(ReaderLongPressSelectionPreference.migrateLegacyTrialKeyIfNeeded(defaults: defaults))
+        XCTAssertFalse(ReaderLongPressSelectionPreference.isEnabled(defaults: defaults))
+        XCTAssertNil(defaults.object(forKey: ReaderLongPressSelectionPreference.legacyTrialStorageKey))
+
+        // 5. 正式键 false，用户在试用版重新打开（试用键 true）：迁移回 true 并清理试用键
+        defaults.set(false, forKey: ReaderLongPressSelectionPreference.storageKey)
+        defaults.set(true, forKey: ReaderLongPressSelectionPreference.legacyTrialStorageKey)
+        XCTAssertTrue(ReaderLongPressSelectionPreference.migrateLegacyTrialKeyIfNeeded(defaults: defaults))
+        XCTAssertTrue(ReaderLongPressSelectionPreference.isEnabled(defaults: defaults))
+        XCTAssertNil(defaults.object(forKey: ReaderLongPressSelectionPreference.legacyTrialStorageKey))
+
+        // 6. 迁移完成后后续仅通过 tr_useLongPress 修改（或备份恢复），不会再被旧键干扰
+        defaults.set(false, forKey: ReaderLongPressSelectionPreference.storageKey)
+        XCTAssertFalse(ReaderLongPressSelectionPreference.migrateLegacyTrialKeyIfNeeded(defaults: defaults))
+        XCTAssertFalse(ReaderLongPressSelectionPreference.isEnabled(defaults: defaults))
+    }
 }

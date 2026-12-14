@@ -188,12 +188,34 @@ public struct ReaderSelectionMenuConfiguration: Codable, Equatable, Sendable {
         self = .default
     }
 
-    /// 按模式及当前阅读器支持集合过滤实际可用项（新选区直接取启用项；已有划线排除「划线」，固定由菜单栏追加「删划线」）。
+    /// 按模式及当前阅读器支持集合过滤实际可用项。
+    /// - 新选区：若当前场景过滤后无任何可用项，临时兜底提供「复制」（若当前场景不支持复制，则按默认顺序回退首个支持项），不修改全局排序与开关。
+    /// - 已有划线：排除「划线」，菜单栏固定追加「删划线」与颜色/线型条，因此过滤结果允许为空。
     public func resolvedItems(
         for mode: ReaderSelectionMenuBar.Mode,
         supportedItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases)
     ) -> [ReaderSelectionMenuItem] {
-        enabledItems.filter { supportedItems.contains($0) && $0.isAvailable(in: mode) }
+        let filtered = enabledItems.filter { supportedItems.contains($0) && $0.isAvailable(in: mode) }
+        guard filtered.isEmpty, case .newSelection = mode else {
+            return filtered
+        }
+        if supportedItems.contains(.copy) {
+            return [.copy]
+        }
+        if let fallback = ReaderSelectionMenuItem.allCases.first(where: {
+            supportedItems.contains($0) && $0.isAvailable(in: mode)
+        }) {
+            return [fallback]
+        }
+        return []
+    }
+
+    /// 当前场景下新选区是否因所有全局已启用项均不受支持而触发了临时兜底（不修改全局配置）。
+    public func usesFallbackForNewSelection(
+        supportedItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases)
+    ) -> Bool {
+        let direct = enabledItems.filter { supportedItems.contains($0) && $0.isAvailable(in: .newSelection) }
+        return direct.isEmpty && !resolvedItems(for: .newSelection, supportedItems: supportedItems).isEmpty
     }
 
     public var summaryText: String {
@@ -235,6 +257,7 @@ public struct ReaderSelectionMenuConfiguration: Codable, Equatable, Sendable {
 struct ReaderSelectionMenuEditorView: View {
     @Environment(\.dismiss) private var dismiss
     var showsDoneButton: Bool = false
+    var supportedItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases)
     var onBackToInteraction: (() -> Void)? = nil
 
     @AppStorage(ReaderSelectionMenuConfiguration.storageKey) private var storedJSON = ""
@@ -267,7 +290,8 @@ struct ReaderSelectionMenuEditorView: View {
 
                     ReaderSelectionMenuPreviewBar(
                         configuration: configuration,
-                        showsExistingAnnotation: previewMode == .existingAnnotation
+                        showsExistingAnnotation: previewMode == .existingAnnotation,
+                        supportedItems: supportedItems
                     )
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -276,12 +300,13 @@ struct ReaderSelectionMenuEditorView: View {
             } header: {
                 Text("实时预览（可横向滑动）")
             } footer: {
-                Text("工具栏采用单行自适应宽度，超出屏幕时可左右连续滑动。已有划线共用同一套顺序与开关，并固定保留「删划线」及颜色、线型条。")
+                previewFooterText
             }
 
             Section {
                 ForEach(configuration.entries) { entry in
                     let isLastEnabled = entry.isEnabled && !configuration.canDisable(entry.item)
+                    let isSupportedHere = supportedItems.contains(entry.item)
                     HStack(spacing: 12) {
                         Image(systemName: entry.item.systemImage)
                             .font(.system(size: 16, weight: .medium))
@@ -291,8 +316,16 @@ struct ReaderSelectionMenuEditorView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(entry.item.title)
                                 .foregroundStyle(entry.isEnabled ? .primary : .secondary)
-                            if isLastEnabled {
+                            if isLastEnabled && !isSupportedHere {
+                                Text("至少保留 1 项功能 · 当前阅读器暂不支持")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            } else if isLastEnabled {
                                 Text("至少保留 1 项功能")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            } else if !isSupportedHere {
+                                Text("当前阅读器暂不支持")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
@@ -371,6 +404,15 @@ struct ReaderSelectionMenuEditorView: View {
         }
     }
 
+    private var previewFooterText: Text {
+        if previewMode == .newSelection,
+           configuration.usesFallbackForNewSelection(supportedItems: supportedItems),
+           let fallbackItem = configuration.resolvedItems(for: .newSelection, supportedItems: supportedItems).first {
+            return Text("当前已启用项在此阅读器中均不可用，选字时将临时保留「\(fallbackItem.title)」，不改动全局顺序与开关。已有划线固定保留「删划线」及颜色、线型条。")
+        }
+        return Text("工具栏采用单行自适应宽度，超出屏幕时可左右连续滑动。已有划线共用同一套顺序与开关，并固定保留「删划线」及颜色、线型条。")
+    }
+
     private func apply(_ next: ReaderSelectionMenuConfiguration) {
         configuration = next
         if let json = next.encodedJSONString() {
@@ -383,6 +425,7 @@ struct ReaderSelectionMenuEditorView: View {
 private struct ReaderSelectionMenuPreviewBar: View {
     let configuration: ReaderSelectionMenuConfiguration
     let showsExistingAnnotation: Bool
+    var supportedItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases)
 
     @State private var containerWidth: CGFloat = 0
     @State private var actionsContentWidth: CGFloat = 0
@@ -406,7 +449,7 @@ private struct ReaderSelectionMenuPreviewBar: View {
     }
 
     var body: some View {
-        let items = configuration.resolvedItems(for: previewMode)
+        let items = configuration.resolvedItems(for: previewMode, supportedItems: supportedItems)
         let itemsSignature = items.map(\.rawValue).joined(separator: ",") + (showsExistingAnnotation ? "|ann" : "|new")
         let naturalWidth = max(
             64,
