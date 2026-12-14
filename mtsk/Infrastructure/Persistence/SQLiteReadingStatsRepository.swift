@@ -48,26 +48,95 @@ struct SQLiteReadingStatsRepository: ReadingStatsRepositoryProtocol {
     }
 
     func fetchBookTotals(dayKeys: [String], limit: Int) async throws -> [ReadingStatsBookTotal] {
-        guard !dayKeys.isEmpty else { return [] }
+        guard !dayKeys.isEmpty, limit > 0 else { return [] }
         let placeholders = Array(repeating: "?", count: dayKeys.count).joined(separator: ",")
         let rows = try await database.query(
             """
-            SELECT book_id, media_type, book_title, SUM(seconds) AS total
+            SELECT book_id, media_type, book_title, seconds, updated_at, day_key
             FROM reading_daily_stats
-            WHERE day_key IN (\(placeholders))
-            GROUP BY book_id, media_type
-            ORDER BY total DESC
-            LIMIT ?;
+            WHERE day_key IN (\(placeholders)) AND seconds > 0
+            ORDER BY rowid ASC;
             """,
-            bindings: dayKeys.map(SQLiteValue.text) + [.integer(Int64(max(limit, 0)))]
+            bindings: dayKeys.map(SQLiteValue.text)
         )
-        return rows.compactMap { row in
-            guard let mediaType = ReadingMediaType(rawValue: row.string("media_type")) else { return nil }
-            return ReadingStatsBookTotal(
-                bookID: row.string("book_id"), bookTitle: row.string("book_title"),
-                mediaType: mediaType, seconds: Int(row.integer("total"))
-            )
+
+        struct BookAccumulator {
+            var totalSeconds = 0
+            var mediaSeconds: [ReadingMediaType: Int] = [:]
+            var latestTitle = ""
+            var hasNonEmptyTitle = false
+            var latestTitleUpdatedAt = -Double.infinity
+            var latestTitleDayKey = ""
+            var latestUpdatedAt = -Double.infinity
         }
+
+        var accumulators: [String: BookAccumulator] = [:]
+        for row in rows {
+            let seconds = Int(row.integer("seconds"))
+            guard seconds > 0,
+                  let mediaType = ReadingMediaType(rawValue: row.string("media_type")) else {
+                continue
+            }
+            let bookID = row.string("book_id")
+            let title = row.string("book_title")
+            let updatedAt = row.double("updated_at")
+            let dayKey = row.string("day_key")
+
+            var acc = accumulators[bookID] ?? BookAccumulator()
+            acc.totalSeconds += seconds
+            acc.mediaSeconds[mediaType, default: 0] += seconds
+            if updatedAt > acc.latestUpdatedAt {
+                acc.latestUpdatedAt = updatedAt
+            }
+
+            let isNonEmpty = !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let shouldReplaceTitle: Bool
+            if isNonEmpty != acc.hasNonEmptyTitle {
+                shouldReplaceTitle = isNonEmpty
+            } else if updatedAt != acc.latestTitleUpdatedAt {
+                shouldReplaceTitle = updatedAt > acc.latestTitleUpdatedAt
+            } else {
+                shouldReplaceTitle = dayKey >= acc.latestTitleDayKey
+            }
+            if shouldReplaceTitle {
+                acc.latestTitle = title
+                acc.hasNonEmptyTitle = isNonEmpty
+                acc.latestTitleUpdatedAt = updatedAt
+                acc.latestTitleDayKey = dayKey
+            }
+
+            accumulators[bookID] = acc
+        }
+
+        let mediaOrder = Dictionary(uniqueKeysWithValues: ReadingMediaType.allCases.enumerated().map { ($1, $0) })
+        let merged: [(total: ReadingStatsBookTotal, latestUpdatedAt: Double)] = accumulators.compactMap { bookID, acc in
+            guard acc.totalSeconds > 0,
+                  let dominant = acc.mediaSeconds.max(by: { lhs, rhs in
+                      if lhs.value != rhs.value { return lhs.value < rhs.value }
+                      return (mediaOrder[lhs.key] ?? Int.max) > (mediaOrder[rhs.key] ?? Int.max)
+                  })?.key else {
+                return nil
+            }
+            let entry = ReadingStatsBookTotal(
+                bookID: bookID,
+                bookTitle: acc.latestTitle,
+                mediaType: dominant,
+                mediaTypes: Set(acc.mediaSeconds.keys),
+                seconds: acc.totalSeconds
+            )
+            return (entry, acc.latestUpdatedAt)
+        }
+        .sorted { lhs, rhs in
+            if lhs.total.seconds != rhs.total.seconds {
+                return lhs.total.seconds > rhs.total.seconds
+            }
+            if lhs.latestUpdatedAt != rhs.latestUpdatedAt {
+                return lhs.latestUpdatedAt > rhs.latestUpdatedAt
+            }
+            return lhs.total.bookID < rhs.total.bookID
+        }
+
+        return Array(merged.prefix(limit).map { $0.total })
     }
 
     func fetchMediaTotals(dayKeys: [String]) async throws -> [ReadingMediaType: Int] {

@@ -75,6 +75,7 @@ final class ReadAloudSessionStore: ObservableObject {
 
     /// 阅读统计 PR2：只在真的出声时计时，暂停/缓冲/结束都不算。
     private var statsSessionHandle: ReadingSessionTracker.Handle?
+    private var statsSessionBookID: String?
 
     // MARK: - Published State
 
@@ -1186,10 +1187,16 @@ final class ReadAloudSessionStore: ObservableObject {
             self.isPlaying = true
             self.errorMessage = nil
             playbackOwnership.claim(playbackClaim)
-            if statsSessionHandle == nil {
-                statsSessionHandle = ReadingSessionTracker.shared.begin(
-                    bookID: readAloudBookID ?? "", bookTitle: bookTitle, mediaType: .readAloud
-                )
+            if let statsBookID = resolvedStatsBookID {
+                if statsSessionHandle != nil && statsSessionBookID != statsBookID {
+                    endStatsSessionIfNeeded()
+                }
+                if statsSessionHandle == nil {
+                    statsSessionBookID = statsBookID
+                    statsSessionHandle = ReadingSessionTracker.shared.begin(
+                        bookID: statsBookID, bookTitle: bookTitle, mediaType: .readAloud
+                    )
+                }
             }
             if currentSpeechProfile.isOfficial && !SpeechAccessPolicy.hasUnlimitedOfficialListening(gate: premiumGateProvider()) {
                 if lastOfficialBillingUptime == nil {
@@ -1222,11 +1229,20 @@ final class ReadAloudSessionStore: ObservableObject {
         refreshBackgroundGapSustain()
     }
 
+    private var resolvedStatsBookID: String? {
+        if let bookID = readAloudBookID?.trimmingCharacters(in: .whitespacesAndNewlines), !bookID.isEmpty {
+            return bookID
+        }
+        let trimmedTitle = bookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedTitle.isEmpty ? nil : "readaloud-title::\(trimmedTitle)"
+    }
+
     /// 阅读统计 PR2。
     private func endStatsSessionIfNeeded() {
+        statsSessionBookID = nil
         guard let handle = statsSessionHandle else { return }
         statsSessionHandle = nil
-        Task { await ReadingSessionTracker.shared.end(handle) }
+        ReadingSessionTracker.shared.endImmediately(handle)
     }
 
     // MARK: - Official Quota Billing
@@ -1531,6 +1547,7 @@ final class ReadAloudSessionStore: ObservableObject {
         chapterTransitionTask?.cancel()
         chapterTransitionTask = nil
         isChapterTransitioning = false
+        endStatsSessionIfNeeded()
         playbackController.resetPlayback()
         stopProgressTicker()
         invalidateInFlightWork()

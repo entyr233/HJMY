@@ -111,9 +111,13 @@ struct ComicReaderBootstrapView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.bookCloseAction) private var bookCloseAction
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var settings = ComicReaderSettings()
     @State private var viewModel: ComicReaderViewModel?
     @State private var autosave: ComicProgressAutosave?
+    @State private var readingSessionHandle: ReadingSessionTracker.Handle?
+    @State private var readingSessionBookID: String?
+    @State private var isComicReaderVisible = false
     @State private var startPage: Int = 0
     /// 实际用于阅读的目录：书架入口先读取持久化目录，其余入口优先使用装配层快照。
     @State private var chapters: [ComicChapterDescriptor] = []
@@ -214,7 +218,13 @@ struct ComicReaderBootstrapView: View {
                 } message: {
                     Text(catalogNavigationError ?? "章节暂时无法打开，请重试。")
                 }
+                .onAppear {
+                    isComicReaderVisible = true
+                    syncComicReadingSession()
+                }
                 .onDisappear {
+                    isComicReaderVisible = false
+                    endComicReadingSession()
                     catalogNavigationTask?.cancel()
                     catalogNavigationTask = nil
                     // 退出阅读落盘最新位置（幂等：无排队时为空操作）。
@@ -245,6 +255,7 @@ struct ComicReaderBootstrapView: View {
                     downloadPollTask = nil
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                    pauseComicReadingSession()
                     // 退后台立即落盘：防抖 1.5 s 未到点时 App 可能被系统清掉，最后几页进度会丢。
                     // 小说阅读器在同一时机落盘；已冻结/已换代的 session 不写。
                     guard !isSessionFrozen, let pendingAutosave = autosave else { return }
@@ -282,12 +293,18 @@ struct ComicReaderBootstrapView: View {
             // 换源取消返回时解冻，旧 session 继续上报；新 context 走 onChange 重建。
             if viewModel != nil {
                 isSessionFrozen = false
+                syncComicReadingSession()
             }
+        }
+        .onChangeCompat(of: scenePhase) { newPhase in
+            syncComicReadingSession(phase: newPhase)
         }
         .onChangeCompat(of: context.bookID) { _ in
             // 换源成功：旧 VM/autosave 全部丢弃，新 session 按新 context 重建。
             // 重建交给稳定宿主的 .task(id: sessionGeneration)，
             // 不再另起 Task —— 两次同代次 bootstrap 会竞争发布 VM。
+            isComicReaderVisible = false
+            endComicReadingSession()
             catalogNavigationTask?.cancel()
             catalogNavigationTask = nil
             catalogNavigationError = nil
@@ -303,6 +320,8 @@ struct ComicReaderBootstrapView: View {
             await refreshSourceToastScope(for: context.sourceID)
         }
         .onDisappear {
+            isComicReaderVisible = false
+            endComicReadingSession()
             endSourceToastScope()
         }
         .alert("进度保存失败", isPresented: $isSwitchPrepareFailed) {
@@ -556,6 +575,7 @@ struct ComicReaderBootstrapView: View {
             guard await prepareForSourceSwitch() else {
                 isSessionFrozen = false
                 isSwitchPrepareFailed = true
+                syncComicReadingSession()
                 return
             }
             if isCatalogPresented {
@@ -572,6 +592,7 @@ struct ComicReaderBootstrapView: View {
     /// - Returns: 旧进度是否全部落盘（false = 不允许进入换源）。
     private func prepareForSourceSwitch() async -> Bool {
         isSessionFrozen = true
+        pauseComicReadingSession()
         guard let pending = autosave else { return true }
         let flushed = await pending.flush()
         if !flushed {
@@ -699,6 +720,45 @@ struct ComicReaderBootstrapView: View {
                 downloadText = nil
             }
         }
+    }
+
+    private func syncComicReadingSession(phase: ScenePhase? = nil) {
+        let effectivePhase = phase ?? scenePhase
+        let bookID = context.bookID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if readingSessionHandle != nil, readingSessionBookID != bookID {
+            endComicReadingSession()
+        }
+        guard isComicReaderVisible, viewModel != nil, !isSessionFrozen, !bookID.isEmpty else {
+            pauseComicReadingSession()
+            return
+        }
+        if let handle = readingSessionHandle {
+            if effectivePhase == .active {
+                ReadingSessionTracker.shared.resume(handle)
+            } else {
+                ReadingSessionTracker.shared.pauseImmediately(handle)
+            }
+        } else {
+            readingSessionBookID = bookID
+            readingSessionHandle = ReadingSessionTracker.shared.begin(
+                bookID: bookID,
+                bookTitle: context.title,
+                mediaType: .comic,
+                initiallyActive: effectivePhase == .active
+            )
+        }
+    }
+
+    private func pauseComicReadingSession() {
+        guard let handle = readingSessionHandle else { return }
+        ReadingSessionTracker.shared.pauseImmediately(handle)
+    }
+
+    private func endComicReadingSession() {
+        readingSessionBookID = nil
+        guard let handle = readingSessionHandle else { return }
+        readingSessionHandle = nil
+        ReadingSessionTracker.shared.endImmediately(handle)
     }
 }
 

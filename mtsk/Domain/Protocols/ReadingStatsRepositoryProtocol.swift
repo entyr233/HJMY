@@ -28,12 +28,30 @@ enum ReadingMediaType: String, Codable, Sendable, CaseIterable, Equatable {
     }
 }
 
-/// 一本书（在某种媒介下）在给定统计范围内的总时长；用于「常读书籍」排行。
+/// 一本书在给定统计范围内的总时长（已合并该书全部阅读媒介）；用于「常读书籍 / 书籍分布」。
 struct ReadingStatsBookTotal: Equatable, Sendable {
     let bookID: String
     let bookTitle: String
+    /// 该书在统计范围内占比最高的主导媒介。
     let mediaType: ReadingMediaType
+    /// 该书在统计范围内所有产生正时长的媒介集合。
+    let mediaTypes: Set<ReadingMediaType>
     let seconds: Int
+
+    init(
+        bookID: String,
+        bookTitle: String,
+        mediaType: ReadingMediaType,
+        mediaTypes: Set<ReadingMediaType>? = nil,
+        seconds: Int
+    ) {
+        self.bookID = bookID
+        self.bookTitle = bookTitle
+        self.mediaType = mediaType
+        let resolved = mediaTypes ?? [mediaType]
+        self.mediaTypes = resolved.isEmpty ? [mediaType] : resolved
+        self.seconds = seconds
+    }
 }
 
 protocol ReadingStatsRepositoryProtocol: Sendable {
@@ -44,7 +62,7 @@ protocol ReadingStatsRepositoryProtocol: Sendable {
     /// 给定若干天，每天的总秒数（跨书、跨媒介求和）；没有记录的天不会出现在返回值里。
     func fetchDailyTotals(dayKeys: [String]) async throws -> [String: Int]
 
-    /// 给定若干天，按书 + 媒介聚合的总秒数，按秒数从高到低排序；用于「常读书籍」排行。
+    /// 给定若干天，先按稳定 `book_id` 合并全部阅读媒介的总秒数，再按秒数从高到低排序并截断 `limit`；用于「常读书籍 / 书籍分布」。
     func fetchBookTotals(dayKeys: [String], limit: Int) async throws -> [ReadingStatsBookTotal]
 
     /// 给定若干天，按阅读媒介全量汇总的总秒数；用于「时间分配 · 方式」，避免用 Top N 书籍近似。

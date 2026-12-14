@@ -93,9 +93,25 @@ final class ReadingStatsViewModel: ObservableObject {
     struct BookRanking: Identifiable, Equatable, Sendable {
         let bookID: String
         let mediaType: ReadingMediaType
+        let mediaTypes: Set<ReadingMediaType>
         let title: String
         let seconds: Int
-        var id: String { "\(bookID)#\(mediaType.rawValue)" }
+        var id: String { bookID }
+
+        init(
+            bookID: String,
+            mediaType: ReadingMediaType,
+            mediaTypes: Set<ReadingMediaType>? = nil,
+            title: String,
+            seconds: Int
+        ) {
+            self.bookID = bookID
+            self.mediaType = mediaType
+            let resolved = mediaTypes ?? [mediaType]
+            self.mediaTypes = resolved.isEmpty ? [mediaType] : resolved
+            self.seconds = seconds
+            self.title = title
+        }
     }
 
     struct DistributionSlice: Identifiable, Equatable, Sendable {
@@ -113,6 +129,8 @@ final class ReadingStatsViewModel: ObservableObject {
     }
 
     @Published var selectedPeriod: Period = .sevenDays
+    /// 当前页面数据实际对应的周期：只有查询成功后才更新，避免切换失败时出现「新周期标题 + 旧周期数据」。
+    @Published private(set) var displayedPeriod: Period = .sevenDays
     @Published var selectedDistribution: DistributionMode = .method
     @Published private(set) var isLoading = false
     @Published private(set) var todaySeconds = 0
@@ -126,7 +144,11 @@ final class ReadingStatsViewModel: ObservableObject {
     @Published private(set) var methodDistribution: [DistributionSlice] = []
     @Published private(set) var bookDistribution: [DistributionSlice] = []
     @Published private(set) var trendSummaryText = ""
+    @Published private(set) var failedRetryPeriod: Period?
     @Published var errorMessage: String?
+
+    /// 「其他书籍」汇总槽位独立于前四本书的色板（0...3），避免与第 4 本撞色。
+    static let otherBooksColorIndex = 4
 
     var activeDistribution: [DistributionSlice] {
         switch selectedDistribution {
@@ -157,16 +179,31 @@ final class ReadingStatsViewModel: ObservableObject {
     }
 
     func selectPeriod(_ period: Period) async {
-        guard selectedPeriod != period || dailyBars.count != period.dayCount else { return }
+        guard selectedPeriod != period || displayedPeriod != period || dailyBars.count != period.dayCount else { return }
         selectedPeriod = period
-        await load()
+        await load(targetPeriod: period)
     }
 
     func load() async {
+        await load(targetPeriod: selectedPeriod)
+    }
+
+    func retryLastLoad() async {
+        let target = failedRetryPeriod ?? selectedPeriod
+        selectedPeriod = target
+        await load(targetPeriod: target)
+    }
+
+    func dismissError() {
+        errorMessage = nil
+        failedRetryPeriod = nil
+    }
+
+    private func load(targetPeriod period: Period) async {
         loadRevision += 1
         let revision = loadRevision
-        let period = selectedPeriod
         isLoading = true
+        errorMessage = nil
         defer { if revision == loadRevision { isLoading = false } }
 
         let now = nowProvider()
@@ -175,23 +212,33 @@ final class ReadingStatsViewModel: ObservableObject {
             calendar.date(byAdding: .day, value: -offset, to: todayStart)
         }
         let dayKeys = days.map { ReadingSessionTiming.dayKey(for: $0, calendar: calendar) }
+        let sinceKey = calendar.date(byAdding: .day, value: -Self.streakLookbackDays, to: todayStart)
+            .map { ReadingSessionTiming.dayKey(for: $0, calendar: calendar) }
 
         do {
             async let dailyTotalsTask = repository.fetchDailyTotals(dayKeys: dayKeys)
             async let mediaTotalsTask = repository.fetchMediaTotals(dayKeys: dayKeys)
             async let bookTotalsTask = repository.fetchBookTotals(dayKeys: dayKeys, limit: Self.topBooksQueryLimit)
+            async let activeDayKeysTask = fetchActiveDayKeys(sinceKey: sinceKey)
 
             let totals = try await dailyTotalsTask
             let mediaTotals = try await mediaTotalsTask
             let bookTotals = try await bookTotalsTask
+            let activeDayKeys = try await activeDayKeysTask
             guard revision == loadRevision else { return }
 
             let bars = zip(days, dayKeys).map { date, key in
                 DayBar(id: key, date: date, seconds: totals[key] ?? 0, isToday: calendar.isDate(date, inSameDayAs: now))
             }
+            let periodTotal = bars.reduce(0) { $0 + $1.seconds }
+            let mergedBooks = Self.mergeBookTotals(bookTotals)
+
+            displayedPeriod = period
+            selectedPeriod = period
+            failedRetryPeriod = nil
+            errorMessage = nil
             dailyBars = bars
             todaySeconds = bars.last?.seconds ?? 0
-            let periodTotal = bars.reduce(0) { $0 + $1.seconds }
             periodTotalSeconds = periodTotal
             if period == .sevenDays {
                 weekSeconds = periodTotal
@@ -204,27 +251,32 @@ final class ReadingStatsViewModel: ObservableObject {
             dateRangeText = Self.formattedDateRange(first: days.first, last: days.last, calendar: calendar)
             trendSummaryText = Self.makeTrendSummary(bars: bars, period: period, calendar: calendar)
 
-            topBooks = bookTotals.map {
-                BookRanking(bookID: $0.bookID, mediaType: $0.mediaType, title: $0.bookTitle, seconds: $0.seconds)
+            topBooks = mergedBooks.map {
+                BookRanking(
+                    bookID: $0.bookID,
+                    mediaType: $0.mediaType,
+                    mediaTypes: $0.mediaTypes,
+                    title: $0.bookTitle,
+                    seconds: $0.seconds
+                )
             }
             methodDistribution = Self.buildMethodDistribution(from: mediaTotals)
             bookDistribution = Self.buildBookDistribution(
-                bookTotals: bookTotals,
+                bookTotals: mergedBooks,
                 periodTotalSeconds: periodTotal
             )
-
-            guard let lookbackStart = calendar.date(byAdding: .day, value: -Self.streakLookbackDays, to: todayStart) else {
-                streakDays = 0
-                return
-            }
-            let sinceKey = ReadingSessionTiming.dayKey(for: lookbackStart, calendar: calendar)
-            let activeDayKeys = try await repository.fetchActiveDayKeys(sinceDayKey: sinceKey)
-            guard revision == loadRevision else { return }
             streakDays = ReadingSessionTiming.streakDays(activeDayKeys: activeDayKeys, today: now, calendar: calendar)
         } catch {
             guard revision == loadRevision, !Task.isCancelled else { return }
+            selectedPeriod = displayedPeriod
+            failedRetryPeriod = period
             errorMessage = String(localized: "加载阅读统计失败：\(error.localizedDescription)")
         }
+    }
+
+    private func fetchActiveDayKeys(sinceKey: String?) async throws -> Set<String> {
+        guard let sinceKey else { return [] }
+        return try await repository.fetchActiveDayKeys(sinceDayKey: sinceKey)
     }
 
     // MARK: - Pure Aggregation & Formatting Helpers
@@ -255,11 +307,72 @@ final class ReadingStatsViewModel: ObservableObject {
         }
     }
 
+    /// 按稳定 `bookID` 合并可能重复的跨媒介记录，保证每本书只出现一次并按总时长降序排列。
+    static func mergeBookTotals(_ bookTotals: [ReadingStatsBookTotal]) -> [ReadingStatsBookTotal] {
+        struct Bucket {
+            let firstIndex: Int
+            var bookTitle: String
+            var seconds: Int
+            var dominantMediaType: ReadingMediaType
+            var mediaSeconds: [ReadingMediaType: Int]
+            var mediaTypes: Set<ReadingMediaType>
+        }
+
+        let mediaOrder = Dictionary(uniqueKeysWithValues: ReadingMediaType.allCases.enumerated().map { ($1, $0) })
+        var buckets: [String: Bucket] = [:]
+
+        for (index, item) in bookTotals.enumerated() where item.seconds > 0 {
+            if var existing = buckets[item.bookID] {
+                existing.seconds += item.seconds
+                existing.mediaTypes.formUnion(item.mediaTypes)
+                existing.mediaSeconds[item.mediaType, default: 0] += item.seconds
+                let trimmedNew = item.bookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedOld = existing.bookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmedOld.isEmpty && !trimmedNew.isEmpty {
+                    existing.bookTitle = item.bookTitle
+                }
+                if let dominant = existing.mediaSeconds.max(by: { lhs, rhs in
+                    if lhs.value != rhs.value { return lhs.value < rhs.value }
+                    return (mediaOrder[lhs.key] ?? Int.max) > (mediaOrder[rhs.key] ?? Int.max)
+                }) {
+                    existing.dominantMediaType = dominant.key
+                }
+                buckets[item.bookID] = existing
+            } else {
+                buckets[item.bookID] = Bucket(
+                    firstIndex: index,
+                    bookTitle: item.bookTitle,
+                    seconds: item.seconds,
+                    dominantMediaType: item.mediaType,
+                    mediaSeconds: [item.mediaType: item.seconds],
+                    mediaTypes: item.mediaTypes
+                )
+            }
+        }
+
+        return buckets
+            .sorted { lhs, rhs in
+                if lhs.value.seconds != rhs.value.seconds {
+                    return lhs.value.seconds > rhs.value.seconds
+                }
+                return lhs.value.firstIndex < rhs.value.firstIndex
+            }
+            .map { bookID, bucket in
+                ReadingStatsBookTotal(
+                    bookID: bookID,
+                    bookTitle: bucket.bookTitle,
+                    mediaType: bucket.dominantMediaType,
+                    mediaTypes: bucket.mediaTypes,
+                    seconds: bucket.seconds
+                )
+            }
+    }
+
     static func buildBookDistribution(
         bookTotals: [ReadingStatsBookTotal],
         periodTotalSeconds: Int
     ) -> [DistributionSlice] {
-        let positiveBooks = bookTotals.filter { $0.seconds > 0 }
+        let positiveBooks = mergeBookTotals(bookTotals)
         guard !positiveBooks.isEmpty else { return [] }
 
         let primary = Array(positiveBooks.prefix(topBooksDisplayLimit))
@@ -267,12 +380,13 @@ final class ReadingStatsViewModel: ObservableObject {
         let effectiveTotal = max(periodTotalSeconds, primarySum)
         let otherSeconds = max(0, effectiveTotal - primarySum)
 
-        var rawItems: [(id: String, title: String, subtitle: String?, seconds: Int)] = primary.map { book in
+        var rawItems: [(id: String, title: String, subtitle: String?, seconds: Int, colorIndex: Int)] = primary.enumerated().map { index, book in
             (
-                id: "book.\(book.bookID)#\(book.mediaType.rawValue)",
+                id: "book.\(book.bookID)",
                 title: book.bookTitle,
-                subtitle: MethodCategory.from(book.mediaType).title,
-                seconds: book.seconds
+                subtitle: bookSubtitle(for: book.mediaTypes, dominant: book.mediaType),
+                seconds: book.seconds,
+                colorIndex: index
             )
         }
         if otherSeconds > 0 {
@@ -280,22 +394,30 @@ final class ReadingStatsViewModel: ObservableObject {
                 id: "book.__others__",
                 title: String(localized: "其他书籍"),
                 subtitle: nil,
-                seconds: otherSeconds
+                seconds: otherSeconds,
+                colorIndex: otherBooksColorIndex
             ))
         }
 
         let percentages = allocatePercentages(rawItems.map(\.seconds))
-        return zip(rawItems.enumerated(), percentages).map { pair, pct in
-            let (index, item) = pair
-            return DistributionSlice(
+        return zip(rawItems, percentages).map { item, pct in
+            DistributionSlice(
                 id: item.id,
                 title: item.title,
                 subtitle: item.subtitle,
                 seconds: item.seconds,
                 percentage: pct,
-                colorIndex: min(index, 3)
+                colorIndex: item.colorIndex
             )
         }
+    }
+
+    private static func bookSubtitle(for mediaTypes: Set<ReadingMediaType>, dominant: ReadingMediaType) -> String {
+        let categories = Set(mediaTypes.map(MethodCategory.from))
+        if categories.count > 1 {
+            return String(localized: "多种方式")
+        }
+        return MethodCategory.from(dominant).title
     }
 
     /// 最大余数法分配整数百分比，保证各项总和精确为 100 且任一正值项至少 1%。

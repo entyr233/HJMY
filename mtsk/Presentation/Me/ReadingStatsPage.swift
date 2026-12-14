@@ -53,6 +53,9 @@ struct ReadingStatsPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 headerControls
+                if let errorMessage = viewModel.errorMessage {
+                    errorBanner(message: errorMessage)
+                }
                 heroOverviewSection
                 dailyTrendCard
                 timeDistributionCard
@@ -74,18 +77,8 @@ struct ReadingStatsPage: View {
         .onChangeCompat(of: viewModel.dailyBars) { _ in
             syncDefaultSelectedDay()
         }
-        .alert("提示", isPresented: Binding(
-            get: { viewModel.errorMessage != nil },
-            set: { if !$0 { viewModel.errorMessage = nil } }
-        )) {
-            Button("知道了", role: .cancel) {
-                viewModel.errorMessage = nil
-            }
-        } message: {
-            Text(viewModel.errorMessage ?? "")
-        }
         .pageLifecycleLog("ReadingStatsPage") {
-            "period=\(viewModel.selectedPeriod.dayCount) total=\(viewModel.periodTotalSeconds)"
+            "period=\(viewModel.displayedPeriod.dayCount) total=\(viewModel.periodTotalSeconds)"
         }
     }
 
@@ -121,13 +114,70 @@ struct ReadingStatsPage: View {
         }
     }
 
+    private func errorBanner(message: String) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(InkPaper.accent)
+
+            Text(message)
+                .appFont(size: 12.5)
+                .foregroundStyle(InkPaper.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                AppHaptics.light()
+                Task { await viewModel.retryLastLoad() }
+            } label: {
+                Text("重试")
+                    .appFont(size: 12.5, weight: .semibold)
+                    .foregroundStyle(InkPaper.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(InkPaper.accent.opacity(0.12))
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(viewModel.isLoading)
+            .accessibilityIdentifier("readingStats.errorRetry")
+
+            Button {
+                viewModel.dismissError()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(InkPaper.inkTertiary)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭提示")
+            .accessibilityIdentifier("readingStats.errorDismiss")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(InkPaper.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(InkPaper.accent.opacity(0.28), lineWidth: 0.75)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("readingStats.errorBanner")
+    }
+
     // MARK: - 1. Hero Overview (Large Figure + 3 Auxiliary Metrics)
 
     private var heroOverviewSection: some View {
         let parts = ReadingStatsViewModel.heroDurationParts(viewModel.periodTotalSeconds)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
-                Text(viewModel.selectedPeriod.cumulativeLabel)
+                Text(viewModel.displayedPeriod.cumulativeLabel)
                     .appFont(size: 13)
                     .foregroundStyle(InkPaper.inkSecondary)
                 Spacer(minLength: 8)
@@ -262,7 +312,7 @@ struct ReadingStatsPage: View {
             if !viewModel.dailyBars.isEmpty {
                 ReadingTrendBarChart(
                     bars: viewModel.dailyBars,
-                    period: viewModel.selectedPeriod,
+                    period: viewModel.displayedPeriod,
                     selectedDayID: selectedBar?.id,
                     onSelectDay: { bar in
                         guard selectedDayID != bar.id else { return }
@@ -424,14 +474,16 @@ private enum ReadingStatsPalette {
         case 0: return InkPaper.accent
         case 1: return Color(uiColor: InkPaper.dynamicUI(light: 0x5E857B, dark: 0x7BA398))
         case 2: return Color(uiColor: InkPaper.dynamicUI(light: 0xB58D54, dark: 0xCCA46A))
-        default: return Color(uiColor: InkPaper.dynamicUI(light: 0x827E94, dark: 0x9C98AE))
+        case 3: return Color(uiColor: InkPaper.dynamicUI(light: 0x827E94, dark: 0x9C98AE))
+        default: return Color(uiColor: InkPaper.dynamicUI(light: 0xABA399, dark: 0x7E776F))
         }
         #else
         switch index {
         case 0: return InkPaper.accent
         case 1: return .teal
         case 2: return .orange
-        default: return .indigo
+        case 3: return .indigo
+        default: return .gray
         }
         #endif
     }
