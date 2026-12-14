@@ -47,6 +47,9 @@ protocol ReadingStatsRepositoryProtocol: Sendable {
     /// 给定若干天，按书 + 媒介聚合的总秒数，按秒数从高到低排序；用于「常读书籍」排行。
     func fetchBookTotals(dayKeys: [String], limit: Int) async throws -> [ReadingStatsBookTotal]
 
+    /// 给定若干天，按阅读媒介全量汇总的总秒数；用于「时间分配 · 方式」，避免用 Top N 书籍近似。
+    func fetchMediaTotals(dayKeys: [String]) async throws -> [ReadingMediaType: Int]
+
     /// 某天（含）之后有阅读记录的所有 day_key；用于算连续阅读天数，`sinceDayKey` 通常是「N 天前」防止全表扫描。
     func fetchActiveDayKeys(sinceDayKey: String) async throws -> Set<String>
 }

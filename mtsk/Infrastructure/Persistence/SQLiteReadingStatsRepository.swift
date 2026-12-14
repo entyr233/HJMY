@@ -70,6 +70,29 @@ struct SQLiteReadingStatsRepository: ReadingStatsRepositoryProtocol {
         }
     }
 
+    func fetchMediaTotals(dayKeys: [String]) async throws -> [ReadingMediaType: Int] {
+        guard !dayKeys.isEmpty else { return [:] }
+        let placeholders = Array(repeating: "?", count: dayKeys.count).joined(separator: ",")
+        let rows = try await database.query(
+            """
+            SELECT media_type, SUM(seconds) AS total
+            FROM reading_daily_stats
+            WHERE day_key IN (\(placeholders))
+            GROUP BY media_type;
+            """,
+            bindings: dayKeys.map(SQLiteValue.text)
+        )
+        var totals: [ReadingMediaType: Int] = [:]
+        for row in rows {
+            guard let mediaType = ReadingMediaType(rawValue: row.string("media_type")) else { continue }
+            let seconds = Int(row.integer("total"))
+            if seconds > 0 {
+                totals[mediaType, default: 0] += seconds
+            }
+        }
+        return totals
+    }
+
     func fetchActiveDayKeys(sinceDayKey: String) async throws -> Set<String> {
         let rows = try await database.query(
             "SELECT DISTINCT day_key FROM reading_daily_stats WHERE day_key >= ? AND seconds > 0;",

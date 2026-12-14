@@ -2,11 +2,14 @@
 //  ReadingStatsPage.swift
 //  mtsk
 //
-//  阅读统计 PR2：今日/本周时长、连续阅读天数、近 7 天柱状图、本周常读书籍排行。
-//  和「阅读足迹」「设置」同一套系统分组列表语言，不是独立的仪表盘卡片页。
+//  个人阅读报告：支持近 7 天 / 近 30 天切换、大数字累计时长概览、
+//  可交互每日时长趋势图（点按/滑动查看任意日期）以及按「方式 / 书籍」时间分配。
 //
 
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 enum ReadingStatsHomePreference {
     static let key = "home.showReadingStatsTab"
@@ -18,83 +21,367 @@ struct ReadingStatsPage: View {
     var embedsInHome: Bool = false
     var bottomSafeAreaInset: CGFloat = 0
 
+    @State private var selectedDayID: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var periodBinding: Binding<ReadingStatsViewModel.Period> {
+        Binding(
+            get: { viewModel.selectedPeriod },
+            set: { newPeriod in
+                guard newPeriod != viewModel.selectedPeriod else { return }
+                AppHaptics.light()
+                selectedDayID = nil
+                Task { await viewModel.selectPeriod(newPeriod) }
+            }
+        )
+    }
+
+    private var distributionBinding: Binding<ReadingStatsViewModel.DistributionMode> {
+        Binding(
+            get: { viewModel.selectedDistribution },
+            set: { newMode in
+                guard newMode != viewModel.selectedDistribution else { return }
+                AppHaptics.light()
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    viewModel.selectedDistribution = newMode
+                }
+            }
+        )
+    }
+
     var body: some View {
-        List {
-            Section {
-                row(title: String(localized: "今日阅读"), value: ReadingStatsViewModel.formattedDuration(viewModel.todaySeconds))
-                row(title: String(localized: "本周阅读"), value: ReadingStatsViewModel.formattedDuration(viewModel.weekSeconds))
-                row(
-                    title: String(localized: "连续阅读"),
-                    value: viewModel.streakDays > 0 ? String(localized: "\(viewModel.streakDays) 天") : String(localized: "今天还没开始")
-                )
-            } header: {
-                Text("本周概览")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                headerControls
+                heroOverviewSection
+                dailyTrendCard
+                timeDistributionCard
             }
-
-            if !viewModel.dailyBars.isEmpty {
-                Section {
-                    WeeklyBarsRow(bars: viewModel.dailyBars)
-                        .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
-                } header: {
-                    Text("近 7 天时长")
-                }
-            }
-
-            if viewModel.topBooks.isEmpty {
-                if !viewModel.isLoading {
-                    Section {
-                        Text("本周还没有阅读记录，打开一本书读一读就会出现在这里。")
-                            .appFont(size: 13)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            } else {
-                Section {
-                    ForEach(Array(viewModel.topBooks.enumerated()), id: \.element.id) { index, book in
-                        HStack(spacing: 10) {
-                            Text("\(index + 1)")
-                                .appFont(size: 12, weight: .semibold)
-                                .foregroundStyle(.tertiary)
-                                .frame(width: 16, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(book.title)
-                                    .appFont(size: 14)
-                                    .lineLimit(1)
-                                Text(book.mediaType.displayLabel)
-                                    .appFont(size: 11)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 8)
-                            Text(ReadingStatsViewModel.formattedDuration(book.seconds))
-                                .appFont(size: 12)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                } header: {
-                    Text("本周常读")
-                }
-            }
+            .padding(.horizontal, 18)
+            .padding(.top, embedsInHome ? 14 : 12)
+            .padding(.bottom, max(24, bottomSafeAreaInset + 20))
         }
         .appReadableListWidth()
         .inkScrollBackground()
-        .safeAreaInset(edge: .bottom) {
-            if bottomSafeAreaInset > 0 {
-                Color.clear.frame(height: bottomSafeAreaInset)
-            }
+        .refreshable {
+            await viewModel.load()
         }
         .modifier(ReadingStatsNavigationChrome(embedsInHome: embedsInHome))
         .task {
             await viewModel.load()
+            syncDefaultSelectedDay()
+        }
+        .onChangeCompat(of: viewModel.dailyBars) { _ in
+            syncDefaultSelectedDay()
+        }
+        .alert("提示", isPresented: Binding(
+            get: { viewModel.errorMessage != nil },
+            set: { if !$0 { viewModel.errorMessage = nil } }
+        )) {
+            Button("知道了", role: .cancel) {
+                viewModel.errorMessage = nil
+            }
+        } message: {
+            Text(viewModel.errorMessage ?? "")
+        }
+        .pageLifecycleLog("ReadingStatsPage") {
+            "period=\(viewModel.selectedPeriod.dayCount) total=\(viewModel.periodTotalSeconds)"
         }
     }
 
-    private func row(title: String, value: String) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Text(value)
-                .foregroundStyle(.secondary)
+    // MARK: - Top Header & Period Switcher
+
+    @ViewBuilder
+    private var headerControls: some View {
+        if embedsInHome {
+            HStack(alignment: .center, spacing: 12) {
+                Text("阅读统计")
+                    .appFont(size: 22, weight: .bold)
+                    .foregroundStyle(InkPaper.ink)
+                Spacer(minLength: 8)
+                AppSegmentedControl(
+                    options: ReadingStatsViewModel.Period.allCases.map { ($0, $0.title) },
+                    selection: periodBinding,
+                    style: .surface,
+                    height: 32,
+                    accessibilityIdentifier: "readingStats.periodPicker"
+                )
+                .frame(width: 152)
+            }
+            .padding(.bottom, 4)
+        } else {
+            AppSegmentedControl(
+                options: ReadingStatsViewModel.Period.allCases.map { ($0, $0.title) },
+                selection: periodBinding,
+                style: .surface,
+                height: 34,
+                accessibilityIdentifier: "readingStats.periodPicker"
+            )
+            .padding(.bottom, 2)
         }
+    }
+
+    // MARK: - 1. Hero Overview (Large Figure + 3 Auxiliary Metrics)
+
+    private var heroOverviewSection: some View {
+        let parts = ReadingStatsViewModel.heroDurationParts(viewModel.periodTotalSeconds)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(viewModel.selectedPeriod.cumulativeLabel)
+                    .appFont(size: 13)
+                    .foregroundStyle(InkPaper.inkSecondary)
+                Spacer(minLength: 8)
+                if !viewModel.dateRangeText.isEmpty {
+                    Text(viewModel.dateRangeText)
+                        .appFont(size: 12)
+                        .monospacedDigit()
+                        .foregroundStyle(InkPaper.inkSecondary)
+                }
+            }
+
+            heroDurationText(parts: parts)
+                .padding(.top, 4)
+                .accessibilityIdentifier("readingStats.heroTotal")
+
+            HStack(spacing: 0) {
+                auxiliaryMetric(
+                    label: String(localized: "今日阅读"),
+                    value: ReadingStatsViewModel.formattedCompactDuration(viewModel.todaySeconds),
+                    showsLeadingDivider: false
+                )
+                auxiliaryMetric(
+                    label: String(localized: "日均阅读"),
+                    value: ReadingStatsViewModel.formattedCompactDuration(viewModel.dailyAverageSeconds),
+                    showsLeadingDivider: true
+                )
+                auxiliaryMetric(
+                    label: String(localized: "连续阅读"),
+                    value: viewModel.streakDays > 0
+                        ? String(localized: "\(viewModel.streakDays) 天")
+                        : String(localized: "未开始"),
+                    showsLeadingDivider: true
+                )
+            }
+            .padding(.top, 14)
+        }
+        .padding(.horizontal, 4)
+        .padding(.bottom, 6)
+    }
+
+    @ViewBuilder
+    private func heroDurationText(parts: ReadingStatsViewModel.HeroDurationParts) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            if parts.hours > 0 {
+                Text("\(parts.hours)")
+                    .font(.system(size: 44, weight: .medium, design: .serif))
+                    .monospacedDigit()
+                    .foregroundStyle(InkPaper.ink)
+                Text("小时")
+                    .appFont(size: 14, weight: .medium)
+                    .foregroundStyle(InkPaper.inkSecondary)
+                    .padding(.trailing, 4)
+                Text("\(parts.minutes)")
+                    .font(.system(size: 44, weight: .medium, design: .serif))
+                    .monospacedDigit()
+                    .foregroundStyle(InkPaper.ink)
+                Text("分钟")
+                    .appFont(size: 14, weight: .medium)
+                    .foregroundStyle(InkPaper.inkSecondary)
+            } else {
+                Text("\(parts.minutes)")
+                    .font(.system(size: 44, weight: .medium, design: .serif))
+                    .monospacedDigit()
+                    .foregroundStyle(InkPaper.ink)
+                Text("分钟")
+                    .appFont(size: 14, weight: .medium)
+                    .foregroundStyle(InkPaper.inkSecondary)
+            }
+        }
+        .modifier(NumericTextTransitionModifier())
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: viewModel.periodTotalSeconds)
+    }
+
+    private func auxiliaryMetric(label: String, value: String, showsLeadingDivider: Bool) -> some View {
+        HStack(spacing: 0) {
+            if showsLeadingDivider {
+                Rectangle()
+                    .fill(InkPaper.hairline)
+                    .frame(width: 1, height: 34)
+                    .padding(.trailing, 14)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label)
+                    .appFont(size: 12)
+                    .foregroundStyle(InkPaper.inkSecondary)
+                Text(value)
+                    .appFont(size: 15, weight: .semibold)
+                    .monospacedDigit()
+                    .foregroundStyle(InkPaper.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .modifier(NumericTextTransitionModifier())
+            }
+            Spacer(minLength: 4)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - 2. Interactive Daily Trend Chart Card
+
+    private var selectedBar: ReadingStatsViewModel.DayBar? {
+        if let selectedDayID, let match = viewModel.dailyBars.first(where: { $0.id == selectedDayID }) {
+            return match
+        }
+        return viewModel.dailyBars.last
+    }
+
+    private var selectedDayHeadline: String {
+        guard let bar = selectedBar else { return "" }
+        let dayLabel = bar.isToday
+            ? String(localized: "今天")
+            : ReadingStatsViewModel.shortMonthDay(bar.date)
+        return "\(dayLabel) · \(ReadingStatsViewModel.formattedCompactDuration(bar.seconds))"
+    }
+
+    private var dailyTrendCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("每日时长")
+                    .appFont(size: 16, weight: .semibold)
+                    .foregroundStyle(InkPaper.ink)
+                Spacer(minLength: 8)
+                if !selectedDayHeadline.isEmpty {
+                    Text(selectedDayHeadline)
+                        .appFont(size: 12.5, weight: .semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(InkPaper.accent)
+                        .accessibilityIdentifier("readingStats.selectedDaySummary")
+                }
+            }
+
+            if !viewModel.dailyBars.isEmpty {
+                ReadingTrendBarChart(
+                    bars: viewModel.dailyBars,
+                    period: viewModel.selectedPeriod,
+                    selectedDayID: selectedBar?.id,
+                    onSelectDay: { bar in
+                        guard selectedDayID != bar.id else { return }
+                        AppHaptics.light()
+                        selectedDayID = bar.id
+                    }
+                )
+            }
+
+            if !viewModel.trendSummaryText.isEmpty {
+                Text(viewModel.trendSummaryText)
+                    .appFont(size: 12)
+                    .foregroundStyle(InkPaper.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("readingStats.trendInsight")
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(InkPaper.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(InkPaper.hairline.opacity(0.6), lineWidth: 0.5)
+        )
+    }
+
+    // MARK: - 3. Time Distribution Card (Method / Book)
+
+    private var timeDistributionCard: some View {
+        let slices = viewModel.activeDistribution
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 10) {
+                Text("时间分配")
+                    .appFont(size: 16, weight: .semibold)
+                    .foregroundStyle(InkPaper.ink)
+                Spacer(minLength: 8)
+                AppSegmentedControl(
+                    options: ReadingStatsViewModel.DistributionMode.allCases.map { ($0, $0.title) },
+                    selection: distributionBinding,
+                    style: .surface,
+                    height: 30,
+                    accessibilityIdentifier: "readingStats.distributionPicker"
+                )
+                .frame(width: 112)
+            }
+
+            if slices.isEmpty {
+                if !viewModel.isLoading {
+                    Text("这段时间还没有可统计的阅读记录。")
+                        .appFont(size: 13)
+                        .foregroundStyle(InkPaper.inkSecondary)
+                        .padding(.vertical, 8)
+                }
+            } else {
+                DistributionStackedBar(slices: slices)
+                    .frame(height: 12)
+
+                VStack(spacing: 0) {
+                    ForEach(Array(slices.enumerated()), id: \.element.id) { index, slice in
+                        HStack(spacing: 9) {
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(ReadingStatsPalette.color(at: slice.colorIndex))
+                                .frame(width: 9, height: 9)
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(slice.title)
+                                    .appFont(size: 14, weight: .regular)
+                                    .foregroundStyle(InkPaper.ink)
+                                    .lineLimit(1)
+                                if let subtitle = slice.subtitle, !subtitle.isEmpty {
+                                    Text(subtitle)
+                                        .appFont(size: 11)
+                                        .foregroundStyle(InkPaper.inkTertiary)
+                                        .lineLimit(1)
+                                }
+                            }
+
+                            Spacer(minLength: 8)
+
+                            Text(ReadingStatsViewModel.formattedCompactDuration(slice.seconds))
+                                .appFont(size: 13, weight: .medium)
+                                .monospacedDigit()
+                                .foregroundStyle(InkPaper.ink)
+
+                            Text("\(slice.percentage)%")
+                                .appFont(size: 12)
+                                .monospacedDigit()
+                                .foregroundStyle(InkPaper.inkSecondary)
+                                .frame(width: 38, alignment: .trailing)
+                        }
+                        .frame(minHeight: 36)
+
+                        if index + 1 < slices.count {
+                            Rectangle()
+                                .fill(InkPaper.hairline.opacity(0.65))
+                                .frame(height: 0.5)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(InkPaper.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(InkPaper.hairline.opacity(0.6), lineWidth: 0.5)
+        )
+    }
+
+    private func syncDefaultSelectedDay() {
+        if let selectedDayID, viewModel.dailyBars.contains(where: { $0.id == selectedDayID }) {
+            return
+        }
+        selectedDayID = viewModel.dailyBars.last?.id
     }
 }
 
@@ -112,46 +399,181 @@ private struct ReadingStatsNavigationChrome: ViewModifier {
     }
 }
 
-/// 近 7 天的小柱状图：一行放在 List 的一个 Section 里，不是独立的卡片。
-private struct WeeklyBarsRow: View {
+private struct NumericTextTransitionModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.contentTransition(.numericText())
+        } else {
+            content
+        }
+    }
+}
+
+private enum ReadingStatsPalette {
+    static var mutedBarColor: Color {
+        #if canImport(UIKit)
+        Color(uiColor: InkPaper.dynamicUI(light: 0xD7C3B3, dark: 0x6B5D52))
+        #else
+        InkPaper.fill
+        #endif
+    }
+
+    static func color(at index: Int) -> Color {
+        #if canImport(UIKit)
+        switch index {
+        case 0: return InkPaper.accent
+        case 1: return Color(uiColor: InkPaper.dynamicUI(light: 0x5E857B, dark: 0x7BA398))
+        case 2: return Color(uiColor: InkPaper.dynamicUI(light: 0xB58D54, dark: 0xCCA46A))
+        default: return Color(uiColor: InkPaper.dynamicUI(light: 0x827E94, dark: 0x9C98AE))
+        }
+        #else
+        switch index {
+        case 0: return InkPaper.accent
+        case 1: return .teal
+        case 2: return .orange
+        default: return .indigo
+        }
+        #endif
+    }
+}
+
+/// 可交互圆角柱状图（高度 152pt）：支持点按与横向拖动查看指定日期时长。
+private struct ReadingTrendBarChart: View {
     let bars: [ReadingStatsViewModel.DayBar]
+    let period: ReadingStatsViewModel.Period
+    let selectedDayID: String?
+    let onSelectDay: (ReadingStatsViewModel.DayBar) -> Void
 
     private static let weekdaySymbols = ["一", "二", "三", "四", "五", "六", "日"]
+    private static let barAreaHeight: CGFloat = 128
 
     private var maxSeconds: Int {
         max(bars.map(\.seconds).max() ?? 0, 1)
     }
 
-    var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            ForEach(bars) { bar in
-                VStack(spacing: 4) {
-                    GeometryReader { proxy in
-                        let fraction = min(max(Double(bar.seconds) / Double(maxSeconds), 0), 1)
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .fill(bar.isToday ? InkPaper.accent : InkPaper.fill)
-                            .frame(height: max(proxy.size.height * fraction, bar.seconds > 0 ? 3 : 1))
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-                    }
-                    Text(weekdayLabel(for: bar.date))
-                        .appFont(size: 10)
-                        .foregroundStyle(bar.isToday ? InkPaper.accent : .secondary)
-                }
-            }
-        }
-        .frame(height: 76)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilitySummary)
+    private var isLongPeriod: Bool {
+        period == .thirtyDays
     }
 
-    private func weekdayLabel(for date: Date) -> String {
-        let weekday = Calendar.current.component(.weekday, from: date)
-        // Calendar.weekday: 1=周日…7=周六；换成「一二三四五六日」的下标。
+    var body: some View {
+        GeometryReader { proxy in
+            let totalWidth = max(proxy.size.width, 1)
+            let spacing: CGFloat = isLongPeriod ? 2 : 6
+            let cornerRadius: CGFloat = isLongPeriod ? 3 : 6
+
+            ZStack(alignment: .top) {
+                // 3 条轻量水平参考线，落在柱状图绘图区内。
+                VStack(spacing: 0) {
+                    referenceLine
+                    Spacer()
+                    referenceLine
+                    Spacer()
+                    referenceLine
+                }
+                .frame(height: Self.barAreaHeight)
+
+                HStack(alignment: .bottom, spacing: spacing) {
+                    ForEach(Array(bars.enumerated()), id: \.element.id) { index, bar in
+                        let isSelected = bar.id == selectedDayID
+                        let fraction = min(max(Double(bar.seconds) / Double(maxSeconds), 0), 1)
+                        let barHeight: CGFloat = bar.seconds > 0
+                            ? max(6, Self.barAreaHeight * CGFloat(fraction) * 0.92)
+                            : 3
+
+                        Button {
+                            onSelectDay(bar)
+                        } label: {
+                            VStack(spacing: 6) {
+                                Spacer(minLength: 0)
+                                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                    .fill(isSelected ? InkPaper.accent : ReadingStatsPalette.mutedBarColor)
+                                    .frame(
+                                        maxWidth: isLongPeriod ? .infinity : 26,
+                                        minHeight: barHeight,
+                                        maxHeight: barHeight
+                                    )
+
+                                Text(axisLabel(for: bar, at: index))
+                                    .appFont(size: isLongPeriod ? 10 : 11, weight: isSelected ? .semibold : .regular)
+                                    .foregroundStyle(isSelected ? InkPaper.accent : InkPaper.inkSecondary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .frame(height: 18)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { value in
+                        guard !bars.isEmpty,
+                              abs(value.translation.width) > abs(value.translation.height) else {
+                            return
+                        }
+                        let clampedX = min(max(value.location.x, 0), totalWidth - 0.001)
+                        let index = min(max(Int(clampedX / totalWidth * CGFloat(bars.count)), 0), bars.count - 1)
+                        onSelectDay(bars[index])
+                    }
+            )
+        }
+        .frame(height: Self.barAreaHeight + 24)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilitySummary)
+        .accessibilityIdentifier("readingStats.trendChart")
+    }
+
+    private var referenceLine: some View {
+        Rectangle()
+            .fill(InkPaper.hairline.opacity(0.85))
+            .frame(height: 0.75)
+    }
+
+    private func axisLabel(for bar: ReadingStatsViewModel.DayBar, at index: Int) -> String {
+        if bar.isToday {
+            return String(localized: "今")
+        }
+        if isLongPeriod {
+            if index % 7 == 0 && index < bars.count - 2 {
+                return ReadingStatsViewModel.shortMonthDay(bar.date)
+            }
+            return ""
+        }
+        let weekday = Calendar.current.component(.weekday, from: bar.date)
         return Self.weekdaySymbols[(weekday + 5) % 7]
     }
 
     private var accessibilitySummary: String {
-        bars.map { "\(weekdayLabel(for: $0.date)) \(ReadingStatsViewModel.formattedDuration($0.seconds))" }
-            .joined(separator: "，")
+        bars.map {
+            let label = $0.isToday ? "今天" : ReadingStatsViewModel.shortMonthDay($0.date)
+            return "\(label) \(ReadingStatsViewModel.formattedCompactDuration($0.seconds))"
+        }.joined(separator: "，")
+    }
+}
+
+private struct DistributionStackedBar: View {
+    let slices: [ReadingStatsViewModel.DistributionSlice]
+
+    var body: some View {
+        GeometryReader { proxy in
+            let totalWidth = max(proxy.size.width, 1)
+            let gap: CGFloat = slices.count > 1 ? 3 : 0
+            let availableWidth = max(0, totalWidth - gap * CGFloat(max(slices.count - 1, 0)))
+            let totalPct = max(slices.reduce(0) { $0 + $1.percentage }, 1)
+
+            HStack(spacing: gap) {
+                ForEach(slices) { slice in
+                    let width = availableWidth * CGFloat(slice.percentage) / CGFloat(totalPct)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(ReadingStatsPalette.color(at: slice.colorIndex))
+                        .frame(width: max(width, 3))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
     }
 }
