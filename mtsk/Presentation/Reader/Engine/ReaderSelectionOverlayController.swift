@@ -40,6 +40,16 @@ public extension MTSKCoreTextUtil {
         }
         return end > start ? NSRange(location: start, length: end - start) : range
     }
+
+    /// 把 range 夹在文本范围内，并保证至少 1 个字符（空文本返回零长范围）。
+    /// 长按按词吸附的选区计算也走这里，避免各处自行夹取。
+    func clampedSelectionRange(_ range: NSRange, in text: NSString) -> NSRange {
+        let length = text.length
+        guard length > 0 else { return NSRange(location: 0, length: 0) }
+        let location = min(max(range.location, 0), length - 1)
+        let upper = max(location + 1, min(NSMaxRange(range), length))
+        return NSRange(location: location, length: upper - location)
+    }
 }
 
 /// 分页与滚动容器共用的选区交互浮层控制器：统一管理左右水滴拖柄、1.5x 放大镜与深色胶囊菜单。
