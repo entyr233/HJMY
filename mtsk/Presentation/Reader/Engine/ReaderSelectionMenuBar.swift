@@ -128,6 +128,7 @@ private final class SelectionMenuScrollView: UIScrollView {
 
 /// 固定图标槽高度与居中对齐的操作按钮，避免不同 SF Symbol 高度差异导致文字基线高低不一。
 private final class SelectionMenuActionButton: UIButton {
+    let iconSlotView = UIView()
     let iconImageView = UIImageView()
     let captionLabel = UILabel()
     private let contentStack = UIStackView()
@@ -160,6 +161,9 @@ private final class SelectionMenuActionButton: UIButton {
         contentStack.isUserInteractionEnabled = false
         contentStack.translatesAutoresizingMaskIntoConstraints = false
 
+        iconSlotView.isUserInteractionEnabled = false
+        iconSlotView.translatesAutoresizingMaskIntoConstraints = false
+
         let symbolConfig = UIImage.SymbolConfiguration(
             pointSize: ReaderSelectionMenuMetrics.iconPointSize,
             weight: .medium
@@ -182,13 +186,23 @@ private final class SelectionMenuActionButton: UIButton {
         captionLabel.setContentHuggingPriority(.required, for: .vertical)
         captionLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
-        contentStack.addArrangedSubview(iconImageView)
+        iconSlotView.addSubview(iconImageView)
+        contentStack.addArrangedSubview(iconSlotView)
         contentStack.addArrangedSubview(captionLabel)
         addSubview(contentStack)
 
+        let preferredSlotWidth = iconSlotView.widthAnchor.constraint(
+            equalToConstant: ReaderSelectionMenuMetrics.iconSlotMinWidth
+        )
+        preferredSlotWidth.priority = .defaultHigh
+
         NSLayoutConstraint.activate([
-            iconImageView.heightAnchor.constraint(equalToConstant: ReaderSelectionMenuMetrics.iconSlotHeight),
-            iconImageView.widthAnchor.constraint(greaterThanOrEqualToConstant: ReaderSelectionMenuMetrics.iconSlotMinWidth),
+            iconSlotView.heightAnchor.constraint(equalToConstant: ReaderSelectionMenuMetrics.iconSlotHeight),
+            iconSlotView.widthAnchor.constraint(greaterThanOrEqualToConstant: ReaderSelectionMenuMetrics.iconSlotMinWidth),
+            iconSlotView.widthAnchor.constraint(greaterThanOrEqualTo: iconImageView.widthAnchor),
+            preferredSlotWidth,
+            iconImageView.centerXAnchor.constraint(equalTo: iconSlotView.centerXAnchor),
+            iconImageView.centerYAnchor.constraint(equalTo: iconSlotView.centerYAnchor),
             captionLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: ReaderSelectionMenuMetrics.titleMinHeight),
 
             contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: ReaderSelectionMenuMetrics.buttonHorizontalPadding),
@@ -240,7 +254,7 @@ public final class ReaderSelectionMenuBar: UIView {
     var renderedActionIconFramesInBar: [CGRect] {
         actionsRow.arrangedSubviews.compactMap { view in
             guard let button = view as? SelectionMenuActionButton else { return nil }
-            return convert(button.iconImageView.bounds, from: button.iconImageView)
+            return convert(button.iconSlotView.bounds, from: button.iconSlotView)
         }
     }
 
