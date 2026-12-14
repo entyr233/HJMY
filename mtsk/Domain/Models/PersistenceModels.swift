@@ -247,8 +247,29 @@ struct BookmarkEntry: Codable, Hashable, Identifiable, Sendable {
     let chapterURL: String
     let chapterTitle: String
     let pageIndex: Int
+    let textOffset: Int?
     let createdAt: Date
     let updatedAt: Date
+
+    init(
+        bookID: String,
+        bookTitle: String,
+        chapterURL: String,
+        chapterTitle: String,
+        pageIndex: Int,
+        textOffset: Int? = nil,
+        createdAt: Date,
+        updatedAt: Date
+    ) {
+        self.bookID = bookID
+        self.bookTitle = bookTitle
+        self.chapterURL = chapterURL
+        self.chapterTitle = chapterTitle
+        self.pageIndex = pageIndex
+        self.textOffset = textOffset
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
 
     var id: String {
         Self.id(bookID: bookID, chapterURL: chapterURL)

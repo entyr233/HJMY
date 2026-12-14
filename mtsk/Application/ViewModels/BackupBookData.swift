@@ -70,7 +70,8 @@ struct BackupBookData: Codable, Equatable, Sendable {
         }
         for bookmark in bookmarks {
             guard short(bookmark.bookID), short(bookmark.bookTitle), long(bookmark.chapterURL), short(bookmark.chapterTitle),
-                  bookmark.pageIndex >= 0, validDate(bookmark.createdAt), validDate(bookmark.updatedAt) else {
+                  bookmark.pageIndex >= 0, (bookmark.textOffset ?? 0) >= 0,
+                  validDate(bookmark.createdAt), validDate(bookmark.updatedAt) else {
                 throw ReaderError.storageFailure("备份包含无效的书签。")
             }
         }

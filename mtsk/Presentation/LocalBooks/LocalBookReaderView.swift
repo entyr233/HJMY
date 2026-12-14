@@ -3,6 +3,30 @@ import PDFKit
 import UniformTypeIdentifiers
 import WebKit
 
+struct LocalBookmarkNavigationTarget: Equatable {
+    let chapterIndex: Int
+    let pageIndex: Int
+    let initialTextOffset: Int?
+
+    var restoresTextOffset: Bool {
+        initialTextOffset != nil
+    }
+
+    static func resolve(
+        bookmark: BookmarkEntry,
+        chapterIndex: Int,
+        usesOriginalEPUB: Bool
+    ) -> LocalBookmarkNavigationTarget {
+        let safePage = max(bookmark.pageIndex, 0)
+        let resolvedOffset: Int? = usesOriginalEPUB ? nil : bookmark.textOffset.map { max($0, 0) }
+        return LocalBookmarkNavigationTarget(
+            chapterIndex: chapterIndex,
+            pageIndex: safePage,
+            initialTextOffset: resolvedOffset
+        )
+    }
+}
+
 struct LocalBookReaderView: View {
     @Environment(\.colorScheme) private var inheritedColorScheme
     @Environment(\.readerSystemColorScheme) private var readerSystemColorScheme
@@ -17,17 +41,17 @@ struct LocalBookReaderView: View {
     @AppStorage private var prefersOriginalEPUB: Bool?
     @AppStorage private var pdfDisplayModeRaw: Int
     @State private var textOffset: Int?
-    @State private var initialTextOffset: Int
+    @State private var initialTextOffset: Int?
     @State private var jumpToLastPage = false
     @State private var legacyProgress: Double?
     @State private var followsSpeech = true
     @State private var originalPresented = false
     @State private var tutorialPresented = false
-    @State private var showsSwipeGestureEditor = false
     @State private var showsTapZoneEditor = false
     @State private var showsSelectionMenuEditor = false
-    @AppStorage("tr_useLongPress") private var longPressSelectText = true
+    @AppStorage(ReaderLongPressSelectionPreference.storageKey) private var longPressSelectText = true
     @ObservedObject private var speechSession = ReadAloudSessionStore.shared
+    @State private var readingSessionHandle: ReadingSessionTracker.Handle?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.bookCloseAction) private var bookCloseAction
     @Environment(\.scenePhase) private var scenePhase
@@ -141,7 +165,7 @@ struct LocalBookReaderView: View {
         let progress = epubResume?.progression ?? book.progression
         let chapter = book.format == .pdf ? max(0, book.chapterIndex) : min(max(0, book.chapterIndex), max(0, book.chapters.count - 1))
         _textOffset = State(initialValue: book.format == .epub ? offset : (offset ?? 0))
-        _initialTextOffset = State(initialValue: offset ?? 0)
+        _initialTextOffset = State(initialValue: offset)
         _legacyProgress = State(initialValue: offset == nil && progress > 0 && book.format != .pdf ? progress : nil)
         _chapter = State(initialValue: epubResume?.chapter ?? chapter)
         _progression = State(initialValue: progress)
@@ -366,11 +390,17 @@ struct LocalBookReaderView: View {
             preferences.clearSessionAppearanceOverride()
         }
         .onAppear {
+            ReaderLongPressSelectionPreference.migrateLegacyTrialKeyIfNeeded()
             UIDevice.current.isBatteryMonitoringEnabled = true
             if previousIdleTimer == nil {
                 previousIdleTimer = UIApplication.shared.isIdleTimerDisabled
             }
             UIApplication.shared.isIdleTimerDisabled = preferences.keepScreenOn || autoReadSession.phase.isAdvancing
+            startOrResumeLocalReadingSession()
+        }
+        .onChangeCompat(of: book.id) { _ in
+            endLocalReadingSession()
+            startOrResumeLocalReadingSession()
         }
         .onChangeCompat(of: preferences.keepScreenOn) {
             UIApplication.shared.isIdleTimerDisabled = $0 || autoReadSession.phase.isAdvancing
@@ -573,24 +603,6 @@ struct LocalBookReaderView: View {
         .alert("翻页区域", isPresented: $tutorialPresented) {
             Button("知道了", role: .cancel) {}
         } message: { Text("轻触中间显示工具栏，轻点左上角返回。滑动正文按「手势操作」执行。") }
-        .sheet(isPresented: $showsSwipeGestureEditor) {
-            CompatibleNavigationRoot {
-                ReaderSwipeGestureEditor(
-                    showsDoneButton: true,
-                    allowsSourceSwitch: false,
-                    allowsBookmark: book.format != .pdf,
-                    onBackToInteraction: {
-                        showsSwipeGestureEditor = false
-                        open(.interaction)
-                    },
-                    onShowTutorial: {
-                        showsSwipeGestureEditor = false
-                        tutorialPresented = true
-                    }
-                )
-            }
-            .preferredColorScheme(theme.isDark ? .dark : .light)
-        }
         .sheet(item: $selectionFilterDraft) { draft in
             ReaderFilterRuleEditorSheet(
                 initialRule: nil,
@@ -623,6 +635,7 @@ struct LocalBookReaderView: View {
             CompatibleNavigationRoot {
                 ReaderSelectionMenuEditorView(
                     showsDoneButton: true,
+                    supportedItems: supportedLocalSelectionMenuItems,
                     onBackToInteraction: {
                         showsSelectionMenuEditor = false
                         open(.interaction)
@@ -640,8 +653,12 @@ struct LocalBookReaderView: View {
             await library.saveProgress(id: book.id, chapter: chapter, progression: progression, resourcePath: resourcePath, textOffset: textOffset)
         }
         .onDisappear {
-            // 全屏排版编辑器弹出时会触发底层阅读页的 onDisappear，此时不终止阅读态或取消任务（自动阅读已在 openTypographyEditor 中暂停）。
-            guard typographyEditorSession == nil else { return }
+            // 全屏排版编辑器弹出时会触发底层阅读页的 onDisappear，此时暂停计时但不终止阅读态或取消任务（自动阅读已在 openTypographyEditor 中暂停）。
+            guard typographyEditorSession == nil else {
+                pauseLocalReadingSession()
+                return
+            }
+            endLocalReadingSession()
             autoReadSession.end()
             wallpaperActionTask?.cancel()
             if !isClosingEPUB { save() }
@@ -652,9 +669,17 @@ struct LocalBookReaderView: View {
             }
         }
         .onReceive(PremiumGate.observedAccess(for: .dialogueHighlight)) { allowsDialogueHighlight = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            pauseLocalReadingSession()
+        }
         .onChangeCompat(of: scenePhase) { phase in
-            if phase != .active {
+            if phase == .active {
+                if typographyEditorSession == nil {
+                    startOrResumeLocalReadingSession()
+                }
+            } else {
                 autoReadSession.pause()
+                pauseLocalReadingSession()
                 save()
             }
         }
@@ -842,7 +867,7 @@ struct LocalBookReaderView: View {
             allowed: allowsDialogueHighlight
         )
         let anchorChapter = chapter
-        let anchorOffset = textOffset ?? initialTextOffset
+        let anchorOffset = textOffset ?? initialTextOffset ?? 0
         let context: ReaderLivePreviewContext
         if let content = paging.chapters[chapter],
            !content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -975,14 +1000,15 @@ struct LocalBookReaderView: View {
     }
 
     private func nativeReader(_ content: LocalBookPublicationChapter, date: Date) -> some View {
-        ReaderRendererHost(
+        let resolvedInitialTextOffset = restoredNativeOffset(in: content)
+        return ReaderRendererHost(
             bookID: LocalBookReadAloudSource.bookID(for: book), chapterID: localChapterID(chapter),
             chapterIndex: chapter, chapterURL: content.path, chapterSourceID: "local",
             bookTitle: book.title, chapterTitle: title,
             text: filteredLocalText(content.text),
             contentRevision: localChapterContentRevision(content),
             attributedText: nil, adjacentPageCandidates: adjacentCandidates,
-            initialPage: visiblePage, initialTextOffset: restoredNativeOffset(in: content), jumpToLastPage: jumpToLastPage,
+            initialPage: visiblePage, initialTextOffset: resolvedInitialTextOffset ?? 0, jumpToLastPage: jumpToLastPage,
             gesturesEnabled: panel == nil, fontName: preferences.fontName,
             fontSize: preferences.fontSize, lineSpacing: preferences.lineSpacing, alignment: readerAlignment,
             typography: .init(headIndentCharacters: preferences.headIndentCharacters, fontWeight: preferences.fontWeight,
@@ -1019,7 +1045,7 @@ struct LocalBookReaderView: View {
             speechPosition: usesPDFImageLayout ? nil : localSpeechPosition,
             speechFollowMode: followsSpeech ? .following : .browsing,
             onUserPageNavigation: { followsSpeech = false },
-            restoreTextOffset: true, navigationRevision: navigationRevision,
+            restoreTextOffset: resolvedInitialTextOffset != nil, navigationRevision: navigationRevision,
             mediaHTML: content.mediaHTML,
             onInlineAction: { action, _, chapterPath, _ in
                 let owner = paging.chapters.values.first { $0.path == chapterPath }
@@ -1157,7 +1183,7 @@ struct LocalBookReaderView: View {
         progression = Double(selection.pageIndex) / Double(max(selection.totalPages - 1, 1))
     }
 
-    private func restoredNativeOffset(in content: LocalBookPublicationChapter) -> Int {
+    private func restoredNativeOffset(in content: LocalBookPublicationChapter) -> Int? {
         guard book.format == .epub else { return initialTextOffset }
         if let targetPath, let fragment = try? LocalBookFiles.resource(targetPath, in: root).fragment,
            let anchor = content.anchors[fragment] {
@@ -1233,7 +1259,7 @@ struct LocalBookReaderView: View {
         originalLinkOrigin = nil
         if usesOriginalEPUB {
             targetPath = resourcePath
-            initialTextOffset = textOffset ?? 0
+            initialTextOffset = textOffset
             legacyProgress = textOffset == nil && progression > 0 ? progression : nil
         } else {
             originalTargetPath = targetPath ?? resourcePath
@@ -1749,21 +1775,37 @@ struct LocalBookReaderView: View {
         return true
     }
 
-    private func goToChapter(_ index: Int, path: String? = nil, offset: Int = 0, lastPage: Bool = false, fromAutoRead: Bool = false) {
+    private func goToChapter(
+        _ index: Int,
+        path: String? = nil,
+        offset: Int? = 0,
+        pageIndex: Int = 0,
+        lastPage: Bool = false,
+        fromAutoRead: Bool = false
+    ) {
         guard (0..<chapterCount).contains(index) else { return }
         if !fromAutoRead { autoReadSession.pause() }
         if book.format != .epub { save() }
+        let isSameChapter = (chapter == index)
+        let targetPage = lastPage ? 0 : max(pageIndex, 0)
+        let targetOffset = lastPage ? nil : offset.map { max($0, 0) }
         chapter = index
         targetPath = path
         originalTargetPath = path
         originalResourcePath = nil
         originalLinkOrigin = nil
         resourcePath = path ?? book.chapters[safeLocal: index]?.path
-        textOffset = usesOriginalEPUB ? nil : offset
-        initialTextOffset = offset
+        textOffset = usesOriginalEPUB ? nil : targetOffset
+        initialTextOffset = targetOffset
         legacyProgress = nil
-        jumpToLastPage = lastPage; progression = 0; visiblePage = 0; visiblePageCount = 1
-        navigationRevision += 1; webError = nil
+        jumpToLastPage = lastPage
+        progression = 0
+        visiblePage = usesOriginalEPUB ? 0 : targetPage
+        if !isSameChapter {
+            visiblePageCount = 1
+        }
+        navigationRevision += 1
+        webError = nil
         if usesOriginalEPUB { loadingError = nil }
     }
     private var originalSheetTitle: String {
@@ -1893,6 +1935,7 @@ struct LocalBookReaderView: View {
         let chapterURL = currentLocalBookmarkChapterURL
         let chapterTitle = title
         let pageIndex = max(visiblePage, 0)
+        let savedTextOffset = usesOriginalEPUB ? nil : (textOffset ?? initialTextOffset)
         let wasBookmarked = isBookmarked
         isBookmarked.toggle()
         Task {
@@ -1911,7 +1954,8 @@ struct LocalBookReaderView: View {
                             bookTitle: book.title,
                             chapterURL: chapterURL,
                             chapterTitle: chapterTitle,
-                            pageIndex: pageIndex
+                            pageIndex: pageIndex,
+                            textOffset: savedTextOffset
                         )
                     )
                     await loadLocalBookmarks()
@@ -1964,10 +2008,16 @@ struct LocalBookReaderView: View {
             annotationController.notify("书签章节不存在")
             return
         }
-        goToChapter(targetIndex)
-        if !usesOriginalEPUB {
-            visiblePage = max(bookmark.pageIndex, 0)
-        }
+        let target = LocalBookmarkNavigationTarget.resolve(
+            bookmark: bookmark,
+            chapterIndex: targetIndex,
+            usesOriginalEPUB: usesOriginalEPUB
+        )
+        goToChapter(
+            target.chapterIndex,
+            offset: target.initialTextOffset,
+            pageIndex: target.pageIndex
+        )
         catalogSearch = ""
         closeCatalogToReading()
     }
@@ -2026,7 +2076,36 @@ struct LocalBookReaderView: View {
         }
     }
 
+    private func startOrResumeLocalReadingSession() {
+        let shouldRun = scenePhase == .active && typographyEditorSession == nil
+        if let handle = readingSessionHandle {
+            if shouldRun {
+                ReadingSessionTracker.shared.resume(handle)
+            }
+            return
+        }
+        readingSessionHandle = ReadingSessionTracker.shared.begin(
+            bookID: annotationBookID,
+            bookTitle: book.title,
+            mediaType: .local,
+            initiallyActive: shouldRun
+        )
+    }
+
+    private func pauseLocalReadingSession() {
+        if let handle = readingSessionHandle {
+            ReadingSessionTracker.shared.pauseImmediately(handle)
+        }
+    }
+
+    private func endLocalReadingSession() {
+        guard let handle = readingSessionHandle else { return }
+        readingSessionHandle = nil
+        ReadingSessionTracker.shared.endImmediately(handle)
+    }
+
     private func finish() {
+        endLocalReadingSession()
         autoReadSession.end()
         if book.format == .epub {
             guard !isClosingEPUB else { return }

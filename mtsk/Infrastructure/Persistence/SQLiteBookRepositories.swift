@@ -231,12 +231,13 @@ actor SQLiteBookmarkRepository: BookmarkRepositoryProtocol {
             """
             INSERT INTO bookmarks (
                 id, book_id, book_title, chapter_url, chapter_title,
-                page_index, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                page_index, text_offset, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 book_title = excluded.book_title,
                 chapter_title = excluded.chapter_title,
                 page_index = excluded.page_index,
+                text_offset = excluded.text_offset,
                 updated_at = excluded.updated_at;
             """,
             bindings: [
@@ -246,6 +247,7 @@ actor SQLiteBookmarkRepository: BookmarkRepositoryProtocol {
                 .text(entry.chapterURL),
                 .text(entry.chapterTitle),
                 .integer(Int64(max(entry.pageIndex, 0))),
+                entry.textOffset.map { .integer(Int64(max($0, 0))) } ?? .null,
                 .double(entry.createdAt.timeIntervalSince1970),
                 .double(entry.updatedAt.timeIntervalSince1970)
             ]
@@ -267,6 +269,7 @@ actor SQLiteBookmarkRepository: BookmarkRepositoryProtocol {
             chapterURL: row.string("chapter_url"),
             chapterTitle: row.optionalString("chapter_title") ?? "",
             pageIndex: Int(row.optionalInteger("page_index") ?? 0),
+            textOffset: row.optionalInteger("text_offset").map { max(Int($0), 0) },
             createdAt: row.optionalDouble("created_at").map(Date.init(timeIntervalSince1970:)) ?? updatedAt,
             updatedAt: updatedAt
         )

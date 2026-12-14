@@ -400,6 +400,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
                     dialogueHighlight: dialogueHighlight
                 )
             } else if pageRequestChanged,
+                      context.coordinator.navigationRevision == navigationRevision,
                       !context.coordinator.awaitingInitialPageReport,
                       context.coordinator.pendingReportedPage == nil,
                       !host.isUserScrolling,
@@ -417,10 +418,24 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
 
         if context.coordinator.navigationRevision != navigationRevision {
             context.coordinator.navigationRevision = navigationRevision
-            if !contentChanged, !jumpToLastPage, let offset = initialTextOffset {
+            switch Self.sameChapterNavigationAction(
+                contentChanged: contentChanged,
+                jumpToLastPage: jumpToLastPage,
+                initialPage: initialPage,
+                initialTextOffset: initialTextOffset
+            ) {
+            case .none:
+                break
+            case .seekTextOffset(let offset):
                 context.coordinator.presentationGeneration &+= 1
                 context.coordinator.awaitingInitialPageReport = true
+                context.coordinator.pendingReportedPage = nil
                 host.seekToTextOffset(offset)
+            case .seekPageIndex(let pageIndex):
+                context.coordinator.presentationGeneration &+= 1
+                context.coordinator.awaitingInitialPageReport = true
+                context.coordinator.pendingReportedPage = nil
+                host.seekToPageIndex(pageIndex)
             }
         }
 
@@ -475,6 +490,25 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         host.totalChapterCount = totalChapterCount
         host.speakingColor = UIColor.systemOrange.withAlphaComponent(0.18)
         host.bookAnnotations = annotations
+    }
+
+    enum SameChapterNavigationAction: Equatable {
+        case none
+        case seekTextOffset(Int)
+        case seekPageIndex(Int)
+    }
+
+    static func sameChapterNavigationAction(
+        contentChanged: Bool,
+        jumpToLastPage: Bool,
+        initialPage: Int,
+        initialTextOffset: Int?
+    ) -> SameChapterNavigationAction {
+        guard !contentChanged, !jumpToLastPage else { return .none }
+        if let offset = initialTextOffset {
+            return .seekTextOffset(max(0, offset))
+        }
+        return .seekPageIndex(max(0, initialPage))
     }
 
     struct RequestedChapter: Equatable {

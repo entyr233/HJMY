@@ -713,9 +713,19 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
 
     public func gotoPage(at index: Int, animated: Bool = false) {
         repaginationAnchorTextOffset = nil
-        self.currentPageIndex = index
-        pageContainer?.gotoPage(at: index, animated: animated)
-        scrollContainer?.scrollToPage(index, animated: animated)
+        pendingInitialTextOffset = nil
+        let clampedIndex = totalPagesCount > 0 ? min(max(index, 0), totalPagesCount - 1) : max(index, 0)
+        self.currentPageIndex = clampedIndex
+        pageContainer?.gotoPage(at: clampedIndex, animated: animated)
+        if let scrollContainer {
+            scrollContainer.scrollToPage(clampedIndex, animated: animated)
+            reportScrollProgress(
+                from: scrollContainer,
+                chapterIndex: currentChapterIndex,
+                pageIndex: clampedIndex,
+                force: true
+            )
+        }
     }
 
     private var latestSpeechPosition: (chapterIndex: Int, range: NSRange?, autoFollow: Bool)?
@@ -936,7 +946,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         self.currentChapterID = chapterID
         self.currentChapterURL = chapterURL
         self.currentSourceID = sourceID
-        self.currentPageIndex = initialPageIndex
+        self.currentPageIndex = max(0, initialPageIndex)
         self.pendingInitialTextOffset = initialTextOffset
         self.repaginationAnchorTextOffset = nil
         self.totalChapterCount = totalChapterCount
@@ -948,9 +958,8 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         if let pages = cachedTargetPages {
             hasUnpaginatedContent = false
             paginationWasDeferred = false
-            currentPageIndex = initialTextOffset.flatMap { offset in
-                pages.firstIndex { NSLocationInRange(offset, $0.sourceUTF16Range) || $0.secondarySourceUTF16Range.map { NSLocationInRange(offset, $0) } == true }
-            } ?? max(0, min(initialPageIndex, pages.count - 1))
+            currentPageIndex = initialTextOffset.flatMap { Self.pageIndex(forTextOffset: $0, in: pages) }
+                ?? max(0, min(initialPageIndex, pages.count - 1))
             pendingInitialTextOffset = nil
             totalPagesCount = pages.count
             pageContainer?.setChapterPages(models: pages, chapterIndex: chapterIndex,
@@ -967,6 +976,54 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         repaginationAnchorTextOffset = nil
         pendingInitialTextOffset = max(0, offset)
         repaginateAndReload(for: view.bounds.size, anchorTextOffset: max(0, offset))
+    }
+
+    func seekToPageIndex(_ pageIndex: Int) {
+        repaginationAnchorTextOffset = nil
+        pendingInitialTextOffset = nil
+        let target = max(0, pageIndex)
+        let hasRenderedPages = turnPageType == 3
+            ? !(scrollContainer?.chapters.isEmpty ?? true)
+            : !(pageContainer?.currentChapterPageModels.isEmpty ?? true)
+        if hasUnpaginatedContent || paginationWasDeferred || !hasRenderedPages {
+            self.currentPageIndex = target
+            repaginateAndReload(for: view.bounds.size)
+            return
+        }
+        gotoPage(at: target, animated: false)
+    }
+
+    static func pageIndex(forTextOffset offset: Int, in pages: [MTSKPageViewModel]) -> Int? {
+        guard !pages.isEmpty else { return nil }
+        let clampedOffset = max(0, offset)
+        if let exact = pages.firstIndex(where: {
+            NSLocationInRange(clampedOffset, $0.sourceUTF16Range)
+                || ($0.secondarySourceUTF16Range.map { NSLocationInRange(clampedOffset, $0) } == true)
+        }) {
+            return exact
+        }
+        if let next = pages.firstIndex(where: { page in
+            let maxEnd = max(
+                NSMaxRange(page.sourceUTF16Range),
+                page.secondarySourceUTF16Range.map { NSMaxRange($0) } ?? 0
+            )
+            return clampedOffset < maxEnd
+        }) {
+            return next
+        }
+        return pages.count - 1
+    }
+
+    static func sliceIndex(forTextOffset offset: Int, in slices: [MTSKTextSlice]) -> Int? {
+        guard !slices.isEmpty else { return nil }
+        let clampedOffset = max(0, offset)
+        if let exact = slices.firstIndex(where: { NSLocationInRange(clampedOffset, $0.sourceUTF16Range) }) {
+            return exact
+        }
+        if let next = slices.firstIndex(where: { clampedOffset < NSMaxRange($0.sourceUTF16Range) }) {
+            return next
+        }
+        return slices.count - 1
     }
 
     func updateAdjacentCandidates(_ candidates: [ReaderAdjacentChapterPageCandidate]) {
@@ -1142,7 +1199,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             )
             let targetPage: Int
             if let offset = anchorTextOffset,
-               let page = slices.firstIndex(where: { NSLocationInRange(offset, $0.sourceUTF16Range) }) {
+               let page = Self.sliceIndex(forTextOffset: offset, in: slices) {
                 targetPage = page
             } else if let previousRatio {
                 targetPage = min(max(0, Int(round(previousRatio * Double(slices.count - 1)))), slices.count - 1)
@@ -1186,9 +1243,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             )
 
             if let offset = anchorTextOffset,
-               let matchIndex = pageModels.firstIndex(where: {
-                   NSLocationInRange(offset, $0.sourceUTF16Range) || $0.secondarySourceUTF16Range.map { NSLocationInRange(offset, $0) } == true
-               }) {
+               let matchIndex = Self.pageIndex(forTextOffset: offset, in: pageModels) {
                 self.currentPageIndex = matchIndex
             } else if let snippet = anchorSnippet, !snippet.isEmpty,
                let matchIndex = pageModels.firstIndex(where: { $0.attributedString.string.contains(snippet) }) {
@@ -1196,10 +1251,10 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             } else if let previousRatio {
                 let newTarget = min(max(0, Int(round(previousRatio * Double(pageModels.count - 1)))), max(0, pageModels.count - 1))
                 self.currentPageIndex = newTarget
-            } else if currentPageIndex >= pageModels.count {
-                // Int.max 哨兵（jumpToLast）或过期大序号：钳到末页，保证 host 侧
+            } else {
+                // 含 Int.max 哨兵（jumpToLast）或过期大序号/负值：钳到有效范围，保证 host 侧
                 // 恒为有效下标，否则桥的进度同步会把 host 误判为过期。
-                self.currentPageIndex = max(0, pageModels.count - 1)
+                self.currentPageIndex = max(0, min(currentPageIndex, pageModels.count - 1))
             }
 
             self.totalPagesCount = pageModels.count

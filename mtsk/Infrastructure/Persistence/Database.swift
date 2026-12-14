@@ -991,6 +991,7 @@ actor Database {
                 chapter_url TEXT NOT NULL,
                 chapter_title TEXT NOT NULL DEFAULT '',
                 page_index INTEGER NOT NULL DEFAULT 0,
+                text_offset INTEGER,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -1127,6 +1128,12 @@ actor Database {
             table: "reading_progress",
             column: "in_bookshelf",
             definition: "INTEGER NOT NULL DEFAULT 1"
+        )
+        try ensureColumnExists(
+            dbPointer: dbPointer,
+            table: "bookmarks",
+            column: "text_offset",
+            definition: "INTEGER"
         )
     }
 

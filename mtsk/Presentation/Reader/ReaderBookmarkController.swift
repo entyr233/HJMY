@@ -6,14 +6,16 @@ enum ReaderBookmarkController {
         bookTitle: String,
         chapterURL: String,
         chapterTitle: String,
-        pageIndex: Int
+        pageIndex: Int,
+        textOffset: Int? = nil
     ) -> BookmarkEntry {
         BookmarkEntry(
             bookID: bookID,
             bookTitle: bookTitle,
             chapterURL: chapterURL,
             chapterTitle: chapterTitle,
-            pageIndex: pageIndex,
+            pageIndex: max(pageIndex, 0),
+            textOffset: textOffset.map { max($0, 0) },
             createdAt: Date(),
             updatedAt: Date()
         )
