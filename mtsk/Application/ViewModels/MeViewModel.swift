@@ -6,6 +6,9 @@
 //
 
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct BackupExportArtifact: Sendable {
     let data: Data
@@ -594,6 +597,7 @@ enum BackupConstants {
         "reader.layout.topMargin": .double,
         "reader.layout.bottomMargin": .double,
         "reader.layout.marginsAreExtraSpace.v1": .bool,
+        ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey: .bool,
         "reader.layout.widgetLeft": .double,
         "reader.layout.widgetRight": .double,
         "reader.layout.widgetBottom": .double,
@@ -2438,9 +2442,17 @@ final class MeViewModel: ObservableObject {
 
     static func collectBackupSettings(
         userDefaults: UserDefaults,
-        appearanceLibrary: ReaderAppearanceLibrary? = nil
+        appearanceLibrary: ReaderAppearanceLibrary? = nil,
+        migrationSafeArea: UIEdgeInsets? = nil
     ) throws -> [BackupSettingRecord] {
         let resolvedAppearanceLibrary = appearanceLibrary ?? (userDefaults === UserDefaults.standard ? .shared : nil)
+        if userDefaults.object(forKey: "reader.layout.widgetTitleTop") != nil
+            || userDefaults.object(forKey: "reader.layout.widgetBottom") != nil {
+            ReaderPreferencesStore.migrateWidgetVerticalMarginsToRelative(
+                defaults: userDefaults,
+                safeAreaInsets: migrationSafeArea
+            )
+        }
         var settings: [BackupSettingRecord] = BackupConstants.settingKinds.compactMap { entry in
             let key = entry.key
             let kind = entry.value
@@ -2455,16 +2467,31 @@ final class MeViewModel: ObservableObject {
             case .string:
                 guard let value = object as? String else { return nil }
                 if key == ReaderPreferencesStore.globalAppearanceStorageKey,
-                   let profile = ReaderPreferencesStore.decodeAppearanceProfile(defaults: userDefaults, key: key) {
+                   let result = ReaderPreferencesStore.decodeAppearanceProfileWithMigrationInfo(
+                       defaults: userDefaults,
+                       key: key,
+                       migrationSafeArea: migrationSafeArea
+                   ) {
                     let stamped = ReaderPreferencesStore.stampingCustomThemeIDs(
-                        on: profile,
+                        on: result.profile,
                         using: resolvedAppearanceLibrary
                     )
-                    if stamped != profile,
+                    let shouldReencode = stamped != result.profile
+                        || (result.didBackfillLegacyFields && !result.hasDeferredVerticalWidgetMigration)
+                    if shouldReencode,
                        let encoded = try? JSONEncoder().encode(stamped),
                        let json = String(data: encoded, encoding: .utf8) {
                         return BackupSettingRecord(key: key, kind: kind, value: json)
                     }
+                }
+                if key == ReaderLayoutPresetStore.storageKey,
+                   (migrationSafeArea != nil || ReaderViewportLayout.currentWindowSafeAreaInsetsIfAvailable() != nil),
+                   let migrated = ReaderLayoutPresetStore.migrateStoredLibraryIfNeeded(
+                       in: userDefaults,
+                       migrationSafeArea: migrationSafeArea
+                   ),
+                   let json = ReaderLayoutPresetStore.encodeSerializedLibrary(migrated) {
+                    return BackupSettingRecord(key: key, kind: kind, value: json)
                 }
                 return BackupSettingRecord(key: key, kind: kind, value: value)
             case .bool:
@@ -2511,7 +2538,8 @@ final class MeViewModel: ObservableObject {
         _ settings: [BackupSettingRecord],
         userDefaults: UserDefaults,
         speechProfileStore: TTSProfileStore? = nil,
-        appearanceLibrary: ReaderAppearanceLibrary? = nil
+        appearanceLibrary: ReaderAppearanceLibrary? = nil,
+        migrationSafeArea: UIEdgeInsets? = nil
     ) throws -> BackupGlobalAppearanceRestoreFallback {
         let rssSubscriptions = try decodeRSSBackupValue(
             [RSSSubscription].self,
@@ -2563,18 +2591,35 @@ final class MeViewModel: ObservableObject {
                 hasGlobalAppearanceSetting = true
             }
         }
+        let backupHasRelativeVerticalMargins = ordinarySettings.first(where: {
+            $0.key == ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey
+        })?.value == "true"
+        let backupHasVerticalWidgetKeys = ordinarySettings.contains(where: {
+            $0.key == "reader.layout.widgetTitleTop" || $0.key == "reader.layout.widgetBottom"
+        })
         if !ordinarySettings.isEmpty {
-            if hasGlobalAppearanceSetting {
-                if let decoded = ReaderPreferencesStore.decodeAppearanceProfile(
+            let resolvedRestoreSafeArea = migrationSafeArea ?? ReaderViewportLayout.currentWindowSafeAreaInsets()
+            if backupHasVerticalWidgetKeys && !backupHasRelativeVerticalMargins {
+                userDefaults.set(false, forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey)
+                ReaderPreferencesStore.migrateWidgetVerticalMarginsToRelative(
                     defaults: userDefaults,
-                    key: ReaderPreferencesStore.globalAppearanceStorageKey
+                    safeAreaInsets: resolvedRestoreSafeArea
+                )
+            }
+            if hasGlobalAppearanceSetting {
+                if let result = ReaderPreferencesStore.decodeAppearanceProfileWithMigrationInfo(
+                    defaults: userDefaults,
+                    key: ReaderPreferencesStore.globalAppearanceStorageKey,
+                    migrationSafeArea: resolvedRestoreSafeArea
                 ) {
                     let reconciled = ReaderPreferencesStore.reconcileGlobalAppearanceForRestore(
-                        decoded,
+                        result.profile,
                         using: resolvedAppearanceLibrary
                     )
                     globalAppearanceFallback = reconciled.fallback
-                    if reconciled.profile != decoded,
+                    let shouldPersist = reconciled.profile != result.profile
+                        || (result.didBackfillLegacyFields && !result.hasDeferredVerticalWidgetMigration)
+                    if shouldPersist,
                        let encoded = try? JSONEncoder().encode(reconciled.profile),
                        let json = String(data: encoded, encoding: .utf8) {
                         userDefaults.set(json, forKey: ReaderPreferencesStore.globalAppearanceStorageKey)
@@ -2584,6 +2629,10 @@ final class MeViewModel: ObservableObject {
             }
             ReaderPreferencesStore.notifyStandardLayoutReloaded(in: userDefaults)
             if ordinarySettings.contains(where: { $0.key == ReaderLayoutPresetStore.storageKey }) {
+                _ = ReaderLayoutPresetStore.migrateStoredLibraryIfNeeded(
+                    in: userDefaults,
+                    migrationSafeArea: resolvedRestoreSafeArea
+                )
                 ReaderLayoutPresetStore.notifyReloaded(in: userDefaults)
             }
         }

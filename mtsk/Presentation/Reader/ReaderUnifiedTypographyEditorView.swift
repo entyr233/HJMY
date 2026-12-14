@@ -697,6 +697,7 @@ struct ReaderUnifiedTypographyEditorView: View {
                         allowsDialogueHighlight: allowsDialogueHighlight,
                         showDialogueHighlight: showDialogueHighlight,
                         availableBodyHeight: availableBodyHeight,
+                        referenceSafeAreaInsets: effectivePreviewContext.referenceSafeAreaInsets,
                         inputCoordinator: inputCoordinator,
                         onAdjustingGuide: { guide in
                             if activeGuide != guide {

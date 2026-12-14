@@ -98,23 +98,23 @@ struct ReaderLayoutPreset: Identifiable, Hashable, Sendable {
     }
 
     /// 上/下边距是「在状态栏、页眉标题和页脚之外再留的空白」（不是到屏幕边的距离），默认不额外留。
-    /// 旧版本存的是到屏幕边的距离，ReaderPreferencesStore.migrateMarginsToExtraSpace 会一次性换算。
+    /// 页眉上边距与页脚下边距均改为「相对默认安全基准位置的偏移」，0 表示贴齐默认安全位置。
     private static let phonePresets: [ReaderLayoutPreset] = [
-        make(id: "default1", title: "默认排版", lineSpacing: 10, paragraphSpacing: 14, horizontalMargin: 20, topMargin: 0, bottomMargin: 0, widgetBottom: 13, widgetTitleTop: 20),
-        make(id: "default2", title: "默认排版紧凑", lineSpacing: 6, paragraphSpacing: 10, horizontalMargin: 20, topMargin: 0, bottomMargin: 0, widgetBottom: 13, widgetTitleTop: 20),
-        make(id: "default3", title: "默认排版宽松", lineSpacing: 14, paragraphSpacing: 18, horizontalMargin: 20, topMargin: 0, bottomMargin: 0, widgetBottom: 13, widgetTitleTop: 20)
+        make(id: "default1", title: "默认排版", lineSpacing: 10, paragraphSpacing: 14, horizontalMargin: 20, topMargin: 0, bottomMargin: 0, widgetBottom: 0, widgetTitleTop: 0),
+        make(id: "default2", title: "默认排版紧凑", lineSpacing: 6, paragraphSpacing: 10, horizontalMargin: 20, topMargin: 0, bottomMargin: 0, widgetBottom: 0, widgetTitleTop: 0),
+        make(id: "default3", title: "默认排版宽松", lineSpacing: 14, paragraphSpacing: 18, horizontalMargin: 20, topMargin: 0, bottomMargin: 0, widgetBottom: 0, widgetTitleTop: 0)
     ]
 
     private static let notchPresets: [ReaderLayoutPreset] = [
-        make(id: "default1", title: "默认排版", lineSpacing: 10, paragraphSpacing: 14, horizontalMargin: 20, topMargin: 0, bottomMargin: 0, widgetBottom: 27, widgetTitleTop: 43),
-        make(id: "default2", title: "默认排版紧凑", lineSpacing: 6, paragraphSpacing: 10, horizontalMargin: 20, topMargin: 0, bottomMargin: 0, widgetBottom: 27, widgetTitleTop: 43),
-        make(id: "default3", title: "默认排版宽松", lineSpacing: 14, paragraphSpacing: 18, horizontalMargin: 20, topMargin: 0, bottomMargin: 0, widgetBottom: 27, widgetTitleTop: 43)
+        make(id: "default1", title: "默认排版", lineSpacing: 10, paragraphSpacing: 14, horizontalMargin: 20, topMargin: 0, bottomMargin: 0, widgetBottom: 0, widgetTitleTop: 0),
+        make(id: "default2", title: "默认排版紧凑", lineSpacing: 6, paragraphSpacing: 10, horizontalMargin: 20, topMargin: 0, bottomMargin: 0, widgetBottom: 0, widgetTitleTop: 0),
+        make(id: "default3", title: "默认排版宽松", lineSpacing: 14, paragraphSpacing: 18, horizontalMargin: 20, topMargin: 0, bottomMargin: 0, widgetBottom: 0, widgetTitleTop: 0)
     ]
 
     private static let padPresets: [ReaderLayoutPreset] = [
-        make(id: "default1", title: "默认排版", lineSpacing: 10, paragraphSpacing: 14, horizontalMargin: 72, topMargin: 0, bottomMargin: 0, widgetBottom: 14, widgetTitleTop: 20),
-        make(id: "default2", title: "默认排版紧凑", lineSpacing: 6, paragraphSpacing: 10, horizontalMargin: 72, topMargin: 0, bottomMargin: 0, widgetBottom: 14, widgetTitleTop: 20),
-        make(id: "default3", title: "默认排版宽松", lineSpacing: 14, paragraphSpacing: 18, horizontalMargin: 72, topMargin: 0, bottomMargin: 0, widgetBottom: 14, widgetTitleTop: 20)
+        make(id: "default1", title: "默认排版", lineSpacing: 10, paragraphSpacing: 14, horizontalMargin: 72, topMargin: 0, bottomMargin: 0, widgetBottom: 0, widgetTitleTop: 0),
+        make(id: "default2", title: "默认排版紧凑", lineSpacing: 6, paragraphSpacing: 10, horizontalMargin: 72, topMargin: 0, bottomMargin: 0, widgetBottom: 0, widgetTitleTop: 0),
+        make(id: "default3", title: "默认排版宽松", lineSpacing: 14, paragraphSpacing: 18, horizontalMargin: 72, topMargin: 0, bottomMargin: 0, widgetBottom: 0, widgetTitleTop: 0)
     ]
 
     private static func make(
@@ -266,14 +266,19 @@ struct ReaderLayoutLegacyGlobalDefaults: Equatable, Sendable {
 
 final class ReaderLayoutLegacyMigrationTracker {
     var didBackfillLegacyFields = false
+    var hasDeferredVerticalWidgetMigration = false
 }
 
 struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
+    static let currentWidgetVerticalMarginsVersion = 2
     static let legacyGlobalDefaultsUserInfoKey = CodingUserInfoKey(
         rawValue: "reader.layoutPreferences.legacyGlobalDefaults"
     )!
     static let legacyMigrationTrackerUserInfoKey = CodingUserInfoKey(
         rawValue: "reader.layoutPreferences.legacyMigrationTracker"
+    )!
+    static let migrationSafeAreaUserInfoKey = CodingUserInfoKey(
+        rawValue: "reader.layoutPreferences.migrationSafeArea"
     )!
     var fontName: String
     var fontSize: Double
@@ -475,6 +480,7 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         case footerFontWeight
         case headerHorizontalFollowsBody
         case footerHorizontalFollowsBody
+        case widgetVerticalMarginsVersion
     }
 
     init(from decoder: Decoder) throws {
@@ -499,9 +505,45 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         bottomMargin = try container.decodeIfPresent(Double.self, forKey: .bottomMargin) ?? 0
         widgetLeft = try container.decodeIfPresent(Double.self, forKey: .widgetLeft) ?? horizontalPadding
         widgetRight = try container.decodeIfPresent(Double.self, forKey: .widgetRight) ?? horizontalPadding
-        widgetBottom = try container.decodeIfPresent(Double.self, forKey: .widgetBottom) ?? 13
         widgetTitleLeft = try container.decodeIfPresent(Double.self, forKey: .widgetTitleLeft) ?? horizontalPadding
-        widgetTitleTop = try container.decodeIfPresent(Double.self, forKey: .widgetTitleTop) ?? 20
+        let verticalMarginsVersion = try container.decodeIfPresent(Int.self, forKey: .widgetVerticalMarginsVersion) ?? 1
+        let rawWidgetBottom = try container.decodeIfPresent(Double.self, forKey: .widgetBottom)
+        let rawWidgetTitleTop = try container.decodeIfPresent(Double.self, forKey: .widgetTitleTop)
+        if verticalMarginsVersion < Self.currentWidgetVerticalMarginsVersion {
+            if rawWidgetBottom == nil && rawWidgetTitleTop == nil {
+                widgetBottom = 0
+                widgetTitleTop = 0
+                migrationTracker?.didBackfillLegacyFields = true
+            } else if let safeArea = (decoder.userInfo[Self.migrationSafeAreaUserInfoKey] as? UIEdgeInsets)
+                ?? ReaderViewportLayout.currentWindowSafeAreaInsetsIfAvailable() {
+                widgetBottom = rawWidgetBottom.map {
+                    ReaderViewportLayout.migratedLegacyWidgetBottom($0, safeAreaBottom: safeArea.bottom)
+                } ?? 0
+                widgetTitleTop = rawWidgetTitleTop.map {
+                    ReaderViewportLayout.migratedLegacyWidgetTitleTop($0, safeAreaTop: safeArea.top)
+                } ?? 0
+                migrationTracker?.didBackfillLegacyFields = true
+            } else {
+                widgetBottom = ReaderTypographyLimits.clampedWidgetOffset(
+                    rawWidgetBottom ?? 0,
+                    to: ReaderTypographyLimits.widgetBottom
+                )
+                widgetTitleTop = ReaderTypographyLimits.clampedWidgetOffset(
+                    rawWidgetTitleTop ?? 0,
+                    to: ReaderTypographyLimits.widgetTitleTop
+                )
+                migrationTracker?.hasDeferredVerticalWidgetMigration = true
+            }
+        } else {
+            widgetBottom = ReaderTypographyLimits.clampedWidgetOffset(
+                rawWidgetBottom ?? 0,
+                to: ReaderTypographyLimits.widgetBottom
+            )
+            widgetTitleTop = ReaderTypographyLimits.clampedWidgetOffset(
+                rawWidgetTitleTop ?? 0,
+                to: ReaderTypographyLimits.widgetTitleTop
+            )
+        }
         headIndentCharacters = try container.decodeIfPresent(Double.self, forKey: .headIndentCharacters) ?? 2
         fontWeight = try container.decodeIfPresent(Double.self, forKey: .fontWeight) ?? 0
         wordSpacing = try container.decodeIfPresent(Double.self, forKey: .wordSpacing) ?? 0
@@ -612,6 +654,7 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         try container.encode(footerFontWeight, forKey: .footerFontWeight)
         try container.encode(headerHorizontalFollowsBody, forKey: .headerHorizontalFollowsBody)
         try container.encode(footerHorizontalFollowsBody, forKey: .footerHorizontalFollowsBody)
+        try container.encode(Self.currentWidgetVerticalMarginsVersion, forKey: .widgetVerticalMarginsVersion)
     }
 
     var effectiveWidgetTitleLeft: Double {
@@ -719,6 +762,7 @@ final class ReaderPreferencesStore: ObservableObject {
     nonisolated static let preferredNightThemeStorageKey = "reader.theme.preferredNightIndex"
     nonisolated static let globalAppearanceStorageKey = "reader.globalAppearance"
     nonisolated static let bookAppearanceStoragePrefix = "reader.bookAppearance."
+    nonisolated static let widgetVerticalMarginsAreRelativeKey = "reader.layout.widgetVerticalMarginsAreRelative.v1"
     private static let dialogueHighlightDidChange = Notification.Name("reader.dialogueHighlight.didChange")
     private nonisolated static let standardLayoutReloaded = Notification.Name("reader.standardLayout.didReload")
 
@@ -733,6 +777,7 @@ final class ReaderPreferencesStore: ObservableObject {
         static let topMargin = "reader.layout.topMargin"
         static let bottomMargin = "reader.layout.bottomMargin"
         static let marginsAreExtraSpace = "reader.layout.marginsAreExtraSpace.v1"
+        static let widgetVerticalMarginsAreRelative = ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey
         static let widgetLeft = "reader.layout.widgetLeft"
         static let widgetRight = "reader.layout.widgetRight"
         static let widgetBottom = "reader.layout.widgetBottom"
@@ -1197,7 +1242,11 @@ final class ReaderPreferencesStore: ObservableObject {
         }
     }
 
-    init(defaults: UserDefaults = .standard, premiumGate: PremiumGate? = nil) {
+    init(
+        defaults: UserDefaults = .standard,
+        premiumGate: PremiumGate? = nil,
+        migrationSafeArea: UIEdgeInsets? = nil
+    ) {
         _ = ReaderAppearanceLibrary.shared
         self.defaults = defaults
         let bookAppearanceGate = premiumGate ?? PremiumGate.current
@@ -1206,7 +1255,11 @@ final class ReaderPreferencesStore: ObservableObject {
         standardThemeIndex = defaults.integer(forKey: Key.themeIndex)
         preferredNightThemeIndex = defaults.object(forKey: Key.preferredNightTheme) as? Int
         previousThemeIndex = defaults.integer(forKey: Key.previousThemeIndex)
-        standardLayout = Self.loadStandardLayout(from: defaults, deviceClass: Self.defaultDeviceClass)
+        standardLayout = Self.loadStandardLayout(
+            from: defaults,
+            deviceClass: Self.defaultDeviceClass,
+            migrationSafeArea: migrationSafeArea
+        )
         fanjianMode = defaults.integer(forKey: Key.fanjianMode)
         iPadDoubleCol = defaults.bool(forKey: Key.iPadDoubleCol)
         keepScreenOn = defaults.bool(forKey: Key.keepScreenOn)
@@ -1258,7 +1311,7 @@ final class ReaderPreferencesStore: ObservableObject {
                   self.bookAppearance?.saved != update.profile else { return }
             self.bookAppearance?.saved = update.profile
         }
-        globalAppearance = Self.loadAndMigrateGlobalAppearance(from: defaults)
+        globalAppearance = Self.loadAndMigrateGlobalAppearance(from: defaults, migrationSafeArea: migrationSafeArea)
         globalAppearanceUpdatesObservation = Self.globalAppearanceUpdates.sink { [weak self] update in
             guard let self, self.defaults === update.defaults,
                   self.globalAppearance != update.profile else { return }
@@ -1280,7 +1333,8 @@ final class ReaderPreferencesStore: ObservableObject {
 
     private static func loadStandardLayout(
         from defaults: UserDefaults,
-        deviceClass: ReaderLayoutPreset.DeviceClass
+        deviceClass: ReaderLayoutPreset.DeviceClass,
+        migrationSafeArea: UIEdgeInsets? = nil
     ) -> ReaderLayoutPreferences {
         let rawPresetID = defaults.string(forKey: Key.layoutPresetID)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let storedPresetID = (rawPresetID?.isEmpty == false) ? rawPresetID! : "default1"
@@ -1289,6 +1343,7 @@ final class ReaderPreferencesStore: ObservableObject {
             deviceClass: deviceClass
         )
         let typography = preset.typography
+        Self.migrateWidgetVerticalMarginsToRelative(defaults: defaults, safeAreaInsets: migrationSafeArea)
         Self.migrateMarginsToExtraSpace(defaults: defaults, preset: preset, deviceClass: deviceClass)
         let storedHorizontal = defaults.object(forKey: Key.horizontalPadding) as? Double
         let storedTop = defaults.object(forKey: Key.topMargin) as? Double
@@ -1598,38 +1653,56 @@ final class ReaderPreferencesStore: ObservableObject {
 
     static func decodeAppearanceProfileWithMigrationInfo(
         defaults: UserDefaults,
-        key: String
-    ) -> (profile: ReaderBookAppearanceProfile, didBackfillLegacyFields: Bool)? {
+        key: String,
+        migrationSafeArea: UIEdgeInsets? = nil
+    ) -> (profile: ReaderBookAppearanceProfile, didBackfillLegacyFields: Bool, hasDeferredVerticalWidgetMigration: Bool)? {
         let decoder = JSONDecoder()
         let tracker = ReaderLayoutLegacyMigrationTracker()
         decoder.userInfo[ReaderLayoutPreferences.legacyGlobalDefaultsUserInfoKey] =
             ReaderLayoutLegacyGlobalDefaults(defaults: defaults)
         decoder.userInfo[ReaderLayoutPreferences.legacyMigrationTrackerUserInfoKey] = tracker
+        if let migrationSafeArea {
+            decoder.userInfo[ReaderLayoutPreferences.migrationSafeAreaUserInfoKey] = migrationSafeArea
+        }
         if let data = defaults.data(forKey: key),
            let decoded = try? decoder.decode(ReaderBookAppearanceProfile.self, from: data) {
-            return (decoded, tracker.didBackfillLegacyFields)
+            return (decoded, tracker.didBackfillLegacyFields, tracker.hasDeferredVerticalWidgetMigration)
         }
         tracker.didBackfillLegacyFields = false
+        tracker.hasDeferredVerticalWidgetMigration = false
         if let json = defaults.string(forKey: key),
            let data = json.data(using: .utf8),
            let decoded = try? decoder.decode(ReaderBookAppearanceProfile.self, from: data) {
-            return (decoded, tracker.didBackfillLegacyFields)
+            return (decoded, tracker.didBackfillLegacyFields, tracker.hasDeferredVerticalWidgetMigration)
         }
         return nil
     }
 
-    static func decodeAppearanceProfile(defaults: UserDefaults, key: String) -> ReaderBookAppearanceProfile? {
-        decodeAppearanceProfileWithMigrationInfo(defaults: defaults, key: key)?.profile
+    static func decodeAppearanceProfile(
+        defaults: UserDefaults,
+        key: String,
+        migrationSafeArea: UIEdgeInsets? = nil
+    ) -> ReaderBookAppearanceProfile? {
+        decodeAppearanceProfileWithMigrationInfo(
+            defaults: defaults,
+            key: key,
+            migrationSafeArea: migrationSafeArea
+        )?.profile
     }
 
-    private static func loadAndMigrateGlobalAppearance(from defaults: UserDefaults) -> ReaderBookAppearanceProfile? {
+    static func loadAndMigrateGlobalAppearance(
+        from defaults: UserDefaults,
+        migrationSafeArea: UIEdgeInsets? = nil
+    ) -> ReaderBookAppearanceProfile? {
         guard let result = decodeAppearanceProfileWithMigrationInfo(
             defaults: defaults,
-            key: Key.globalAppearance
+            key: Key.globalAppearance,
+            migrationSafeArea: migrationSafeArea
         ) else {
             return nil
         }
         if result.didBackfillLegacyFields,
+           !result.hasDeferredVerticalWidgetMigration,
            let data = try? JSONEncoder().encode(result.profile),
            let json = String(data: data, encoding: .utf8) {
             defaults.set(json, forKey: Key.globalAppearance)
@@ -1637,18 +1710,21 @@ final class ReaderPreferencesStore: ObservableObject {
         return result.profile
     }
 
-    private static func loadAndMigrateBookAppearance(
+    static func loadAndMigrateBookAppearance(
         for bookID: String,
-        from defaults: UserDefaults
+        from defaults: UserDefaults,
+        migrationSafeArea: UIEdgeInsets? = nil
     ) -> ReaderBookAppearanceProfile? {
         let key = Key.bookAppearancePrefix + bookID
         guard let result = decodeAppearanceProfileWithMigrationInfo(
             defaults: defaults,
-            key: key
+            key: key,
+            migrationSafeArea: migrationSafeArea
         ) else {
             return nil
         }
         if result.didBackfillLegacyFields,
+           !result.hasDeferredVerticalWidgetMigration,
            let data = try? JSONEncoder().encode(result.profile) {
             defaults.set(data, forKey: key)
         }
@@ -1854,7 +1930,12 @@ final class ReaderPreferencesStore: ObservableObject {
             return
         }
         standardLayout = next
-        if !isAdjustingTypography { defaults.set(value, forKey: key) }
+        if !isAdjustingTypography {
+            defaults.set(value, forKey: key)
+            if key == Key.widgetTitleTop || key == Key.widgetBottom {
+                defaults.set(true, forKey: Key.widgetVerticalMarginsAreRelative)
+            }
+        }
     }
 
     func setTypographyEditing(_ editing: Bool) {
@@ -1892,6 +1973,7 @@ final class ReaderPreferencesStore: ObservableObject {
         defaults.set(layout.widgetBottom, forKey: Key.widgetBottom)
         defaults.set(layout.widgetTitleLeft, forKey: Key.widgetTitleLeft)
         defaults.set(layout.widgetTitleTop, forKey: Key.widgetTitleTop)
+        defaults.set(true, forKey: Key.widgetVerticalMarginsAreRelative)
         defaults.set(layout.headerHorizontalFollowsBody, forKey: Key.headerHorizontalFollowsBody)
         defaults.set(layout.footerHorizontalFollowsBody, forKey: Key.footerHorizontalFollowsBody)
         defaults.set(layout.headIndentCharacters, forKey: Key.headIndentCharacters)
@@ -1915,6 +1997,42 @@ final class ReaderPreferencesStore: ObservableObject {
         defaults.set(layout.headerFontWeight, forKey: Key.headerFontWeight)
         defaults.set(layout.footerFontSize, forKey: Key.footerFontSize)
         defaults.set(layout.footerFontWeight, forKey: Key.footerFontWeight)
+    }
+
+    /// 将旧版绝对坐标的页眉上边距/页脚下边距一次性换算为新版「相对安全基准位置偏移」：
+    /// 负数保持原值，非负数按旧版实际显示位置换算 `max(0, oldValue - baseline)`。
+    /// 不硬编码设备安全区：若未显式传入且当前窗口尚未挂载，则延后至窗口就绪再执行，避免误用 `.zero` 覆盖标记。
+    @discardableResult
+    static func migrateWidgetVerticalMarginsToRelative(
+        defaults: UserDefaults,
+        safeAreaInsets: UIEdgeInsets? = nil
+    ) -> Bool {
+        guard !defaults.bool(forKey: Key.widgetVerticalMarginsAreRelative) else { return false }
+        let storedTitleTop = defaults.object(forKey: Key.widgetTitleTop) as? Double
+        let storedBottom = defaults.object(forKey: Key.widgetBottom) as? Double
+        guard storedTitleTop != nil || storedBottom != nil else {
+            defaults.set(true, forKey: Key.widgetVerticalMarginsAreRelative)
+            return false
+        }
+        guard let resolvedSafeArea = safeAreaInsets ?? ReaderViewportLayout.currentWindowSafeAreaInsetsIfAvailable() else {
+            return false
+        }
+        if let storedTitleTop {
+            let migrated = ReaderViewportLayout.migratedLegacyWidgetTitleTop(
+                storedTitleTop,
+                safeAreaTop: resolvedSafeArea.top
+            )
+            defaults.set(migrated, forKey: Key.widgetTitleTop)
+        }
+        if let storedBottom {
+            let migrated = ReaderViewportLayout.migratedLegacyWidgetBottom(
+                storedBottom,
+                safeAreaBottom: resolvedSafeArea.bottom
+            )
+            defaults.set(migrated, forKey: Key.widgetBottom)
+        }
+        defaults.set(true, forKey: Key.widgetVerticalMarginsAreRelative)
+        return true
     }
 
     /// 旧版本（构建 39 及以前）存的上/下边距是「正文到屏幕边的距离」，而且只有超过状态栏、页眉标题
@@ -1942,12 +2060,29 @@ final class ReaderPreferencesStore: ObservableObject {
         func stored(_ key: String, _ fallback: Double) -> CGFloat {
             CGFloat(defaults.object(forKey: key) as? Double ?? fallback)
         }
+        let verticalAlreadyRelative = defaults.bool(forKey: Key.widgetVerticalMarginsAreRelative)
+        let resolvedWidgetBottom: CGFloat = {
+            guard let raw = defaults.object(forKey: Key.widgetBottom) as? Double else {
+                return CGFloat(preset.widgetBottom)
+            }
+            return verticalAlreadyRelative
+                ? CGFloat(raw)
+                : CGFloat(ReaderViewportLayout.migratedLegacyWidgetBottom(raw, safeAreaBottom: safeArea.bottom))
+        }()
+        let resolvedWidgetTitleTop: CGFloat = {
+            guard let raw = defaults.object(forKey: Key.widgetTitleTop) as? Double else {
+                return CGFloat(preset.widgetTitleTop)
+            }
+            return verticalAlreadyRelative
+                ? CGFloat(raw)
+                : CGFloat(ReaderViewportLayout.migratedLegacyWidgetTitleTop(raw, safeAreaTop: safeArea.top))
+        }()
         let widgets = ReaderPageWidgetInsets(
             left: stored(Key.widgetLeft, preset.widgetLeft),
             right: stored(Key.widgetRight, preset.widgetRight),
-            bottom: stored(Key.widgetBottom, preset.widgetBottom),
+            bottom: resolvedWidgetBottom,
             titleLeft: stored(Key.widgetTitleLeft, preset.widgetTitleLeft),
-            titleTop: stored(Key.widgetTitleTop, preset.widgetTitleTop)
+            titleTop: resolvedWidgetTitleTop
         )
         let visibility = ReaderPageInfoVisibility(
             showChapterTitle: defaults.object(forKey: Key.showChapterTitle) as? Bool ?? true,

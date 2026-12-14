@@ -895,11 +895,14 @@ struct ReaderNumericInputValidator {
             if current >= stepRange.upperBound - 1e-6 {
                 return current
             }
-            let raw = current + delta
+            let raw = max(effectiveLower, current + delta)
             let clamped = min(raw, stepRange.upperBound)
             let result = allowsDecimal ? ReaderTypographyLimits.roundedOneDecimal(clamped) : clamped.rounded()
             return abs(result) < 1e-6 ? 0 : result
         } else if delta < 0 {
+            if current <= effectiveLower + 1e-6 {
+                return current
+            }
             let raw = current + delta
             let clamped = max(raw, effectiveLower)
             let result = allowsDecimal ? ReaderTypographyLimits.roundedOneDecimal(clamped) : clamped.rounded()
@@ -1032,6 +1035,13 @@ private struct ReaderInlineNumericTextField: UIViewRepresentable {
         if field.keyboardType != desiredKeyboard {
             field.keyboardType = desiredKeyboard
         }
+        if context.coordinator.lastAllowsNegative != allowsNegative
+            || context.coordinator.lastAllowsDecimal != allowsDecimal {
+            context.coordinator.lastAllowsNegative = allowsNegative
+            context.coordinator.lastAllowsDecimal = allowsDecimal
+            field.inputAccessoryView = makeToolbar(coordinator: context.coordinator)
+            field.reloadInputViews()
+        }
         if !context.coordinator.isEditing && field.text != text {
             field.text = text
         } else if context.coordinator.isEditing && context.coordinator.forceSyncText && field.text != text {
@@ -1070,10 +1080,14 @@ private struct ReaderInlineNumericTextField: UIViewRepresentable {
         weak var textField: UITextField?
         var isEditing = false
         var forceSyncText = false
+        var lastAllowsNegative: Bool
+        var lastAllowsDecimal: Bool
         private var endedViaExplicitAction = false
 
         init(_ parent: ReaderInlineNumericTextField) {
             self.parent = parent
+            self.lastAllowsNegative = parent.allowsNegative
+            self.lastAllowsDecimal = parent.allowsDecimal
         }
 
         func textFieldDidBeginEditing(_ textField: UITextField) {
@@ -1268,6 +1282,9 @@ struct ReaderTypographyStepperRow: View {
     var fieldID: String? = nil
     var onGuideChange: ((Bool) -> Void)? = nil
     var constraintHint: String? = nil
+    var resetValue: Double? = nil
+    var resetTitle: String = "归零"
+    var resetAccessibilityIdentifier: String? = nil
     var isDisabled: Bool = false
     var useSystemFormStyle: Bool = false
 
@@ -1299,6 +1316,17 @@ struct ReaderTypographyStepperRow: View {
 
     private var canIncrease: Bool {
         !isDisabled && value < range.upperBound - 0.0001
+    }
+
+    private var showsResetButton: Bool {
+        guard !isDisabled, let resetValue else { return false }
+        return abs(value - resetValue) > 0.001
+    }
+
+    private var resetButtonTint: Color {
+        if useSystemFormStyle { return .accentColor }
+        if AppSkinLayout.active.readerSettings.isInk { return InkReader.accent }
+        return ReaderSettingsStyle.accent
     }
 
     private var valueText: String {
@@ -1394,6 +1422,27 @@ struct ReaderTypographyStepperRow: View {
                 .layoutPriority(1)
 
                 Spacer(minLength: 6)
+
+                if showsResetButton, let resetValue {
+                    Button {
+                        handleReset(to: resetValue)
+                    } label: {
+                        Text(resetTitle)
+                            .appChromeFont(size: 12, weight: .medium)
+                            .foregroundStyle(resetButtonTint)
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 30)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(resetButtonTint.opacity(0.14))
+                            )
+                            .frame(minWidth: 40, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("恢复\(accessibilityLabelText ?? title)为\(ReaderNumericInputValidator.format(resetValue, allowsDecimal: effectiveAllowsDecimal))")
+                    .accessibilityIdentifier(resetAccessibilityIdentifier ?? "reader.typography.reset.\(title)")
+                }
 
                 // Inline direct-edit value box (min 44pt touch height, 58pt width)
                 ZStack {
@@ -1611,6 +1660,26 @@ struct ReaderTypographyStepperRow: View {
             guard !Task.isCancelled else { return }
             onGuideChange(false)
         }
+    }
+
+    private func handleReset(to target: Double) {
+        guard !isDisabled else { return }
+        if isFieldFocused {
+            isFieldFocused = false
+            inputCoordinator?.unregister(id: resolvedFieldID)
+            #if canImport(UIKit)
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            #endif
+            onEditingChanged(false)
+        }
+        let cleanTarget = abs(target) < 1e-6 ? 0 : target
+        AppHaptics.light()
+        validationMessage = nil
+        onCommit(cleanTarget)
+        editText = ReaderNumericInputValidator.format(cleanTarget, allowsDecimal: effectiveAllowsDecimal)
+        guideHideTask?.cancel()
+        onGuideChange?(true)
+        scheduleGuideDismiss()
     }
 
     private func adjust(by delta: Double) {
@@ -2059,6 +2128,7 @@ struct ReaderTypographyDraftControls: View {
     var allowsDialogueHighlight: Bool = true
     var showDialogueHighlight: Bool = true
     var availableBodyHeight: CGFloat? = nil
+    var referenceSafeAreaInsets: UIEdgeInsets = .zero
     @ObservedObject var inputCoordinator: ReaderNumericInputCoordinator
     var onAdjustingGuide: (ReaderPreviewGuideKind?) -> Void = { _ in }
 
@@ -2088,6 +2158,28 @@ struct ReaderTypographyDraftControls: View {
             bodySize
         )
         return Int(resolved.rounded())
+    }
+
+    private var headerTopRange: ClosedRange<Double> {
+        ReaderViewportLayout.effectiveTitleTopRange(safeAreaTop: referenceSafeAreaInsets.top)
+    }
+
+    private var footerBottomRange: ClosedRange<Double> {
+        ReaderViewportLayout.effectiveFooterBottomRange(safeAreaBottom: referenceSafeAreaInsets.bottom)
+    }
+
+    private var headerTopConstraintHint: String? {
+        if draft.widgetTitleTop < headerTopRange.lowerBound - 0.001 {
+            return "已保留跨设备偏移，当前设备下限为 \(Int(headerTopRange.lowerBound.rounded()))（已贴边）"
+        }
+        return nil
+    }
+
+    private var footerBottomConstraintHint: String? {
+        if draft.widgetBottom < footerBottomRange.lowerBound - 0.001 {
+            return "已保留跨设备偏移，当前设备下限为 \(Int(footerBottomRange.lowerBound.rounded()))（已贴边）"
+        }
+        return nil
     }
 
     private var titleParagraphSpacingConstraintHint: String? {
@@ -2344,9 +2436,14 @@ struct ReaderTypographyDraftControls: View {
                 draftRow(
                     "上边距",
                     value: draft.widgetTitleTop,
-                    range: ReaderTypographyLimits.widgetTitleTop,
+                    range: headerTopRange,
                     step: 1,
+                    customInputRange: headerTopRange,
+                    subtitle: "相对安全基准（0 为默认）",
+                    constraintHint: headerTopConstraintHint,
                     guide: .headerMargins,
+                    resetValue: 0,
+                    resetAccessibilityIdentifier: "reader.header.widgetTitleTop.reset",
                     id: "header.widgetTitleTop"
                 ) {
                     draft.widgetTitleTop = $0
@@ -2514,9 +2611,14 @@ struct ReaderTypographyDraftControls: View {
                 draftRow(
                     "下边距",
                     value: draft.widgetBottom,
-                    range: ReaderTypographyLimits.widgetBottom,
+                    range: footerBottomRange,
                     step: 1,
+                    customInputRange: footerBottomRange,
+                    subtitle: "相对安全基准（0 为默认）",
+                    constraintHint: footerBottomConstraintHint,
                     guide: .footerMargins,
+                    resetValue: 0,
+                    resetAccessibilityIdentifier: "reader.footer.widgetBottom.reset",
                     id: "footer.widgetBottom"
                 ) {
                     draft.widgetBottom = $0
@@ -2628,6 +2730,8 @@ struct ReaderTypographyDraftControls: View {
         subtitle: String? = nil,
         constraintHint: String? = nil,
         guide: ReaderPreviewGuideKind? = nil,
+        resetValue: Double? = nil,
+        resetAccessibilityIdentifier: String? = nil,
         isDisabled: Bool = false,
         showsDivider: Bool = true,
         id: String,
@@ -2651,6 +2755,8 @@ struct ReaderTypographyDraftControls: View {
                 }
             },
             constraintHint: constraintHint,
+            resetValue: resetValue,
+            resetAccessibilityIdentifier: resetAccessibilityIdentifier,
             isDisabled: isDisabled
         )
         .overlay(alignment: .bottom) {

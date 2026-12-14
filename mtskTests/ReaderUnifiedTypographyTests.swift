@@ -575,12 +575,13 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         XCTAssertEqual(notch.map(\.id), ["default1", "default2", "default3"])
         XCTAssertEqual(pad.map(\.id), ["default1", "default2", "default3"])
 
-        XCTAssertEqual(phone[0].widgetTitleTop, 20)
-        XCTAssertEqual(phone[0].widgetBottom, 13)
-        XCTAssertEqual(notch[0].widgetTitleTop, 43)
-        XCTAssertEqual(notch[0].widgetBottom, 27)
+        XCTAssertEqual(phone[0].widgetTitleTop, 0)
+        XCTAssertEqual(phone[0].widgetBottom, 0)
+        XCTAssertEqual(notch[0].widgetTitleTop, 0)
+        XCTAssertEqual(notch[0].widgetBottom, 0)
         XCTAssertEqual(pad[0].horizontalMargin, 72)
-        XCTAssertEqual(pad[0].widgetBottom, 14)
+        XCTAssertEqual(pad[0].widgetTitleTop, 0)
+        XCTAssertEqual(pad[0].widgetBottom, 0)
 
         let store = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
         let default2Entry = ReaderLayoutPresetEntry.builtIn(phone[1])
@@ -1650,7 +1651,10 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         let wrongFormat = jsonString.replacingOccurrences(of: "\"hjmy.reader-layout\"", with: "\"other.format\"")
         XCTAssertThrowsError(try ReaderLayoutPresetTransferFile.decode(from: Data(wrongFormat.utf8)))
 
-        let futureVersion = jsonString.replacingOccurrences(of: "\"version\" : 1", with: "\"version\" : 99")
+        let futureVersion = jsonString.replacingOccurrences(
+            of: "\"version\" : \(ReaderLayoutPresetTransferFile.currentVersion)",
+            with: "\"version\" : 99"
+        )
         XCTAssertThrowsError(try ReaderLayoutPresetTransferFile.decode(from: Data(futureVersion.utf8)))
 
         let outOfRange = jsonString.replacingOccurrences(of: "\"fontSize\" : 23", with: "\"fontSize\" : 99")

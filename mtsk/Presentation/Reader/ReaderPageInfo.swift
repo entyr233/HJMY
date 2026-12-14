@@ -609,9 +609,9 @@ public struct ReaderPageWidgetInsets: Equatable, Hashable, Sendable {
     public init(
         left: CGFloat = 20,
         right: CGFloat = 20,
-        bottom: CGFloat = 13,
+        bottom: CGFloat = 0,
         titleLeft: CGFloat = 20,
-        titleTop: CGFloat = 20
+        titleTop: CGFloat = 0
     ) {
         self.left = left
         self.right = right

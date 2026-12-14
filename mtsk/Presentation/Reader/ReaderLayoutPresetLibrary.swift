@@ -271,7 +271,7 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         showChapterTitle: Bool = true,
         headerFontSize: Double = 12,
         headerFontWeight: Double = 0,
-        widgetTitleTop: Double = 20,
+        widgetTitleTop: Double = 0,
         widgetTitleLeft: Double = 20,
         headerHorizontalFollowsBody: Bool = true,
         showChapterProgress: Bool = true,
@@ -281,7 +281,7 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         showBatteryLabel: Bool = false,
         footerFontSize: Double = ReaderPageFooterStyle.defaultFontSize,
         footerFontWeight: Double = ReaderPageFooterStyle.defaultFontWeight,
-        widgetBottom: Double = 13,
+        widgetBottom: Double = 0,
         widgetLeft: Double = 20,
         widgetRight: Double = 20,
         footerHorizontalFollowsBody: Bool = true
@@ -486,6 +486,20 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         try checkRange(widgetLeft, ReaderTypographyLimits.widgetHorizontal, "页脚左边距")
         try checkRange(widgetRight, ReaderTypographyLimits.widgetHorizontal, "页脚右边距")
         return validated()
+    }
+
+    /// 旧版方案（v1）按绝对坐标存储的页眉上边距 / 页脚下边距换算为相对安全基准偏移（v2）。
+    func migratingLegacyVerticalWidgetMargins(safeAreaInsets: UIEdgeInsets) -> ReaderLayoutSnapshot {
+        var next = self
+        next.widgetTitleTop = ReaderViewportLayout.migratedLegacyWidgetTitleTop(
+            widgetTitleTop,
+            safeAreaTop: safeAreaInsets.top
+        )
+        next.widgetBottom = ReaderViewportLayout.migratedLegacyWidgetBottom(
+            widgetBottom,
+            safeAreaBottom: safeAreaInsets.bottom
+        )
+        return next
     }
 
     @MainActor
@@ -707,7 +721,8 @@ enum ReaderLayoutPresetMatchState: Equatable, Sendable {
 }
 
 struct ReaderLayoutPresetLibraryState: Codable, Equatable, Sendable {
-    static let currentVersion = 1
+    static let currentVersion = 2
+    static let minimumSupportedVersion = 1
 
     var version: Int
     var customPresets: [ReaderCustomLayoutPreset]
@@ -723,10 +738,14 @@ struct ReaderLayoutPresetLibraryState: Codable, Equatable, Sendable {
         self.orderedIDs = orderedIDs
     }
 
-    func validated() throws -> ReaderLayoutPresetLibraryState {
-        guard version == Self.currentVersion else {
+    func validated(migrationSafeArea: UIEdgeInsets? = nil) throws -> ReaderLayoutPresetLibraryState {
+        guard (Self.minimumSupportedVersion...Self.currentVersion).contains(version) else {
             throw ReaderAppearanceError.invalid("排版方案库版本不受支持（v\(version)）。")
         }
+        let needsLegacyVerticalMigration = version < Self.currentVersion
+        let resolvedSafeArea = needsLegacyVerticalMigration
+            ? (migrationSafeArea ?? ReaderViewportLayout.currentWindowSafeAreaInsets())
+            : .zero
         let builtInSet = Set(ReaderLayoutPresetStore.builtInIDs)
         var seenIDs = Set<String>()
         var seenNames = Set<String>()
@@ -750,7 +769,12 @@ struct ReaderLayoutPresetLibraryState: Codable, Equatable, Sendable {
             guard seenNames.insert(nameKey).inserted else {
                 throw ReaderAppearanceError.invalid("排版方案库中存在重复名称：\(trimmedName)。")
             }
-            let validSnapshot = try preset.snapshot.validateStrict()
+            var validSnapshot = try preset.snapshot.validateStrict()
+            if needsLegacyVerticalMigration {
+                validSnapshot = validSnapshot.migratingLegacyVerticalWidgetMargins(
+                    safeAreaInsets: resolvedSafeArea
+                )
+            }
             normalizedPresets.append(
                 ReaderCustomLayoutPreset(
                     id: trimmedID,
@@ -794,9 +818,12 @@ final class ReaderLayoutPresetStore: ObservableObject {
     @Published private(set) var customPresets: [ReaderCustomLayoutPreset] = []
     @Published private(set) var orderedIDs: [String] = []
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        migrationSafeArea: UIEdgeInsets? = nil
+    ) {
         self.defaults = defaults
-        reloadFromDefaults()
+        reloadFromDefaults(migrationSafeArea: migrationSafeArea)
         reloadObserver = NotificationCenter.default.addObserver(
             forName: Self.libraryDidReload,
             object: defaults,
@@ -831,14 +858,14 @@ final class ReaderLayoutPresetStore: ObservableObject {
     nonisolated static func validateSerializedLibrary(_ json: String) -> Bool {
         guard let data = json.data(using: .utf8),
               let decoded = try? makeDecoder().decode(ReaderLayoutPresetLibraryState.self, from: data),
-              (try? decoded.validated()) != nil else {
+              (try? decoded.validated(migrationSafeArea: .zero)) != nil else {
             return false
         }
         return true
     }
 
-    func reloadFromDefaults() {
-        let state = Self.loadState(from: defaults)
+    func reloadFromDefaults(migrationSafeArea: UIEdgeInsets? = nil) {
+        let state = Self.loadState(from: defaults, migrationSafeArea: migrationSafeArea)
         if customPresets != state.customPresets {
             customPresets = state.customPresets
         }
@@ -1149,19 +1176,51 @@ final class ReaderLayoutPresetStore: ObservableObject {
         Self.notifyReloaded(in: defaults, sourceStoreID: instanceID)
     }
 
-    private static func loadState(from defaults: UserDefaults) -> ReaderLayoutPresetLibraryState {
-        if let json = defaults.string(forKey: storageKey),
-           let data = json.data(using: .utf8),
-           let decoded = try? makeDecoder().decode(ReaderLayoutPresetLibraryState.self, from: data),
-           let validated = try? decoded.validated() {
-            return validated
+    @discardableResult
+    static func migrateStoredLibraryIfNeeded(
+        in defaults: UserDefaults,
+        migrationSafeArea: UIEdgeInsets? = nil
+    ) -> ReaderLayoutPresetLibraryState? {
+        let decoded: ReaderLayoutPresetLibraryState? = {
+            if let json = defaults.string(forKey: storageKey),
+               let data = json.data(using: .utf8),
+               let state = try? makeDecoder().decode(ReaderLayoutPresetLibraryState.self, from: data) {
+                return state
+            }
+            if let data = defaults.data(forKey: storageKey),
+               let state = try? makeDecoder().decode(ReaderLayoutPresetLibraryState.self, from: data) {
+                return state
+            }
+            return nil
+        }()
+        guard let decoded else { return nil }
+        if decoded.version < ReaderLayoutPresetLibraryState.currentVersion {
+            if let resolvedSafeArea = migrationSafeArea ?? ReaderViewportLayout.currentWindowSafeAreaInsetsIfAvailable() {
+                guard let migrated = try? decoded.validated(migrationSafeArea: resolvedSafeArea) else {
+                    return nil
+                }
+                if let encoded = try? makeEncoder().encode(migrated),
+                   let json = String(data: encoded, encoding: .utf8) {
+                    defaults.set(json, forKey: storageKey)
+                }
+                return migrated
+            }
+            return try? decoded.validated(migrationSafeArea: .zero)
         }
-        if let data = defaults.data(forKey: storageKey),
-           let decoded = try? makeDecoder().decode(ReaderLayoutPresetLibraryState.self, from: data),
-           let validated = try? decoded.validated() {
-            return validated
-        }
-        return ReaderLayoutPresetLibraryState()
+        return try? decoded.validated()
+    }
+
+    static func encodeSerializedLibrary(_ state: ReaderLayoutPresetLibraryState) -> String? {
+        guard let data = try? makeEncoder().encode(state) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func loadState(
+        from defaults: UserDefaults,
+        migrationSafeArea: UIEdgeInsets? = nil
+    ) -> ReaderLayoutPresetLibraryState {
+        migrateStoredLibraryIfNeeded(in: defaults, migrationSafeArea: migrationSafeArea)
+            ?? ReaderLayoutPresetLibraryState()
     }
 
     private nonisolated static func makeEncoder() -> JSONEncoder {
@@ -1180,7 +1239,8 @@ final class ReaderLayoutPresetStore: ObservableObject {
 /// 单个排版方案交换文件格式（UTF-8 JSON，扩展名 `.hjmy-layout.json`）。
 struct ReaderLayoutPresetTransferFile: Codable, Equatable, Sendable {
     static let formatIdentifier = "hjmy.reader-layout"
-    static let currentVersion = 1
+    static let currentVersion = 2
+    static let minimumSupportedVersion = 1
     static let fileExtensionSuffix = ".hjmy-layout.json"
     static let maximumFileBytes = 1 * 1024 * 1024
     static let importContentTypes: [UTType] = [.json, .plainText, .data]
@@ -1243,7 +1303,10 @@ struct ReaderLayoutPresetTransferFile: Codable, Equatable, Sendable {
         return try encoder.encode(self)
     }
 
-    static func decode(from data: Data) throws -> ReaderLayoutPresetTransferFile {
+    static func decode(
+        from data: Data,
+        migrationSafeArea: UIEdgeInsets? = nil
+    ) throws -> ReaderLayoutPresetTransferFile {
         guard !data.isEmpty else {
             throw ReaderAppearanceError.invalid("排版方案文件为空。")
         }
@@ -1262,14 +1325,18 @@ struct ReaderLayoutPresetTransferFile: Codable, Equatable, Sendable {
         if decoded.version > currentVersion {
             throw ReaderAppearanceError.invalid("该排版方案文件版本过高（v\(decoded.version)），请更新应用后再导入。")
         }
-        guard decoded.version == currentVersion else {
+        guard decoded.version >= minimumSupportedVersion else {
             throw ReaderAppearanceError.invalid("不支持的排版方案文件版本（v\(decoded.version)）。")
         }
         let trimmedName = decoded.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty, trimmedName.count <= ReaderLayoutPresetStore.maxNameLength else {
             throw ReaderAppearanceError.invalid("排版方案文件中的方案名称无效。")
         }
-        let validParameters = try decoded.parameters.validateStrict()
+        var validParameters = try decoded.parameters.validateStrict()
+        if decoded.version < currentVersion {
+            let safeArea = migrationSafeArea ?? ReaderViewportLayout.currentWindowSafeAreaInsets()
+            validParameters = validParameters.migratingLegacyVerticalWidgetMargins(safeAreaInsets: safeArea)
+        }
         return ReaderLayoutPresetTransferFile(
             name: trimmedName,
             parameters: validParameters,

@@ -2,11 +2,14 @@ import SwiftUI
 import UIKit
 
 /// One canvas contract for slicing, drawing and adjacent-chapter caches.
-/// Nonnegative widget offsets are absolute; negatives move out from the safe
-/// baseline. Body margins add space beyond protected insets.
+/// Vertical widget offsets (`titleTop`, `bottom`) are relative to the safe-area
+/// baseline (0 = default safe position; positive moves inward, negative enters
+/// safe area down to physical edge 0). Body margins add space beyond protected insets.
 struct ReaderViewportLayout: Equatable {
     static let columnSpacing: CGFloat = 20
     static let footerHeight: CGFloat = 18
+    static let titleTopSafeSpacing: CGFloat = 8
+    static let footerBottomSafeSpacing: CGFloat = 4
     let body: CGRect
     let title: CGRect
     let footer: CGRect
@@ -29,21 +32,99 @@ struct ReaderViewportLayout: Equatable {
         CGSize(width: isDoubleColumn ? (body.width - Self.columnSpacing) / 2 : body.width, height: body.height)
     }
 
-    /// Preserve legacy absolute positions for zero/positive values. Negative
-    /// values intentionally enter the safe area, stopping at the physical edge.
-    private static func verticalWidgetInset(_ value: CGFloat, safeArea: CGFloat, spacing: CGFloat) -> CGFloat {
+    /// 默认安全基准位置（安全区 > 0 时留出基础间距，安全区为 0 时基准为 0）。
+    private static func verticalWidgetBaseline(safeArea: CGFloat, spacing: CGFloat) -> CGFloat {
         let safe = safeArea.isFinite ? max(0, safeArea) : 0
-        let baseline = safe > 0 ? safe + spacing : 0
-        guard value.isFinite else { return baseline }
-        return value < 0 ? max(0, baseline + value) : max(value, baseline)
+        return safe > 0 ? safe + spacing : 0
+    }
+
+    static func titleTopBaseline(safeAreaTop: CGFloat) -> CGFloat {
+        verticalWidgetBaseline(safeArea: safeAreaTop, spacing: titleTopSafeSpacing)
+    }
+
+    static func footerBottomBaseline(safeAreaBottom: CGFloat) -> CGFloat {
+        verticalWidgetBaseline(safeArea: safeAreaBottom, spacing: footerBottomSafeSpacing)
+    }
+
+    /// 相对安全基准位置的纵向偏移 -> 实际距屏幕边缘的物理距离（最小贴齐屏幕边缘 0）。
+    private static func resolvedVerticalWidgetInset(_ offset: CGFloat, safeArea: CGFloat, spacing: CGFloat) -> CGFloat {
+        let baseline = verticalWidgetBaseline(safeArea: safeArea, spacing: spacing)
+        guard offset.isFinite else { return baseline }
+        return max(0, baseline + offset)
     }
 
     static func resolvedTitleTop(_ value: CGFloat, safeAreaTop: CGFloat) -> CGFloat {
-        verticalWidgetInset(value, safeArea: safeAreaTop, spacing: 8)
+        resolvedVerticalWidgetInset(value, safeArea: safeAreaTop, spacing: titleTopSafeSpacing)
     }
 
     static func resolvedFooterBottom(_ value: CGFloat, safeAreaBottom: CGFloat) -> CGFloat {
-        verticalWidgetInset(value, safeArea: safeAreaBottom, spacing: 4)
+        resolvedVerticalWidgetInset(value, safeArea: safeAreaBottom, spacing: footerBottomSafeSpacing)
+    }
+
+    /// 根据当前实际安全区动态计算页眉上边距的有效调节区间（消除负数超出物理边缘 0 的无效区间）。
+    static func effectiveTitleTopRange(safeAreaTop: CGFloat) -> ClosedRange<Double> {
+        let baseline = titleTopBaseline(safeAreaTop: safeAreaTop)
+        let lower = max(ReaderTypographyLimits.widgetTitleTop.lowerBound, -Double(baseline.rounded()))
+        let upper = max(lower, ReaderTypographyLimits.widgetTitleTop.upperBound)
+        return lower...upper
+    }
+
+    /// 根据当前实际安全区动态计算页脚下边距的有效调节区间（消除负数超出物理边缘 0 的无效区间）。
+    static func effectiveFooterBottomRange(safeAreaBottom: CGFloat) -> ClosedRange<Double> {
+        let baseline = footerBottomBaseline(safeAreaBottom: safeAreaBottom)
+        let lower = max(ReaderTypographyLimits.widgetBottom.lowerBound, -Double(baseline.rounded()))
+        let upper = max(lower, ReaderTypographyLimits.widgetBottom.upperBound)
+        return lower...upper
+    }
+
+    /// 旧版绝对坐标换算为新版相对安全基准偏移：
+    /// 负数保持原值，非负数按旧版实际显示位置换算 `max(0, oldValue - baseline)`。
+    static func migratedLegacyVerticalOffset(_ oldValue: Double, baseline: CGFloat) -> Double {
+        guard oldValue.isFinite else { return 0 }
+        if oldValue < 0 {
+            return oldValue.rounded()
+        }
+        return max(0, oldValue - Double(baseline)).rounded()
+    }
+
+    static func migratedLegacyWidgetTitleTop(_ oldValue: Double, safeAreaTop: CGFloat) -> Double {
+        ReaderTypographyLimits.clampedWidgetOffsetInteger(
+            migratedLegacyVerticalOffset(oldValue, baseline: titleTopBaseline(safeAreaTop: safeAreaTop)),
+            to: ReaderTypographyLimits.widgetTitleTop
+        )
+    }
+
+    static func migratedLegacyWidgetBottom(_ oldValue: Double, safeAreaBottom: CGFloat) -> Double {
+        ReaderTypographyLimits.clampedWidgetOffsetInteger(
+            migratedLegacyVerticalOffset(oldValue, baseline: footerBottomBaseline(safeAreaBottom: safeAreaBottom)),
+            to: ReaderTypographyLimits.widgetBottom
+        )
+    }
+
+    /// 读取当前活跃窗口的实际安全区（不硬编码任何机型）；若窗口尚未挂载则返回 nil。
+    static func currentWindowSafeAreaInsetsIfAvailable() -> UIEdgeInsets? {
+        @MainActor
+        func resolveOnMain() -> UIEdgeInsets? {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let activeScene = scenes.first(where: { $0.activationState == .foregroundActive })
+                ?? scenes.first(where: { $0.activationState == .foregroundInactive })
+                ?? scenes.first
+            let keyWindow = activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
+            guard let keyWindow, keyWindow.bounds.width > 0, keyWindow.bounds.height > 0 else {
+                return nil
+            }
+            return keyWindow.safeAreaInsets
+        }
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated(resolveOnMain)
+        }
+        return DispatchQueue.main.sync {
+            MainActor.assumeIsolated(resolveOnMain)
+        }
+    }
+
+    static func currentWindowSafeAreaInsets() -> UIEdgeInsets {
+        currentWindowSafeAreaInsetsIfAvailable() ?? .zero
     }
 
     /// SwiftUI footers sit inside the safe area; UIKit uses absolute positions.
