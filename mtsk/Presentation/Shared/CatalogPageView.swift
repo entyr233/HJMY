@@ -27,6 +27,7 @@ struct CatalogPageView: View {
     var showsAnnotations: Bool = false
     var onSelectAnnotation: ((BookAnnotationEntry) -> Void)? = nil
     var onDeleteAnnotation: ((BookAnnotationEntry) -> Void)? = nil
+    var onDeleteBookmark: ((BookmarkEntry) -> Void)? = nil
     /// 划线导出 PR3：非空时在「笔记」分段顶部显示导出按钮；为 nil 时不显示（两种阅读器都已接入，
     /// 不存在"没有导出能力"的场景，这里仍留 nil 默认值方便未来别处复用这个组件时按需开启）。
     var onExportAnnotations: (() -> Void)? = nil
@@ -361,9 +362,9 @@ struct CatalogPageView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(rowBackground)
         } else {
-            ScrollView(showsIndicators: true) {
-                LazyVStack(spacing: 0) {
-                    ForEach(bookmarks) { bookmark in
+            List {
+                ForEach(bookmarks) { bookmark in
+                    VStack(spacing: 0) {
                         Button {
                             onSelectBookmark(bookmark)
                         } label: {
@@ -389,9 +390,23 @@ struct CatalogPageView: View {
                         .buttonStyle(AppRowHighlightButtonStyle())
                         Divider().padding(.leading, 43)
                     }
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(rowBackground)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        if let onDeleteBookmark {
+                            Button(role: .destructive) {
+                                onDeleteBookmark(bookmark)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                            .accessibilityIdentifier("catalog.bookmark.delete")
+                        }
+                    }
                 }
-                .appReadableWidth()
             }
+            .listStyle(.plain)
+            .catalogListBackgroundHiddenCompat()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(rowBackground)
         }
@@ -412,74 +427,72 @@ struct CatalogPageView: View {
             VStack(spacing: 0) {
                 annotationExportBar
                 Divider().opacity(0.6)
-                ScrollView(showsIndicators: true) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(annotations) { entry in
-                            HStack(alignment: .top, spacing: AppSpacing.compact) {
-                                Button {
-                                    onSelectAnnotation?(entry)
-                                } label: {
-                                    HStack(alignment: .top, spacing: 10) {
-                                        RoundedRectangle(cornerRadius: 2)
-                                            .fill(entry.color.swiftUIColor)
-                                            .frame(width: 3, height: 34)
-                                            .padding(.top, 2)
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            Text(entry.quoteText)
-                                                .appFont(size: 14.5, weight: .regular)
-                                                .foregroundStyle(primaryText)
+                List {
+                    ForEach(annotations) { entry in
+                        VStack(spacing: 0) {
+                            Button {
+                                onSelectAnnotation?(entry)
+                            } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(entry.color.swiftUIColor)
+                                        .frame(width: 3, height: 34)
+                                        .padding(.top, 2)
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(entry.quoteText)
+                                            .appFont(size: 14.5, weight: .regular)
+                                            .foregroundStyle(primaryText)
+                                            .lineLimit(3)
+                                            .multilineTextAlignment(.leading)
+                                        if let note = entry.trimmedNote {
+                                            Text(note)
+                                                .appFont(size: 13)
+                                                .foregroundStyle(readingColor)
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 5)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                        .fill(entry.color.swiftUIColor.opacity(0.1))
+                                                )
                                                 .lineLimit(3)
                                                 .multilineTextAlignment(.leading)
-                                            if let note = entry.trimmedNote {
-                                                Text(note)
-                                                    .appFont(size: 13)
-                                                    .foregroundStyle(readingColor)
-                                                    .padding(.horizontal, 8)
-                                                    .padding(.vertical, 5)
-                                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                                    .background(
-                                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                            .fill(entry.color.swiftUIColor.opacity(0.1))
-                                                    )
-                                                    .lineLimit(3)
-                                                    .multilineTextAlignment(.leading)
-                                            }
-                                            HStack(spacing: 6) {
-                                                Text(entry.chapterTitle.isEmpty ? "第 \(entry.chapterIndex + 1) 章" : entry.chapterTitle)
-                                                    .lineLimit(1)
-                                                Text("·")
-                                                Text(entry.style.title)
-                                            }
-                                            .appFont(size: 11.5)
-                                            .foregroundStyle(secondaryText)
                                         }
+                                        HStack(spacing: 6) {
+                                            Text(entry.chapterTitle.isEmpty ? "第 \(entry.chapterIndex + 1) 章" : entry.chapterTitle)
+                                                .lineLimit(1)
+                                            Text("·")
+                                            Text(entry.style.title)
+                                        }
+                                        .appFont(size: 11.5)
+                                        .foregroundStyle(secondaryText)
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(AppRowHighlightButtonStyle())
-
-                                if let onDeleteAnnotation {
-                                    Button(role: .destructive) {
-                                        onDeleteAnnotation(entry)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 14))
-                                            .foregroundStyle(secondaryText)
-                                            .frame(width: 36, height: 36)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("删除笔记")
-                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, AppSpacing.standard)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, AppSpacing.standard)
-                            .padding(.vertical, 10)
+                            .buttonStyle(AppRowHighlightButtonStyle())
                             Divider().padding(.leading, AppSpacing.standard + 13)
                         }
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(rowBackground)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            if let onDeleteAnnotation {
+                                Button(role: .destructive) {
+                                    onDeleteAnnotation(entry)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
+                                .accessibilityIdentifier("catalog.annotation.delete")
+                            }
+                        }
                     }
-                    .appReadableWidth()
                 }
+                .listStyle(.plain)
+                .catalogListBackgroundHiddenCompat()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(rowBackground)
@@ -847,6 +860,17 @@ struct CatalogPageView: View {
     /// 目录里有没有卷（有卷时章节缩进一级）。遇到第一个卷就停。
     private var inkHasVolumes: Bool {
         chapters.lazy.contains(where: \.isVolume)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func catalogListBackgroundHiddenCompat() -> some View {
+        if #available(iOS 16.0, *) {
+            scrollContentBackground(.hidden)
+        } else {
+            self
+        }
     }
 }
 

@@ -3283,6 +3283,9 @@ private struct ReaderScreen: View {
                     )
                 }
             },
+            onDeleteBookmark: { bookmark in
+                deleteBookmark(bookmark)
+            },
             onExportAnnotations: exportAnnotations
         )
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -6284,6 +6287,27 @@ private struct ReaderScreen: View {
             )) ?? false
             await MainActor.run {
                 isBookmarked = exists
+            }
+        }
+    }
+
+    private func deleteBookmark(_ bookmark: BookmarkEntry) {
+        let matchesCurrent = bookmark.chapterURL == viewModel.currentChapter.url
+        Task {
+            do {
+                try await container.bookmarkRepository.remove(
+                    bookID: viewModel.bookID,
+                    chapterURL: bookmark.chapterURL
+                )
+                await loadBookmarks()
+                if matchesCurrent {
+                    await MainActor.run {
+                        isBookmarked = bookmarks.contains { $0.chapterURL == viewModel.currentChapter.url }
+                    }
+                }
+                await showToast("已移除书签")
+            } catch {
+                await showToast("书签删除失败：\(error.localizedDescription)")
             }
         }
     }

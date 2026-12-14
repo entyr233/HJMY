@@ -91,6 +91,19 @@ struct ReaderCatalogSwipeDismissContainer<Content: View>: View {
                         .allowsHitTesting(false)
                 }
 
+                if dragOffset > 0.5 {
+                    LinearGradient(
+                        colors: [Color.clear, Color.black.opacity(0.16)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: 16, height: proxy.size.height)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .offset(x: dragOffset - 16)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                }
+
                 content()
                     .frame(width: proxy.size.width, height: proxy.size.height)
                     .background(
@@ -118,12 +131,6 @@ struct ReaderCatalogSwipeDismissContainer<Content: View>: View {
                                 resetDragOffset()
                             }
                         )
-                    )
-                    .shadow(
-                        color: .black.opacity(dragOffset > 0.5 ? 0.18 : 0),
-                        radius: 14,
-                        x: -4,
-                        y: 0
                     )
                     .offset(x: dragOffset)
             }
