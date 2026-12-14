@@ -470,6 +470,9 @@ struct BackupPackage: Codable, Sendable {
             if setting.key == ReaderLayoutPresetStore.storageKey {
                 return ReaderLayoutPresetStore.validateSerializedLibrary(setting.value)
             }
+            if setting.key == ReaderTapZoneConfiguration.key {
+                return ReaderTapZoneConfiguration.isValidRawValue(setting.value)
+            }
             return true
         case .bool:
             return setting.value == "true" || setting.value == "false"
@@ -650,6 +653,7 @@ enum BackupConstants {
         ReaderSwipeDirection.left.storageKey: .string,
         ReaderSwipeDirection.right.storageKey: .string,
         ReaderSwipeGestureConfiguration.hintEnabledStorageKey: .bool,
+        ReaderTapZoneConfiguration.key: .string,
         ReadingStatsHomePreference.key: .bool,
         "bs_notifyOnUpdate": .bool,
         "reader.page.turn.animation": .bool,
@@ -1694,20 +1698,29 @@ final class MeViewModel: ObservableObject {
         }
     }
 
-    func refreshWebDAVBackups(configuration: WebDAVBackupConfiguration) async {
-        guard !isRefreshingWebDAV else { return }
+    func clearWebDAVRemoteState() {
+        webDAVRemoteFiles = []
+        webDAVRestorePreview = nil
+        webDAVRestoreDecisions = [:]
+    }
+
+    @discardableResult
+    func refreshWebDAVBackups(configuration: WebDAVBackupConfiguration) async -> Bool {
+        guard !isRefreshingWebDAV else { return false }
         isRefreshingWebDAV = true
         defer { isRefreshingWebDAV = false }
 
         do {
-            webDAVRemoteFiles = try await WebDAVBackupClient().listBackups(configuration: configuration)
+            webDAVRemoteFiles = try await webDAVOperations.listBackups(configuration)
             actionMessage = webDAVRemoteFiles.isEmpty ? String(localized: "WebDAV 目录里没有备份文件。") : String(localized: "已读取 \(webDAVRemoteFiles.count) 个云端备份。")
             recordWebDAVHistory(operation: .list, success: true, message: actionMessage ?? String(localized: "列表读取完成"))
             logBackup("backup list ok: host=\(Self.backupHost(of: configuration)) count=\(webDAVRemoteFiles.count)")
+            return true
         } catch {
             actionMessage = String(localized: "WebDAV 列表读取失败：\(error.localizedDescription)")
             recordWebDAVHistory(operation: .list, success: false, message: actionMessage ?? error.localizedDescription, retry: WebDAVRetryItem(kind: .list, message: error.localizedDescription))
             logBackup("backup list failed: host=\(Self.backupHost(of: configuration)) error=\(error.localizedDescription)", level: .error)
+            return false
         }
     }
 
@@ -1728,12 +1741,13 @@ final class MeViewModel: ObservableObject {
         }
     }
 
+    @discardableResult
     func restoreWebDAVBackup(
         _ file: WebDAVBackupRemoteFile,
         configuration: WebDAVBackupConfiguration,
         strategy: BackupRestoreMergeStrategy = .keepNewer
-    ) async {
-        guard !isSyncingBackup else { return }
+    ) async -> Bool {
+        guard !isSyncingBackup else { return false }
         isSyncingBackup = true
         defer { isSyncingBackup = false }
 
@@ -1742,10 +1756,12 @@ final class MeViewModel: ObservableObject {
             try await restoreBackupPackage(from: data, strategy: strategy, recordDecisions: webDAVRestoreDecisions)
             recordWebDAVHistory(operation: .restore, success: true, message: String(localized: "已恢复 \(file.name)，策略：\(strategy.title)"), fileName: file.name)
             logBackup("backup restore ok: file=\(file.name) size=\(data.count)")
+            return true
         } catch {
             actionMessage = String(localized: "WebDAV 恢复失败：\(error.localizedDescription)")
             recordWebDAVHistory(operation: .restore, success: false, message: actionMessage ?? error.localizedDescription, fileName: file.name, retry: WebDAVRetryItem(kind: .restore, file: file, message: error.localizedDescription))
             logBackup("backup restore failed: file=\(file.name) error=\(error.localizedDescription)", level: .error)
+            return false
         }
     }
 
@@ -1757,40 +1773,46 @@ final class MeViewModel: ObservableObject {
         }
     }
 
-    func deleteWebDAVBackup(_ file: WebDAVBackupRemoteFile, configuration: WebDAVBackupConfiguration) async {
-        guard !isSyncingBackup else { return }
+    @discardableResult
+    func deleteWebDAVBackup(_ file: WebDAVBackupRemoteFile, configuration: WebDAVBackupConfiguration) async -> Bool {
+        guard !isSyncingBackup else { return false }
         isSyncingBackup = true
         defer { isSyncingBackup = false }
 
         do {
-            try await WebDAVBackupClient().delete(file: file, configuration: configuration)
+            try await webDAVOperations.delete(file, configuration)
             webDAVRemoteFiles.removeAll { $0.id == file.id }
             actionMessage = String(localized: "已删除远端备份：\(file.name)")
             recordWebDAVHistory(operation: .delete, success: true, message: actionMessage ?? String(localized: "删除完成"), fileName: file.name)
             logBackup("backup delete ok: file=\(file.name)")
+            return true
         } catch {
             actionMessage = String(localized: "WebDAV 删除失败：\(error.localizedDescription)")
             recordWebDAVHistory(operation: .delete, success: false, message: actionMessage ?? error.localizedDescription, fileName: file.name, retry: WebDAVRetryItem(kind: .delete, file: file, message: error.localizedDescription))
             logBackup("backup delete failed: file=\(file.name) error=\(error.localizedDescription)", level: .error)
+            return false
         }
     }
 
-    func retryWebDAVOperation(_ item: WebDAVRetryItem, configuration: WebDAVBackupConfiguration) async {
+    @discardableResult
+    func retryWebDAVOperation(_ item: WebDAVRetryItem, configuration: WebDAVBackupConfiguration) async -> Bool {
         webDAVRetryQueue.removeAll { $0.id == item.id }
         persistWebDAVRetryQueue()
         switch item.kind {
         case .upload:
-            await uploadBackupToWebDAV(configuration: configuration)
+            return await uploadBackupToWebDAV(configuration: configuration)
         case .list:
-            await refreshWebDAVBackups(configuration: configuration)
+            return await refreshWebDAVBackups(configuration: configuration)
         case .restore:
             if let file = item.file {
-                await restoreWebDAVBackup(file, configuration: configuration)
+                return await restoreWebDAVBackup(file, configuration: configuration)
             }
+            return false
         case .delete:
             if let file = item.file {
-                await deleteWebDAVBackup(file, configuration: configuration)
+                return await deleteWebDAVBackup(file, configuration: configuration)
             }
+            return false
         }
     }
 
@@ -2446,8 +2468,9 @@ final class MeViewModel: ObservableObject {
         migrationSafeArea: UIEdgeInsets? = nil
     ) throws -> [BackupSettingRecord] {
         let resolvedAppearanceLibrary = appearanceLibrary ?? (userDefaults === UserDefaults.standard ? .shared : nil)
-        if userDefaults.object(forKey: "reader.layout.widgetTitleTop") != nil
-            || userDefaults.object(forKey: "reader.layout.widgetBottom") != nil {
+        ReaderLongPressSelectionPreference.migrateLegacyTrialKeyIfNeeded(defaults: userDefaults)
+        if userDefaults.object(forKey: ReaderPreferencesStore.widgetTitleTopKey) != nil
+            || userDefaults.object(forKey: ReaderPreferencesStore.widgetBottomKey) != nil {
             ReaderPreferencesStore.migrateWidgetVerticalMarginsToRelative(
                 defaults: userDefaults,
                 safeAreaInsets: migrationSafeArea
@@ -2492,6 +2515,14 @@ final class MeViewModel: ObservableObject {
                    ),
                    let json = ReaderLayoutPresetStore.encodeSerializedLibrary(migrated) {
                     return BackupSettingRecord(key: key, kind: kind, value: json)
+                }
+                if key == ReaderTapZoneConfiguration.key,
+                   !ReaderTapZoneConfiguration.isValidRawValue(value) {
+                    return BackupSettingRecord(
+                        key: key,
+                        kind: kind,
+                        value: ReaderTapZoneConfiguration(rawValue: value).rawValue
+                    )
                 }
                 return BackupSettingRecord(key: key, kind: kind, value: value)
             case .bool:
@@ -2566,8 +2597,39 @@ final class MeViewModel: ObservableObject {
            let mode = Int(legacy.value) {
             userDefaults.set(mode, forKey: comicKey)
         }
+        let resolvedRestoreSafeArea = ordinarySettings.isEmpty
+            ? nil
+            : (migrationSafeArea ?? ReaderViewportLayout.currentWindowSafeAreaInsets())
+        let backupHasRelativeVerticalMargins = ordinarySettings.last(where: {
+            $0.key == ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey
+        })?.value == "true"
+        let backupHasVerticalWidgetKeys = ordinarySettings.contains(where: {
+            $0.key == ReaderPreferencesStore.widgetTitleTopKey
+                || $0.key == ReaderPreferencesStore.widgetBottomKey
+        })
+        let localWasRelativeBeforeRestore = userDefaults.bool(
+            forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey
+        )
+        // 若本机尚未完成旧版垂直边距迁移，先在合并备份前迁移本机原有旧值，
+        // 这样后续仅换算备份里实际出现的字段时，既不会改写本机已迁移字段，也不会遗漏本机未迁移旧字段。
+        if let resolvedRestoreSafeArea,
+           backupHasVerticalWidgetKeys || backupHasRelativeVerticalMargins {
+            ReaderPreferencesStore.migrateWidgetVerticalMarginsToRelative(
+                defaults: userDefaults,
+                safeAreaInsets: resolvedRestoreSafeArea
+            )
+        }
         var hasGlobalAppearanceSetting = false
         for item in ordinarySettings where item.key != "r_popGestureType" {
+            if item.key == ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey {
+                // 不重置已完成迁移的共用版本标记，避免重新换算未包含在备份中的本机字段。
+                if item.value == "true" {
+                    userDefaults.set(true, forKey: item.key)
+                } else if !localWasRelativeBeforeRestore && !backupHasVerticalWidgetKeys {
+                    userDefaults.set(false, forKey: item.key)
+                }
+                continue
+            }
             switch item.kind {
             case .string:
                 userDefaults.set(item.value, forKey: item.key)
@@ -2579,7 +2641,17 @@ final class MeViewModel: ObservableObject {
                 }
             case .double:
                 if let value = Double(item.value) {
-                    userDefaults.set(value, forKey: item.key)
+                    if !backupHasRelativeVerticalMargins,
+                       let safeArea = resolvedRestoreSafeArea,
+                       let migrated = ReaderPreferencesStore.migratedLegacyVerticalWidgetMarginValue(
+                           forKey: item.key,
+                           rawValue: value,
+                           safeAreaInsets: safeArea
+                       ) {
+                        userDefaults.set(migrated, forKey: item.key)
+                    } else {
+                        userDefaults.set(value, forKey: item.key)
+                    }
                 }
             case .stringArray:
                 if let data = item.value.data(using: .utf8),
@@ -2591,21 +2663,13 @@ final class MeViewModel: ObservableObject {
                 hasGlobalAppearanceSetting = true
             }
         }
-        let backupHasRelativeVerticalMargins = ordinarySettings.first(where: {
-            $0.key == ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey
-        })?.value == "true"
-        let backupHasVerticalWidgetKeys = ordinarySettings.contains(where: {
-            $0.key == "reader.layout.widgetTitleTop" || $0.key == "reader.layout.widgetBottom"
-        })
-        if !ordinarySettings.isEmpty {
-            let resolvedRestoreSafeArea = migrationSafeArea ?? ReaderViewportLayout.currentWindowSafeAreaInsets()
-            if backupHasVerticalWidgetKeys && !backupHasRelativeVerticalMargins {
-                userDefaults.set(false, forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey)
-                ReaderPreferencesStore.migrateWidgetVerticalMarginsToRelative(
-                    defaults: userDefaults,
-                    safeAreaInsets: resolvedRestoreSafeArea
-                )
-            }
+        if backupHasVerticalWidgetKeys {
+            userDefaults.set(true, forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey)
+        }
+        if ordinarySettings.contains(where: { $0.key == ReaderLongPressSelectionPreference.storageKey }) {
+            userDefaults.removeObject(forKey: ReaderLongPressSelectionPreference.legacyTrialStorageKey)
+        }
+        if let resolvedRestoreSafeArea {
             if hasGlobalAppearanceSetting {
                 if let result = ReaderPreferencesStore.decodeAppearanceProfileWithMigrationInfo(
                     defaults: userDefaults,

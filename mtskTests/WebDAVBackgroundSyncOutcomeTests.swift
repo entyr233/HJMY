@@ -205,6 +205,73 @@ final class WebDAVBackgroundSyncOutcomeTests: XCTestCase {
         XCTAssertEqual(uploadsAfterSecond, 1)
     }
 
+    @MainActor
+    func testAutoSyncAfterServerSwitchNeverSendsPriorServerPassword() async throws {
+        defer { MockWebDAVURLProtocol.reset() }
+        let fixedNow = Date(timeIntervalSince1970: 1_760_000_000)
+        let backend = InMemoryWebDAVSecretBackend()
+        let vault = WebDAVCredentialVault(backend: backend)
+        let serverA = "https://server-a.example.com/dav/"
+        let serverB = "https://server-b.example.com/dav/"
+        vault.save(password: "temp-secret-A", for: serverA, username: "alice")
+
+        var form = WebDAVCredentialFormState()
+        form.loadInitial(endpoint: serverA, username: "alice", vault: vault)
+        XCTAssertEqual(form.password, "temp-secret-A")
+
+        // Paste Server B in one shot, enter an unconfirmed draft password, and toggle auto-sync.
+        XCTAssertTrue(form.handleEndpointChange(serverB, username: "alice", vault: vault))
+        XCTAssertEqual(form.password, "")
+        form.updatePassword("unconfirmed-draft-B", endpoint: serverB, username: "alice")
+        form.handleAutoSyncToggle()
+        XCTAssertEqual(vault.password(for: serverB, username: "alice"), "")
+
+        let recorder = MockRequestRecorder()
+        MockWebDAVURLProtocol.setHandler { request in
+            _ = recorder.record(
+                method: request.httpMethod ?? "",
+                url: request.url?.absoluteString ?? "",
+                hasAuth: request.value(forHTTPHeaderField: "Authorization") != nil,
+                authorizationHeader: request.value(forHTTPHeaderField: "Authorization")
+            )
+            return (201, Data())
+        }
+
+        let mockConfig = URLSessionConfiguration.ephemeral
+        mockConfig.protocolClasses = [MockWebDAVURLProtocol.self]
+        let mockClient = WebDAVBackupClient(session: URLSession(configuration: mockConfig))
+        let fixture = try await makeFixture(
+            now: { fixedNow },
+            webDAVOperations: MeViewModel.WebDAVOperations(
+                upload: { data, filename, config in
+                    try await mockClient.upload(data: data, suggestedFilename: filename, configuration: config)
+                },
+                listBackups: { config in
+                    try await mockClient.listBackups(configuration: config)
+                },
+                delete: { file, config in
+                    try await mockClient.delete(file: file, configuration: config)
+                }
+            )
+        )
+        defer { fixture.cleanup() }
+
+        // Background sync reads persisted credentials for Server B + alice (must be empty, never Server A's).
+        let bgConfig = WebDAVBackupConfiguration(
+            endpoint: serverB,
+            username: "alice",
+            password: vault.password(for: serverB, username: "alice")
+        )
+        XCTAssertEqual(bgConfig.password, "")
+        let outcome = await fixture.viewModel.performWebDAVAutoSyncIfNeeded(
+            configuration: bgConfig,
+            enabled: true,
+            intervalHours: 6
+        )
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertTrue(recorder.snapshot().isEmpty, "Target Server B must never receive any request with Server A's password")
+    }
+
     // MARK: - Helpers
 
     private static func remoteBackupURL(filename: String) -> URL {
@@ -662,6 +729,294 @@ final class WebDAVBackupClientTests: XCTestCase {
         XCTAssertFalse(policy.allowsCollectionForCreation(try XCTUnwrap(URL(string: "https://evil.example.com/dav/ReaderBackups/"))))
     }
 
+    // MARK: - Credential Isolation & Legacy Fallback
+
+    func testPastingNewServerURLClearsPriorPasswordAndNeverSendsOldCredentialToTargetB() async {
+        let backend = InMemoryWebDAVSecretBackend()
+        let vault = WebDAVCredentialVault(backend: backend)
+        let serverA = "https://server-a.example.com/dav/"
+        let serverB = "https://server-b.example.com/dav/"
+        vault.save(password: "temp-secret-A", for: serverA, username: "alice")
+
+        var state = WebDAVCredentialFormState()
+        state.loadInitial(endpoint: serverA, username: "alice", vault: vault)
+        XCTAssertEqual(state.password, "temp-secret-A")
+
+        // Even before onChange runs, configuration/displayedPassword for Server B refuses Server A's secret.
+        XCTAssertEqual(state.displayedPassword(endpoint: serverB, username: "alice"), "")
+        XCTAssertEqual(state.configuration(endpoint: serverB, username: "alice").password, "")
+
+        // Full-string paste from Server A -> Server B (never passing through empty).
+        let changed = state.handleEndpointChange(serverB, username: "alice", vault: vault)
+        XCTAssertTrue(changed)
+        XCTAssertEqual(state.password, "")
+        XCTAssertFalse(state.isConfirmedSaved)
+
+        let recorder = MockRequestRecorder()
+        MockWebDAVURLProtocol.setHandler { request in
+            _ = recorder.record(
+                method: request.httpMethod ?? "",
+                url: request.url?.absoluteString ?? "",
+                hasAuth: request.value(forHTTPHeaderField: "Authorization") != nil,
+                authorizationHeader: request.value(forHTTPHeaderField: "Authorization")
+            )
+            return (201, Data())
+        }
+
+        let client = WebDAVBackupClient(session: makeMockSession())
+        let serverBConfig = state.configuration(endpoint: serverB, username: "alice")
+        XCTAssertEqual(serverBConfig.password, "")
+
+        do {
+            _ = try await client.listBackups(configuration: serverBConfig)
+            XCTFail("Expected missingPassword error when listing Server B without entering Server B password")
+        } catch let error as WebDAVBackupError {
+            if case .missingPassword = error {
+                // Expected
+            } else {
+                XCTFail("Unexpected WebDAVBackupError: \(error)")
+            }
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        do {
+            _ = try await client.upload(
+                data: Data("{}".utf8),
+                suggestedFilename: "mtsk-backup.mtskbackup",
+                configuration: serverBConfig
+            )
+            XCTFail("Expected missingPassword error when uploading to Server B without entering Server B password")
+        } catch let error as WebDAVBackupError {
+            if case .missingPassword = error {
+                // Expected
+            } else {
+                XCTFail("Unexpected WebDAVBackupError: \(error)")
+            }
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertTrue(recorder.snapshot().isEmpty, "Server B must receive zero requests containing Server A's password")
+        XCTAssertEqual(vault.password(for: serverB, username: "alice"), "")
+        XCTAssertEqual(vault.password(for: serverA, username: "alice"), "temp-secret-A")
+    }
+
+    func testSameHostSubdirectoryChangeClearsPasswordWhileEquivalentDirectoryFormsReuseIt() async throws {
+        let backend = InMemoryWebDAVSecretBackend()
+        let vault = WebDAVCredentialVault(backend: backend)
+        let jianguoyunRoot = "https://dav.jianguoyun.com/dav"
+        let jianguoyunCanonical = "https://dav.jianguoyun.com/dav/mtsk/"
+        let jianguoyunUppercaseDefaultPort = "HTTPS://DAV.JIANGUOYUN.COM:443/dav/mtsk"
+        let jianguoyunOtherSubdir = "https://dav.jianguoyun.com/dav/other-folder/"
+        vault.save(password: "temp-jianguo-pass", for: jianguoyunRoot, username: "alice@example.com")
+
+        var state = WebDAVCredentialFormState()
+        state.loadInitial(endpoint: jianguoyunRoot, username: "alice@example.com", vault: vault)
+        XCTAssertEqual(state.password, "temp-jianguo-pass")
+
+        // Confirmed-equivalent directory forms for the SAME server + account keep the password.
+        XCTAssertFalse(state.handleEndpointChange(jianguoyunCanonical, username: "alice@example.com", vault: vault))
+        XCTAssertEqual(state.password, "temp-jianguo-pass")
+        XCTAssertFalse(state.handleEndpointChange(jianguoyunUppercaseDefaultPort, username: "alice@example.com", vault: vault))
+        XCTAssertEqual(state.password, "temp-jianguo-pass")
+
+        // Same host, different subdirectory is NOT equivalent -> clears password.
+        XCTAssertTrue(state.handleEndpointChange(jianguoyunOtherSubdir, username: "alice@example.com", vault: vault))
+        XCTAssertEqual(state.password, "")
+
+        let recorder = MockRequestRecorder()
+        MockWebDAVURLProtocol.setHandler { request in
+            _ = recorder.record(
+                method: request.httpMethod ?? "",
+                url: request.url?.absoluteString ?? "",
+                hasAuth: request.value(forHTTPHeaderField: "Authorization") != nil,
+                authorizationHeader: request.value(forHTTPHeaderField: "Authorization")
+            )
+            return (201, Data())
+        }
+
+        let client = WebDAVBackupClient(session: makeMockSession())
+        do {
+            _ = try await client.upload(
+                data: Data("{}".utf8),
+                suggestedFilename: "mtsk-backup.mtskbackup",
+                configuration: state.configuration(endpoint: jianguoyunOtherSubdir, username: "alice@example.com")
+            )
+            XCTFail("Expected missingPassword error for different subdirectory on same host")
+        } catch WebDAVBackupError.missingPassword {
+            // Expected
+        }
+        XCTAssertTrue(recorder.snapshot().isEmpty)
+
+        // Generic multi-tenant host: /dav/alice/ -> /dav/bob/ also isolates credentials.
+        let tenantA = "https://cloud.example.com/dav/alice/"
+        let tenantB = "https://cloud.example.com/dav/bob/"
+        vault.save(password: "tenant-A-pass", for: tenantA, username: "shared-user")
+        state.loadInitial(endpoint: tenantA, username: "shared-user", vault: vault)
+        XCTAssertEqual(state.password, "tenant-A-pass")
+        XCTAssertTrue(state.handleEndpointChange(tenantB, username: "shared-user", vault: vault))
+        XCTAssertEqual(state.password, "")
+        XCTAssertEqual(vault.password(for: tenantB, username: "shared-user"), "")
+    }
+
+    func testSwitchingUsernameIsolatesAccountsAndMigratesLegacyEndpointOnlyEntrySafely() async throws {
+        let backend = InMemoryWebDAVSecretBackend()
+        let vault = WebDAVCredentialVault(backend: backend)
+        let endpoint = "https://dav.jianguoyun.com/dav/"
+        let canonical = "https://dav.jianguoyun.com/dav/mtsk/"
+
+        // Seed ONLY legacy endpoint-only Keychain entries (no v2 account-scoped entry yet).
+        backend.write("legacy-alice-secret", accountKey: endpoint)
+        backend.write("legacy-alice-secret", accountKey: canonical)
+
+        // Backward-compatible initial load claims legacy secret for alice and migrates it to v2.
+        var state = WebDAVCredentialFormState()
+        state.loadInitial(endpoint: endpoint, username: "alice", vault: vault)
+        XCTAssertEqual(state.password, "legacy-alice-secret")
+        XCTAssertNil(backend.read(accountKey: endpoint))
+        XCTAssertNil(backend.read(accountKey: canonical))
+
+        // Switching username to bob on the same server must clear password and never inherit alice's secret.
+        XCTAssertTrue(state.handleUsernameChange("bob", endpoint: endpoint, vault: vault))
+        XCTAssertEqual(state.password, "")
+        XCTAssertEqual(vault.password(for: endpoint, username: "bob"), "")
+
+        let recorder = MockRequestRecorder()
+        MockWebDAVURLProtocol.setHandler { request in
+            _ = recorder.record(
+                method: request.httpMethod ?? "",
+                url: request.url?.absoluteString ?? "",
+                hasAuth: request.value(forHTTPHeaderField: "Authorization") != nil,
+                authorizationHeader: request.value(forHTTPHeaderField: "Authorization")
+            )
+            return (201, Data())
+        }
+
+        let client = WebDAVBackupClient(session: makeMockSession())
+        do {
+            _ = try await client.upload(
+                data: Data("{}".utf8),
+                suggestedFilename: "mtsk-backup.mtskbackup",
+                configuration: state.configuration(endpoint: endpoint, username: "bob")
+            )
+            XCTFail("Expected missingPassword error for switched username bob")
+        } catch WebDAVBackupError.missingPassword {
+            // Expected
+        }
+        XCTAssertTrue(recorder.snapshot().isEmpty)
+
+        // Saving bob's own confirmed password keeps alice and bob completely isolated.
+        state.updatePassword("bob-own-secret", endpoint: endpoint, username: "bob")
+        let bobConfig = state.configuration(endpoint: endpoint, username: "bob")
+        _ = try await client.upload(
+            data: Data("{}".utf8),
+            suggestedFilename: "mtsk-backup.mtskbackup",
+            configuration: bobConfig
+        )
+        state.commitConfirmedPassword(for: bobConfig, vault: vault)
+
+        let expectedBobAuth = "Basic \(Data("bob:bob-own-secret".utf8).base64EncodedString())"
+        let forbiddenAliceAuth = "Basic \(Data("alice:legacy-alice-secret".utf8).base64EncodedString())"
+        let recorded = recorder.snapshot()
+        XCTAssertEqual(recorded.count, 1)
+        XCTAssertEqual(recorded.first?.authorizationHeader, expectedBobAuth)
+        XCTAssertNotEqual(recorded.first?.authorizationHeader, forbiddenAliceAuth)
+
+        // Switching back to alice restores alice's own migrated secret; switching to charlie clears to empty.
+        XCTAssertTrue(state.handleUsernameChange("alice", endpoint: endpoint, vault: vault))
+        XCTAssertEqual(state.password, "legacy-alice-secret")
+        XCTAssertTrue(state.handleUsernameChange("charlie", endpoint: endpoint, vault: vault))
+        XCTAssertEqual(state.password, "")
+    }
+
+    func testAutoSyncToggleAndFailedAuthDoNotPersistUnconfirmedCredentials() async throws {
+        let backend = InMemoryWebDAVSecretBackend()
+        let vault = WebDAVCredentialVault(backend: backend)
+        let serverA = "https://server-a.example.com/dav/"
+        let serverB = "https://server-b.example.com/dav/"
+        vault.save(password: "temp-secret-A", for: serverA, username: "alice")
+
+        var state = WebDAVCredentialFormState()
+        state.loadInitial(endpoint: serverA, username: "alice", vault: vault)
+        XCTAssertEqual(state.password, "temp-secret-A")
+
+        // Switch to Server B and toggle auto-sync -> must NOT save Server A's password under Server B.
+        XCTAssertTrue(state.handleEndpointChange(serverB, username: "alice", vault: vault))
+        state.handleAutoSyncToggle()
+        XCTAssertEqual(vault.password(for: serverB, username: "alice"), "")
+
+        // Enter unconfirmed draft password for Server B and toggle auto-sync -> still NOT saved.
+        state.updatePassword("draft-unconfirmed-B", endpoint: serverB, username: "alice")
+        state.handleAutoSyncToggle()
+        XCTAssertEqual(vault.password(for: serverB, username: "alice"), "")
+        XCTAssertFalse(state.isConfirmedSaved)
+
+        let recorder = MockRequestRecorder()
+        let serverAAuth = "Basic \(Data("alice:temp-secret-A".utf8).base64EncodedString())"
+        MockWebDAVURLProtocol.setHandler { request in
+            let auth = request.value(forHTTPHeaderField: "Authorization")
+            let callIndex = recorder.record(
+                method: request.httpMethod ?? "",
+                url: request.url?.absoluteString ?? "",
+                hasAuth: auth != nil,
+                authorizationHeader: auth
+            )
+            return callIndex == 1 ? (401, Data("Unauthorized".utf8)) : (201, Data())
+        }
+
+        let client = WebDAVBackupClient(session: makeMockSession())
+
+        // Failed 401 attempt must NOT persist the rejected password.
+        do {
+            _ = try await client.upload(
+                data: Data("{}".utf8),
+                suggestedFilename: "mtsk-backup.mtskbackup",
+                configuration: state.configuration(endpoint: serverB, username: "alice")
+            )
+            XCTFail("Expected 401 uploadFailed")
+        } catch WebDAVBackupError.uploadFailed(let status, _) {
+            XCTAssertEqual(status, 401)
+        }
+        XCTAssertEqual(vault.password(for: serverB, username: "alice"), "")
+
+        // Confirmed 201 attempt persists Server B's own password without affecting Server A.
+        state.updatePassword("confirmed-secret-B", endpoint: serverB, username: "alice")
+        let confirmedConfig = state.configuration(endpoint: serverB, username: "alice")
+        let uploadResult = try await client.upload(
+            data: Data("{}".utf8),
+            suggestedFilename: "mtsk-backup.mtskbackup",
+            configuration: confirmedConfig
+        )
+        XCTAssertEqual(uploadResult.statusCode, 201)
+        state.commitConfirmedPassword(for: confirmedConfig, vault: vault)
+
+        XCTAssertTrue(state.isConfirmedSaved)
+        XCTAssertEqual(vault.password(for: serverB, username: "alice"), "confirmed-secret-B")
+        XCTAssertEqual(vault.password(for: serverA, username: "alice"), "temp-secret-A")
+
+        // Verify Server B NEVER received Server A's Authorization header in any request.
+        let recorded = recorder.snapshot()
+        XCTAssertEqual(recorded.count, 2)
+        XCTAssertTrue(recorded.allSatisfy { $0.authorizationHeader != serverAAuth })
+        XCTAssertEqual(
+            recorded.last?.authorizationHeader,
+            "Basic \(Data("alice:confirmed-secret-B".utf8).base64EncodedString())"
+        )
+
+        // Switching to anonymous Server C (empty username) sends NO Authorization header at all.
+        let serverC = "https://anon-c.example.com/dav/"
+        XCTAssertTrue(state.handleEndpointChange(serverC, username: "", vault: vault))
+        XCTAssertEqual(state.password, "")
+        let anonResult = try await client.upload(
+            data: Data("{}".utf8),
+            suggestedFilename: "mtsk-backup.mtskbackup",
+            configuration: state.configuration(endpoint: serverC, username: "")
+        )
+        XCTAssertEqual(anonResult.statusCode, 201)
+        XCTAssertNil(recorder.snapshot().last?.authorizationHeader)
+    }
+
     private func makeMockSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockWebDAVURLProtocol.self]
@@ -726,19 +1081,61 @@ private final class MockWebDAVURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class InMemoryWebDAVSecretBackend: WebDAVSecretBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: String] = [:]
+
+    func read(accountKey: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage[accountKey]
+    }
+
+    @discardableResult
+    func write(_ password: String, accountKey: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if password.isEmpty {
+            storage.removeValue(forKey: accountKey)
+        } else {
+            storage[accountKey] = password
+        }
+        return true
+    }
+
+    func delete(accountKey: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        storage.removeValue(forKey: accountKey)
+    }
+}
+
 private final class MockRequestRecorder: @unchecked Sendable {
     struct Entry {
         let method: String
         let url: String
         let hasAuth: Bool
+        let authorizationHeader: String?
     }
 
     private let lock = NSLock()
     private var entries: [Entry] = []
 
-    func record(method: String, url: String, hasAuth: Bool) -> Int {
+    func record(
+        method: String,
+        url: String,
+        hasAuth: Bool,
+        authorizationHeader: String? = nil
+    ) -> Int {
         lock.lock()
-        entries.append(Entry(method: method, url: url, hasAuth: hasAuth))
+        entries.append(
+            Entry(
+                method: method,
+                url: url,
+                hasAuth: hasAuth,
+                authorizationHeader: authorizationHeader
+            )
+        )
         let count = entries.count
         lock.unlock()
         return count

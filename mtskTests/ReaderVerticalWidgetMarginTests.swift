@@ -634,6 +634,172 @@ final class ReaderVerticalWidgetMarginTests: XCTestCase {
         XCTAssertEqual(targetCustom.snapshot.widgetBottom, 10)
     }
 
+    func testPartialLegacyBackupWithOnlyWidgetTitleTopPreservesLocalMigratedWidgetBottom() throws {
+        let dynamicIsland = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+
+        // Local device is already migrated with relative footer offset = +12 (footer baseline = 38).
+        defaults.set(true, forKey: "reader.layout.marginsAreExtraSpace.v1")
+        defaults.set(true, forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey)
+        defaults.set(4.0, forKey: ReaderPreferencesStore.widgetTitleTopKey)
+        defaults.set(12.0, forKey: ReaderPreferencesStore.widgetBottomKey)
+
+        // Legacy partial backup contains ONLY widgetTitleTop = 90 (lacks widgetBottom and relative flag).
+        let legacyHeaderOnly = try BackupPackage.validatedSettings([
+            BackupSettingRecord(key: ReaderPreferencesStore.widgetTitleTopKey, kind: .double, value: "90")
+        ])
+        try MeViewModel.applyBackupSettings(
+            legacyHeaderOnly,
+            userDefaults: defaults,
+            migrationSafeArea: dynamicIsland
+        )
+
+        let prefs = ReaderPreferencesStore(
+            defaults: defaults,
+            premiumGate: nil,
+            migrationSafeArea: dynamicIsland
+        )
+        // 90 - 67 = 23; untouched local widgetBottom must remain +12 (never re-migrated to 0).
+        XCTAssertEqual(prefs.widgetTitleTop, 23)
+        XCTAssertEqual(prefs.widgetBottom, 12)
+        XCTAssertTrue(defaults.bool(forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey))
+
+        // Even if a legacy backup explicitly carries widgetVerticalMarginsAreRelative = false
+        // with only widgetTitleTop, local widgetBottom (+12) must still remain untouched.
+        let legacyWithExplicitFalse = try BackupPackage.validatedSettings([
+            BackupSettingRecord(key: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey, kind: .bool, value: "false"),
+            BackupSettingRecord(key: ReaderPreferencesStore.widgetTitleTopKey, kind: .double, value: "80")
+        ])
+        try MeViewModel.applyBackupSettings(
+            legacyWithExplicitFalse,
+            userDefaults: defaults,
+            migrationSafeArea: dynamicIsland
+        )
+        let reloaded = ReaderPreferencesStore(
+            defaults: defaults,
+            premiumGate: nil,
+            migrationSafeArea: dynamicIsland
+        )
+        XCTAssertEqual(reloaded.widgetTitleTop, 13) // 80 - 67
+        XCTAssertEqual(reloaded.widgetBottom, 12)
+        XCTAssertTrue(defaults.bool(forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey))
+    }
+
+    func testPartialLegacyBackupWithOnlyWidgetBottomPreservesLocalMigratedWidgetTitleTop() throws {
+        let dynamicIsland = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+
+        // Local device is already migrated with relative header offset = +18 (title baseline = 67).
+        defaults.set(true, forKey: "reader.layout.marginsAreExtraSpace.v1")
+        defaults.set(true, forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey)
+        defaults.set(18.0, forKey: ReaderPreferencesStore.widgetTitleTopKey)
+        defaults.set(0.0, forKey: ReaderPreferencesStore.widgetBottomKey)
+
+        // Legacy partial backup contains ONLY widgetBottom = 50 (lacks widgetTitleTop and relative flag).
+        let legacyFooterOnly = try BackupPackage.validatedSettings([
+            BackupSettingRecord(key: ReaderPreferencesStore.widgetBottomKey, kind: .double, value: "50")
+        ])
+        try MeViewModel.applyBackupSettings(
+            legacyFooterOnly,
+            userDefaults: defaults,
+            migrationSafeArea: dynamicIsland
+        )
+
+        let prefs = ReaderPreferencesStore(
+            defaults: defaults,
+            premiumGate: nil,
+            migrationSafeArea: dynamicIsland
+        )
+        // Untouched local widgetTitleTop must remain +18 (never re-migrated to 0); 50 - 38 = 12.
+        XCTAssertEqual(prefs.widgetTitleTop, 18)
+        XCTAssertEqual(prefs.widgetBottom, 12)
+        XCTAssertTrue(defaults.bool(forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey))
+
+        // Unmigrated local device importing a partial legacy footer-only backup must migrate
+        // the untouched local legacy header once rather than skipping it.
+        let unmigratedSuite = "ReaderVerticalWidgetMarginTests.unmigratedLocal.\(UUID().uuidString)"
+        let unmigratedDefaults = UserDefaults(suiteName: unmigratedSuite)!
+        defer { unmigratedDefaults.removePersistentDomain(forName: unmigratedSuite) }
+        unmigratedDefaults.set(true, forKey: "reader.layout.marginsAreExtraSpace.v1")
+        unmigratedDefaults.set(85.0, forKey: ReaderPreferencesStore.widgetTitleTopKey) // legacy -> 85 - 67 = 18
+
+        try MeViewModel.applyBackupSettings(
+            legacyFooterOnly,
+            userDefaults: unmigratedDefaults,
+            migrationSafeArea: dynamicIsland
+        )
+        let unmigratedPrefs = ReaderPreferencesStore(
+            defaults: unmigratedDefaults,
+            premiumGate: nil,
+            migrationSafeArea: dynamicIsland
+        )
+        XCTAssertEqual(unmigratedPrefs.widgetTitleTop, 18)
+        XCTAssertEqual(unmigratedPrefs.widgetBottom, 12)
+        XCTAssertTrue(unmigratedDefaults.bool(forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey))
+    }
+
+    func testPartialLegacyBackupRepeatedImportIsIdempotent() throws {
+        let dynamicIsland = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+
+        defaults.set(true, forKey: "reader.layout.marginsAreExtraSpace.v1")
+        defaults.set(true, forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey)
+        defaults.set(5.0, forKey: ReaderPreferencesStore.widgetTitleTopKey)
+        defaults.set(12.0, forKey: ReaderPreferencesStore.widgetBottomKey)
+
+        let legacyHeaderOnly = try BackupPackage.validatedSettings([
+            BackupSettingRecord(key: ReaderPreferencesStore.widgetTitleTopKey, kind: .double, value: "90")
+        ])
+        for _ in 0..<3 {
+            try MeViewModel.applyBackupSettings(
+                legacyHeaderOnly,
+                userDefaults: defaults,
+                migrationSafeArea: dynamicIsland
+            )
+            let prefs = ReaderPreferencesStore(
+                defaults: defaults,
+                premiumGate: nil,
+                migrationSafeArea: dynamicIsland
+            )
+            XCTAssertEqual(prefs.widgetTitleTop, 23)
+            XCTAssertEqual(prefs.widgetBottom, 12)
+        }
+
+        let legacyFooterOnly = try BackupPackage.validatedSettings([
+            BackupSettingRecord(key: ReaderPreferencesStore.widgetBottomKey, kind: .double, value: "50")
+        ])
+        for _ in 0..<3 {
+            try MeViewModel.applyBackupSettings(
+                legacyFooterOnly,
+                userDefaults: defaults,
+                migrationSafeArea: dynamicIsland
+            )
+            let prefs = ReaderPreferencesStore(
+                defaults: defaults,
+                premiumGate: nil,
+                migrationSafeArea: dynamicIsland
+            )
+            XCTAssertEqual(prefs.widgetTitleTop, 23)
+            XCTAssertEqual(prefs.widgetBottom, 12)
+        }
+
+        // Exporting and repeatedly re-importing as V2 on another safe area stays completely stable.
+        let exportedV2 = try BackupPackage.validatedSettings(
+            MeViewModel.collectBackupSettings(userDefaults: defaults, migrationSafeArea: dynamicIsland)
+        )
+        for _ in 0..<2 {
+            try MeViewModel.applyBackupSettings(
+                exportedV2,
+                userDefaults: defaults,
+                migrationSafeArea: .zero
+            )
+            let prefs = ReaderPreferencesStore(
+                defaults: defaults,
+                premiumGate: nil,
+                migrationSafeArea: .zero
+            )
+            XCTAssertEqual(prefs.widgetTitleTop, 23)
+            XCTAssertEqual(prefs.widgetBottom, 12)
+        }
+    }
+
     // MARK: - 4. Negative Body Top / Bottom Margins
 
     func testNegativeBodyTopAndBottomMarginsExpandCanvasAndRespectDynamicBounds() throws {

@@ -72,7 +72,7 @@ final class WebDAVBackgroundSyncScheduler {
         let defaults = UserDefaults.standard
         let endpoint = defaults.string(forKey: "webdav.endpoint") ?? ""
         let username = defaults.string(forKey: "webdav.username") ?? ""
-        let password = WebDAVCredentialStore.password(for: endpoint)
+        let password = WebDAVCredentialStore.password(for: endpoint, username: username)
         let enabled = defaults.bool(forKey: "webdav.autoSync")
         let intervalHours = max(defaults.integer(forKey: "webdav.autoSyncIntervalHours"), 1)
         let configuration = WebDAVBackupConfiguration(

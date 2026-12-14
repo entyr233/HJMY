@@ -763,6 +763,8 @@ final class ReaderPreferencesStore: ObservableObject {
     nonisolated static let globalAppearanceStorageKey = "reader.globalAppearance"
     nonisolated static let bookAppearanceStoragePrefix = "reader.bookAppearance."
     nonisolated static let widgetVerticalMarginsAreRelativeKey = "reader.layout.widgetVerticalMarginsAreRelative.v1"
+    nonisolated static let widgetTitleTopKey = "reader.layout.widgetTitleTop"
+    nonisolated static let widgetBottomKey = "reader.layout.widgetBottom"
     private static let dialogueHighlightDidChange = Notification.Name("reader.dialogueHighlight.didChange")
     private nonisolated static let standardLayoutReloaded = Notification.Name("reader.standardLayout.didReload")
 
@@ -780,9 +782,9 @@ final class ReaderPreferencesStore: ObservableObject {
         static let widgetVerticalMarginsAreRelative = ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey
         static let widgetLeft = "reader.layout.widgetLeft"
         static let widgetRight = "reader.layout.widgetRight"
-        static let widgetBottom = "reader.layout.widgetBottom"
+        static let widgetBottom = ReaderPreferencesStore.widgetBottomKey
         static let widgetTitleLeft = "reader.layout.widgetTitleLeft"
-        static let widgetTitleTop = "reader.layout.widgetTitleTop"
+        static let widgetTitleTop = ReaderPreferencesStore.widgetTitleTopKey
         static let headerHorizontalFollowsBody = "reader.layout.headerHorizontalFollowsBody"
         static let footerHorizontalFollowsBody = "reader.layout.footerHorizontalFollowsBody"
         static let headIndentCharacters = "reader.typography.headIndentCharacters"
@@ -2033,6 +2035,29 @@ final class ReaderPreferencesStore: ObservableObject {
         }
         defaults.set(true, forKey: Key.widgetVerticalMarginsAreRelative)
         return true
+    }
+
+    /// 仅对单个旧版绝对坐标垂直边距值执行相对安全基准换算，不改动 `UserDefaults` 中的未包含字段，
+    /// 也不重置共用的 `widgetVerticalMarginsAreRelative` 版本标记。
+    nonisolated static func migratedLegacyVerticalWidgetMarginValue(
+        forKey key: String,
+        rawValue: Double,
+        safeAreaInsets: UIEdgeInsets
+    ) -> Double? {
+        switch key {
+        case Self.widgetTitleTopKey:
+            return ReaderViewportLayout.migratedLegacyWidgetTitleTop(
+                rawValue,
+                safeAreaTop: safeAreaInsets.top
+            )
+        case Self.widgetBottomKey:
+            return ReaderViewportLayout.migratedLegacyWidgetBottom(
+                rawValue,
+                safeAreaBottom: safeAreaInsets.bottom
+            )
+        default:
+            return nil
+        }
     }
 
     /// 旧版本（构建 39 及以前）存的上/下边距是「正文到屏幕边的距离」，而且只有超过状态栏、页眉标题

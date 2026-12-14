@@ -113,4 +113,141 @@ final class ReaderGestureSettingsTests: XCTestCase {
         XCTAssertEqual(ReaderSwipeGestureAction.none.shortTitle, "默认")
         XCTAssertEqual(ReaderSwipeGestureAction.toggleBookmark.shortTitle, "切换书签")
     }
+
+    @MainActor
+    func testBackupRoundTripPreservesCustomTapZones() throws {
+        let sourceName = "tapzones-source-\(UUID().uuidString)"
+        let targetName = "tapzones-target-\(UUID().uuidString)"
+        let sourceDefaults = try XCTUnwrap(UserDefaults(suiteName: sourceName))
+        let targetDefaults = try XCTUnwrap(UserDefaults(suiteName: targetName))
+        defer {
+            sourceDefaults.removePersistentDomain(forName: sourceName)
+            targetDefaults.removePersistentDomain(forName: targetName)
+        }
+
+        // Custom 3x3 layout:
+        // Row 0: next (3), menu (1), previous (2)
+        // Row 1: none (0), menu (1), next (3)
+        // Row 2: previous (2), none (0), next (3)
+        let customRaw = "3,1,2,0,1,3,2,0,3"
+        XCTAssertTrue(ReaderTapZoneConfiguration.isValidRawValue(customRaw))
+        sourceDefaults.set(customRaw, forKey: ReaderTapZoneConfiguration.key)
+
+        let records = try MeViewModel.collectBackupSettings(userDefaults: sourceDefaults)
+        XCTAssertTrue(
+            records.contains(where: {
+                $0.key == ReaderTapZoneConfiguration.key && $0.kind == .string && $0.value == customRaw
+            })
+        )
+
+        let encoded = try JSONEncoder().encode(records)
+        let decoded = try JSONDecoder().decode([BackupSettingRecord].self, from: encoded)
+        let validated = try BackupPackage.validatedSettings(decoded)
+        try MeViewModel.applyBackupSettings(validated, userDefaults: targetDefaults)
+
+        let restoredRaw = targetDefaults.string(forKey: ReaderTapZoneConfiguration.key)
+        XCTAssertEqual(restoredRaw, customRaw)
+
+        let restored = ReaderTapZoneConfiguration(rawValue: restoredRaw ?? ReaderTapZoneConfiguration.standard)
+        let viewport = CGSize(width: 300, height: 600)
+        // Row 0
+        XCTAssertEqual(restored.action(at: CGPoint(x: 50, y: 100), size: viewport), .next)
+        XCTAssertEqual(restored.action(at: CGPoint(x: 150, y: 100), size: viewport), .menu)
+        XCTAssertEqual(restored.action(at: CGPoint(x: 250, y: 100), size: viewport), .previous)
+        // Row 1 (center menu & right paging)
+        XCTAssertEqual(restored.action(at: CGPoint(x: 50, y: 300), size: viewport), .none)
+        XCTAssertEqual(restored.action(at: CGPoint(x: 150, y: 300), size: viewport), .menu)
+        XCTAssertEqual(restored.action(at: CGPoint(x: 250, y: 300), size: viewport), .next)
+        // Row 2
+        XCTAssertEqual(restored.action(at: CGPoint(x: 50, y: 500), size: viewport), .previous)
+        XCTAssertEqual(restored.action(at: CGPoint(x: 150, y: 500), size: viewport), .none)
+        XCTAssertEqual(restored.action(at: CGPoint(x: 250, y: 500), size: viewport), .next)
+    }
+
+    func testBackupValidationRejectsCorruptTapZoneSettings() throws {
+        XCTAssertTrue(ReaderTapZoneConfiguration.isValidRawValue(ReaderTapZoneConfiguration.standard))
+        let validRecords = try BackupPackage.validatedSettings([
+            BackupSettingRecord(
+                key: ReaderTapZoneConfiguration.key,
+                kind: .string,
+                value: "2,2,3,2,1,3,3,3,3"
+            )
+        ])
+        XCTAssertEqual(validRecords.count, 1)
+
+        let corruptValues = [
+            "",
+            "2,2,3,2,3,3,3,3,3",     // missing .menu
+            "2,2,3,2,1,3,3,3",       // only 8 cells
+            "2,2,3,2,1,3,3,3,3,3",   // 10 cells
+            "2,2,3,2,1,3,3,3,4",     // out-of-range action
+            "2,2,3,2,1,3,3,3,-1",    // negative action
+            "2,2,3,2,1,3,3,,3",      // empty slot
+            "2, 2,3,2,1,3,3,3,3",    // whitespace
+            "+1,2,3,2,2,3,3,3,3",    // non-canonical sign
+            "01,2,3,2,2,3,3,3,3",    // non-canonical leading zero
+            "invalid-tap-zones"
+        ]
+
+        for corrupt in corruptValues {
+            XCTAssertFalse(
+                ReaderTapZoneConfiguration.isValidRawValue(corrupt),
+                "Expected corrupt tap zone value '\(corrupt)' to be rejected"
+            )
+            XCTAssertThrowsError(
+                try BackupPackage.validatedSettings([
+                    BackupSettingRecord(
+                        key: ReaderTapZoneConfiguration.key,
+                        kind: .string,
+                        value: corrupt
+                    )
+                ]),
+                "BackupPackage.validatedSettings must reject corrupt tap zone value '\(corrupt)'"
+            )
+        }
+
+        // Wrong kind (.int instead of .string) must also be rejected.
+        XCTAssertThrowsError(
+            try BackupPackage.validatedSettings([
+                BackupSettingRecord(
+                    key: ReaderTapZoneConfiguration.key,
+                    kind: .int,
+                    value: "1"
+                )
+            ])
+        )
+    }
+
+    @MainActor
+    func testBackupExportAndRestoreReconcilesLongPressTrialKey() throws {
+        let sourceName = "longpress-source-\(UUID().uuidString)"
+        let targetName = "longpress-target-\(UUID().uuidString)"
+        let sourceDefaults = try XCTUnwrap(UserDefaults(suiteName: sourceName))
+        let targetDefaults = try XCTUnwrap(UserDefaults(suiteName: targetName))
+        defer {
+            sourceDefaults.removePersistentDomain(forName: sourceName)
+            targetDefaults.removePersistentDomain(forName: targetName)
+        }
+
+        // Source has only unmigrated trial key set to false; export must migrate and back up tr_useLongPress = false.
+        sourceDefaults.set(false, forKey: ReaderLongPressSelectionPreference.legacyTrialStorageKey)
+        let exported = try MeViewModel.collectBackupSettings(userDefaults: sourceDefaults)
+        XCTAssertTrue(
+            exported.contains(where: {
+                $0.key == ReaderLongPressSelectionPreference.storageKey && $0.kind == .bool && $0.value == "false"
+            })
+        )
+        XCTAssertNil(sourceDefaults.object(forKey: ReaderLongPressSelectionPreference.legacyTrialStorageKey))
+
+        // Target has stale trial key = true; restore must clear it so future migration cannot overwrite restored false.
+        targetDefaults.set(true, forKey: ReaderLongPressSelectionPreference.legacyTrialStorageKey)
+        targetDefaults.set(true, forKey: ReaderLongPressSelectionPreference.storageKey)
+        let validated = try BackupPackage.validatedSettings(exported)
+        try MeViewModel.applyBackupSettings(validated, userDefaults: targetDefaults)
+
+        XCTAssertEqual(targetDefaults.object(forKey: ReaderLongPressSelectionPreference.storageKey) as? Bool, false)
+        XCTAssertNil(targetDefaults.object(forKey: ReaderLongPressSelectionPreference.legacyTrialStorageKey))
+        XCTAssertFalse(ReaderLongPressSelectionPreference.migrateLegacyTrialKeyIfNeeded(defaults: targetDefaults))
+        XCTAssertFalse(ReaderLongPressSelectionPreference.isEnabled(defaults: targetDefaults))
+    }
 }
