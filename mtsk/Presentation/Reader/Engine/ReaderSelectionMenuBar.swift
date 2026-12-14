@@ -126,6 +126,81 @@ private final class SelectionMenuScrollView: UIScrollView {
     }
 }
 
+/// 固定图标槽高度与居中对齐的操作按钮，避免不同 SF Symbol 高度差异导致文字基线高低不一。
+private final class SelectionMenuActionButton: UIButton {
+    let iconImageView = UIImageView()
+    let captionLabel = UILabel()
+    private let contentStack = UIStackView()
+
+    init(title: String, systemImage: String, tintColor: UIColor) {
+        super.init(frame: .zero)
+        configure(title: title, systemImage: systemImage, tintColor: tintColor)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configure(title: "", systemImage: "circle", tintColor: .white)
+    }
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            contentStack.alpha = isHighlighted ? 0.55 : 1.0
+        }
+    }
+
+    private func configure(title: String, systemImage: String, tintColor: UIColor) {
+        contentStack.axis = .vertical
+        contentStack.alignment = .center
+        contentStack.distribution = .fill
+        contentStack.spacing = ReaderSelectionMenuMetrics.iconTitleSpacing
+        contentStack.isUserInteractionEnabled = false
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let symbolConfig = UIImage.SymbolConfiguration(
+            pointSize: ReaderSelectionMenuMetrics.iconPointSize,
+            weight: .medium
+        )
+        iconImageView.image = UIImage(systemName: systemImage, withConfiguration: symbolConfig)
+        iconImageView.contentMode = .center
+        iconImageView.tintColor = tintColor
+        iconImageView.translatesAutoresizingMaskIntoConstraints = false
+        iconImageView.setContentHuggingPriority(.required, for: .horizontal)
+        iconImageView.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        captionLabel.text = title
+        captionLabel.font = .systemFont(ofSize: ReaderSelectionMenuMetrics.titlePointSize, weight: .medium)
+        captionLabel.textColor = tintColor
+        captionLabel.textAlignment = .center
+        captionLabel.numberOfLines = 1
+        captionLabel.translatesAutoresizingMaskIntoConstraints = false
+        captionLabel.setContentHuggingPriority(.required, for: .horizontal)
+        captionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        captionLabel.setContentHuggingPriority(.required, for: .vertical)
+        captionLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        contentStack.addArrangedSubview(iconImageView)
+        contentStack.addArrangedSubview(captionLabel)
+        addSubview(contentStack)
+
+        NSLayoutConstraint.activate([
+            iconImageView.heightAnchor.constraint(equalToConstant: ReaderSelectionMenuMetrics.iconSlotHeight),
+            iconImageView.widthAnchor.constraint(greaterThanOrEqualToConstant: ReaderSelectionMenuMetrics.iconSlotMinWidth),
+            captionLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: ReaderSelectionMenuMetrics.titleMinHeight),
+
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: ReaderSelectionMenuMetrics.buttonHorizontalPadding),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -ReaderSelectionMenuMetrics.buttonHorizontalPadding),
+            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            contentStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: ReaderSelectionMenuMetrics.buttonVerticalPadding),
+            contentStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -ReaderSelectionMenuMetrics.buttonVerticalPadding),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: ReaderSelectionMenuMetrics.buttonMinHeight)
+        ])
+    }
+}
+
 /// 仿番茄/起点/微信读书样式的深色悬浮操作条（图标在上 + 文案在下 + 带箭头胶囊背景）。
 /// 按钮排布为单行自适应宽度，超出屏幕宽度时支持横向连续滑动，无需箭头翻页。
 public final class ReaderSelectionMenuBar: UIView {
@@ -160,6 +235,20 @@ public final class ReaderSelectionMenuBar: UIView {
 
     public var isStyleRowHidden: Bool {
         styleScrollView.isHidden
+    }
+
+    var renderedActionIconFramesInBar: [CGRect] {
+        actionsRow.arrangedSubviews.compactMap { view in
+            guard let button = view as? SelectionMenuActionButton else { return nil }
+            return convert(button.iconImageView.bounds, from: button.iconImageView)
+        }
+    }
+
+    var renderedActionLabelFramesInBar: [CGRect] {
+        actionsRow.arrangedSubviews.compactMap { view in
+            guard let button = view as? SelectionMenuActionButton else { return nil }
+            return convert(button.captionLabel.bounds, from: button.captionLabel)
+        }
     }
 
     public override init(frame: CGRect) {
@@ -292,6 +381,7 @@ public final class ReaderSelectionMenuBar: UIView {
         actionsScrollView.frame = CGRect(x: horizontalPad, y: topOffset, width: innerWidth, height: actionsHeight)
         let actionsOriginX = actionsCanScroll ? 0 : max(0, floor((innerWidth - actionsWidth) / 2))
         actionsRow.frame = CGRect(x: actionsOriginX, y: 0, width: actionsWidth, height: actionsHeight)
+        actionsRow.layoutIfNeeded()
         actionsScrollView.contentSize = CGSize(width: max(innerWidth, actionsWidth), height: actionsHeight)
         actionsScrollView.isScrollEnabled = actionsCanScroll
         actionsScrollView.alwaysBounceHorizontal = actionsCanScroll
@@ -302,6 +392,7 @@ public final class ReaderSelectionMenuBar: UIView {
             styleScrollView.frame = CGRect(x: horizontalPad, y: styleY, width: innerWidth, height: styleHeight)
             let styleOriginX = styleCanScroll ? 0 : max(0, floor((innerWidth - styleWidth) / 2))
             styleRow.frame = CGRect(x: styleOriginX, y: 0, width: styleWidth, height: styleHeight)
+            styleRow.layoutIfNeeded()
             styleScrollView.contentSize = CGSize(width: max(innerWidth, styleWidth), height: styleHeight)
             styleScrollView.isScrollEnabled = styleCanScroll
             styleScrollView.alwaysBounceHorizontal = styleCanScroll
@@ -469,20 +560,13 @@ public final class ReaderSelectionMenuBar: UIView {
         identifier: String,
         action: @escaping () -> Void
     ) -> UIButton {
-        var config = UIButton.Configuration.plain()
-        config.image = UIImage(systemName: systemImage, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
-        config.imagePlacement = .top
-        config.imagePadding = 4
-        config.baseForegroundColor = tintColor
-        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8)
-        var titleAttr = AttributedString(title)
-        titleAttr.font = .systemFont(ofSize: 10.5, weight: .medium)
-        config.attributedTitle = titleAttr
-
-        let button = UIButton(configuration: config)
+        let button = SelectionMenuActionButton(
+            title: title,
+            systemImage: systemImage,
+            tintColor: tintColor
+        )
         button.accessibilityIdentifier = identifier
         button.accessibilityLabel = title
-        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)

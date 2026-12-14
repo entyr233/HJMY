@@ -421,8 +421,20 @@ struct ReaderSelectionMenuEditorView: View {
     }
 }
 
+enum ReaderSelectionMenuMetrics {
+    static let iconPointSize: CGFloat = 15
+    static let iconSlotMinWidth: CGFloat = 20
+    static let iconSlotHeight: CGFloat = 20
+    static let iconTitleSpacing: CGFloat = 4
+    static let titlePointSize: CGFloat = 10.5
+    static let titleMinHeight: CGFloat = 15
+    static let buttonHorizontalPadding: CGFloat = 8
+    static let buttonVerticalPadding: CGFloat = 4
+    static let buttonMinHeight: CGFloat = 44
+}
+
 /// 与 `ReaderSelectionMenuBar` 外观一致的 SwiftUI 实时预览胶囊，支持自适应宽度与横向连续滑动。
-private struct ReaderSelectionMenuPreviewBar: View {
+struct ReaderSelectionMenuPreviewBar: View {
     let configuration: ReaderSelectionMenuConfiguration
     let showsExistingAnnotation: Bool
     var supportedItems: Set<ReaderSelectionMenuItem> = Set(ReaderSelectionMenuItem.allCases)
@@ -551,7 +563,7 @@ private struct ReaderSelectionMenuPreviewBar: View {
     }
 
     private func actionsStrip(items: [ReaderSelectionMenuItem]) -> some View {
-        HStack(spacing: 2) {
+        HStack(alignment: .center, spacing: 2) {
             ForEach(items) { item in
                 previewActionButton(
                     title: item.title(for: previewMode),
@@ -607,18 +619,23 @@ private struct ReaderSelectionMenuPreviewBar: View {
     }
 
     private func previewActionButton(title: String, systemImage: String, tint: Color) -> some View {
-        VStack(spacing: 4) {
+        VStack(alignment: .center, spacing: ReaderSelectionMenuMetrics.iconTitleSpacing) {
             Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .medium))
+                .font(.system(size: ReaderSelectionMenuMetrics.iconPointSize, weight: .medium))
                 .foregroundStyle(tint)
+                .frame(minWidth: ReaderSelectionMenuMetrics.iconSlotMinWidth)
+                .frame(height: ReaderSelectionMenuMetrics.iconSlotHeight, alignment: .center)
             Text(title)
-                .font(.system(size: 10.5, weight: .medium))
+                .font(.system(size: ReaderSelectionMenuMetrics.titlePointSize, weight: .medium))
                 .foregroundStyle(tint)
                 .lineLimit(1)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: true, vertical: true)
+                .frame(minHeight: ReaderSelectionMenuMetrics.titleMinHeight, alignment: .center)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .frame(minHeight: 44)
+        .padding(.horizontal, ReaderSelectionMenuMetrics.buttonHorizontalPadding)
+        .padding(.vertical, ReaderSelectionMenuMetrics.buttonVerticalPadding)
+        .frame(minHeight: ReaderSelectionMenuMetrics.buttonMinHeight, alignment: .center)
         .fixedSize(horizontal: true, vertical: false)
     }
 }

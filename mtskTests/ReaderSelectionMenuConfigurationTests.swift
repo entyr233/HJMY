@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import XCTest
 @testable import mtsk
@@ -421,5 +422,65 @@ final class ReaderSelectionMenuConfigurationTests: XCTestCase {
         defaults.set(false, forKey: ReaderLongPressSelectionPreference.storageKey)
         XCTAssertFalse(ReaderLongPressSelectionPreference.migrateLegacyTrialKeyIfNeeded(defaults: defaults))
         XCTAssertFalse(ReaderLongPressSelectionPreference.isEnabled(defaults: defaults))
+    }
+
+    @MainActor
+    func testSelectionMenuBarAlignsIconsAndLabelsUniformlyAcrossSymbols() throws {
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let anchor = CGRect(x: 80, y: 260, width: 160, height: 24)
+        let bar = ReaderSelectionMenuBar()
+
+        func assertUniformAlignment(expectedCount: Int) throws {
+            bar.layoutIfNeeded()
+            let iconFrames = bar.renderedActionIconFramesInBar
+            let labelFrames = bar.renderedActionLabelFramesInBar
+            XCTAssertEqual(iconFrames.count, expectedCount)
+            XCTAssertEqual(labelFrames.count, expectedCount)
+
+            let firstIcon = try XCTUnwrap(iconFrames.first)
+            let firstLabel = try XCTUnwrap(labelFrames.first)
+            XCTAssertEqual(firstIcon.height, ReaderSelectionMenuMetrics.iconSlotHeight, accuracy: 0.5)
+
+            for (iconFrame, labelFrame) in zip(iconFrames, labelFrames) {
+                XCTAssertEqual(iconFrame.height, ReaderSelectionMenuMetrics.iconSlotHeight, accuracy: 0.5)
+                XCTAssertEqual(iconFrame.midY, firstIcon.midY, accuracy: 0.5)
+                XCTAssertEqual(labelFrame.minY, firstLabel.minY, accuracy: 0.5)
+                XCTAssertEqual(labelFrame.midY, firstLabel.midY, accuracy: 0.5)
+                XCTAssertEqual(labelFrame.maxY, firstLabel.maxY, accuracy: 0.5)
+                XCTAssertEqual(iconFrame.midX, labelFrame.midX, accuracy: 0.5)
+            }
+        }
+
+        // 新选区：包含全部 9 个不同高度的 SF Symbol（如 underline / book vs square.and.arrow.up / doc.on.doc）
+        bar.present(
+            mode: .newSelection,
+            around: anchor,
+            in: container,
+            safeAreaInsets: .zero,
+            configuration: .default
+        )
+        try assertUniformAlignment(expectedCount: ReaderSelectionMenuItem.allCases.count)
+
+        // 已有划线：包含固定追加的「删划线」（trash）
+        let annotation = ReaderTextAnnotationItem(
+            id: "ann-align-1",
+            chapterID: "ch-1",
+            chapterIndex: 0,
+            range: NSRange(location: 0, length: 4),
+            style: .wave,
+            color: .terracotta,
+            hasNote: false
+        )
+        bar.present(
+            mode: .existingAnnotation(annotation),
+            around: anchor,
+            in: container,
+            safeAreaInsets: .zero,
+            configuration: .default
+        )
+        try assertUniformAlignment(expectedCount: ReaderSelectionMenuItem.allCases.count)
+
+        // 验证 SwiftUI 实时预览组件可直接构造并复用共享尺寸常量
+        _ = ReaderSelectionMenuPreviewBar(configuration: .default, showsExistingAnnotation: false)
     }
 }
