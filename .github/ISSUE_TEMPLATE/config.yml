@@ -1,1 +1,11 @@
 blank_issues_enabled: false
+contact_links:
+  - name: 💬 使用交流与提问 / Discussions
+    url: https://github.com/entyr233/HJMY/discussions
+    about: 使用疑问、自签交流、排版预设分享等非 Bug / 功能请求类话题
+  - name: 📦 下载最新修改版 IPA / Releases
+    url: https://github.com/entyr233/HJMY/releases
+    about: 查看版本更新记录并下载最新未签名 IPA（含安装说明）
+  - name: 🧭 上游原项目 / Upstream Issues
+    url: https://github.com/cloudmantou/mtsk-open-source/issues
+    about: 如问题仅出现在 App Store 官方版，请前往原项目仓库反馈
