@@ -142,9 +142,9 @@ final class LocalBookmarkNavigationTests: XCTestCase {
             chapterURL: "chapters/0.txt",
             chapterTitle: "第一章",
             pageIndex: 3,
-            textOffset: nil,
             createdAt: Date(timeIntervalSince1970: 100),
-            updatedAt: Date(timeIntervalSince1970: 100)
+            updatedAt: Date(timeIntervalSince1970: 100),
+            anchor: .empty
         )
         let chapterStartBookmark = BookmarkEntry(
             bookID: "local-book::txt-1",
@@ -152,9 +152,9 @@ final class LocalBookmarkNavigationTests: XCTestCase {
             chapterURL: "chapters/0.txt",
             chapterTitle: "第一章",
             pageIndex: 0,
-            textOffset: 0,
             createdAt: Date(timeIntervalSince1970: 100),
-            updatedAt: Date(timeIntervalSince1970: 100)
+            updatedAt: Date(timeIntervalSince1970: 100),
+            anchor: BookmarkContentAnchor(utf16Offset: 0, quote: "", prefix: "", suffix: "")
         )
         let offsetBookmark = BookmarkEntry(
             bookID: "local-book::txt-1",
@@ -162,12 +162,12 @@ final class LocalBookmarkNavigationTests: XCTestCase {
             chapterURL: "chapters/0.txt",
             chapterTitle: "第一章",
             pageIndex: 3,
-            textOffset: 1640,
             createdAt: Date(timeIntervalSince1970: 100),
-            updatedAt: Date(timeIntervalSince1970: 100)
+            updatedAt: Date(timeIntervalSince1970: 100),
+            anchor: BookmarkContentAnchor(utf16Offset: 1640, quote: "", prefix: "", suffix: "")
         )
 
-        // Legacy bookmark (textOffset == nil): must NOT coerce to 0!
+        // Legacy bookmark (unresolved anchor): must NOT coerce to 0!
         let legacyTarget = LocalBookmarkNavigationTarget.resolve(
             bookmark: legacyBookmark,
             chapterIndex: 0,
@@ -294,7 +294,7 @@ final class LocalBookmarkNavigationTests: XCTestCase {
             chapterURL: "ch0.txt",
             chapterTitle: "第一章 烟雨青石",
             pageIndex: 3,
-            textOffset: page4Offset
+            anchor: BookmarkAnchorResolver.capture(in: ch0Text, utf16Offset: page4Offset)
         )
         try await writerRepo.save(entry)
 
@@ -302,9 +302,16 @@ final class LocalBookmarkNavigationTests: XCTestCase {
         let fetched = try await readerRepo.fetch(bookID: bookID)
         let loaded = try XCTUnwrap(fetched.first)
         XCTAssertEqual(loaded.pageIndex, 3)
-        XCTAssertEqual(loaded.textOffset, page4Offset)
+        XCTAssertTrue(loaded.anchor.isResolved)
+        XCTAssertEqual(loaded.anchor.utf16Offset, page4Offset)
+        XCTAssertFalse(loaded.anchor.quote.isEmpty)
 
-        let target = LocalBookmarkNavigationTarget.resolve(bookmark: loaded, chapterIndex: 0, usesOriginalEPUB: false)
+        let target = LocalBookmarkNavigationTarget.resolve(
+            bookmark: loaded,
+            chapterIndex: 0,
+            chapterText: ch0Text,
+            usesOriginalEPUB: false
+        )
         XCTAssertEqual(target.initialTextOffset, page4Offset)
 
         // Same-chapter jump: navigate back to page 0, then jump to bookmark on page 4.
@@ -409,9 +416,14 @@ final class LocalBookmarkNavigationTests: XCTestCase {
             chapterURL: "OEBPS/ch0.xhtml",
             chapterTitle: "第一回 轻舟入画",
             pageIndex: 3,
-            textOffset: page4Offset
+            anchor: BookmarkAnchorResolver.capture(in: ch0Text, utf16Offset: page4Offset)
         )
-        let target = LocalBookmarkNavigationTarget.resolve(bookmark: bookmark, chapterIndex: 0, usesOriginalEPUB: false)
+        let target = LocalBookmarkNavigationTarget.resolve(
+            bookmark: bookmark,
+            chapterIndex: 0,
+            chapterText: ch0Text,
+            usesOriginalEPUB: false
+        )
         XCTAssertEqual(target.initialTextOffset, page4Offset)
 
         // Same-chapter jump from page 0 back to page 4.
@@ -472,9 +484,9 @@ final class LocalBookmarkNavigationTests: XCTestCase {
             chapterURL: "ch0.txt",
             chapterTitle: "第一章",
             pageIndex: 3,
-            textOffset: nil,
             createdAt: Date(timeIntervalSince1970: 500),
-            updatedAt: Date(timeIntervalSince1970: 500)
+            updatedAt: Date(timeIntervalSince1970: 500),
+            anchor: .empty
         )
         let target = LocalBookmarkNavigationTarget.resolve(bookmark: legacyBookmark, chapterIndex: 0, usesOriginalEPUB: false)
         XCTAssertNil(target.initialTextOffset)
@@ -749,7 +761,7 @@ final class LocalBookmarkNavigationTests: XCTestCase {
             chapterURL: "ch0.txt",
             chapterTitle: "第一章 字号变化",
             pageIndex: 3,
-            textOffset: savedOffset
+            anchor: BookmarkAnchorResolver.capture(in: ch0Text, utf16Offset: savedOffset)
         )
 
         // Switch to a much larger font size (28pt) so page 3 no longer holds savedOffset.
@@ -772,7 +784,12 @@ final class LocalBookmarkNavigationTests: XCTestCase {
         drainMainRunLoop()
         XCTAssertEqual(host.currentPageIndex, 0)
 
-        let target = LocalBookmarkNavigationTarget.resolve(bookmark: bookmark, chapterIndex: 0, usesOriginalEPUB: false)
+        let target = LocalBookmarkNavigationTarget.resolve(
+            bookmark: bookmark,
+            chapterIndex: 0,
+            chapterText: ch0Text,
+            usesOriginalEPUB: false
+        )
         host.seekToTextOffset(try XCTUnwrap(target.initialTextOffset))
         drainMainRunLoop()
 
@@ -838,9 +855,9 @@ final class LocalBookmarkNavigationTests: XCTestCase {
             chapterURL: "ch-legacy.txt",
             chapterTitle: "旧书签章",
             pageIndex: 3,
-            textOffset: nil,
             createdAt: baseDate,
-            updatedAt: baseDate
+            updatedAt: baseDate,
+            anchor: .empty
         )
         let zeroOffsetEntry = BookmarkEntry(
             bookID: bookID,
@@ -848,9 +865,9 @@ final class LocalBookmarkNavigationTests: XCTestCase {
             chapterURL: "ch-zero.txt",
             chapterTitle: "章首书签章",
             pageIndex: 0,
-            textOffset: 0,
             createdAt: baseDate.addingTimeInterval(10),
-            updatedAt: baseDate.addingTimeInterval(10)
+            updatedAt: baseDate.addingTimeInterval(10),
+            anchor: BookmarkContentAnchor(utf16Offset: 0, quote: "", prefix: "", suffix: "")
         )
         let offsetEntry = BookmarkEntry(
             bookID: bookID,
@@ -858,9 +875,9 @@ final class LocalBookmarkNavigationTests: XCTestCase {
             chapterURL: "ch-offset.txt",
             chapterTitle: "正文书签章",
             pageIndex: 4,
-            textOffset: 2468,
             createdAt: baseDate.addingTimeInterval(20),
-            updatedAt: baseDate.addingTimeInterval(20)
+            updatedAt: baseDate.addingTimeInterval(20),
+            anchor: BookmarkContentAnchor(utf16Offset: 2468, quote: "正文样本", prefix: "前文", suffix: "后文")
         )
 
         try await repo.save(legacyEntry)
@@ -870,13 +887,14 @@ final class LocalBookmarkNavigationTests: XCTestCase {
         let fetched = try await repo.fetch(bookID: bookID)
         let byURL = Dictionary(uniqueKeysWithValues: fetched.map { ($0.chapterURL, $0) })
         XCTAssertEqual(byURL["ch-legacy.txt"]?.pageIndex, 3)
-        XCTAssertNil(byURL["ch-legacy.txt"]?.textOffset)
+        XCTAssertEqual(byURL["ch-legacy.txt"]?.anchor, .empty)
         XCTAssertEqual(byURL["ch-zero.txt"]?.pageIndex, 0)
-        XCTAssertEqual(byURL["ch-zero.txt"]?.textOffset, 0)
+        XCTAssertEqual(byURL["ch-zero.txt"]?.anchor.utf16Offset, 0)
         XCTAssertEqual(byURL["ch-offset.txt"]?.pageIndex, 4)
-        XCTAssertEqual(byURL["ch-offset.txt"]?.textOffset, 2468)
+        XCTAssertEqual(byURL["ch-offset.txt"]?.anchor.utf16Offset, 2468)
+        XCTAssertEqual(byURL["ch-offset.txt"]?.anchor.quote, "正文样本")
 
-        // Legacy JSON backup without `textOffset` decodes cleanly as nil.
+        // Legacy JSON backup without `anchor` decodes cleanly as unresolved `.empty`.
         let legacyJSON = """
         {
           "bookmarks": [
@@ -896,15 +914,16 @@ final class LocalBookmarkNavigationTests: XCTestCase {
         let validatedLegacy = try decodedLegacy.validated(bookIDs: [bookID])
         XCTAssertEqual(validatedLegacy.bookmarks.count, 1)
         XCTAssertEqual(validatedLegacy.bookmarks[0].pageIndex, 3)
-        XCTAssertNil(validatedLegacy.bookmarks[0].textOffset)
+        XCTAssertEqual(validatedLegacy.bookmarks[0].anchor, .empty)
 
-        // New JSON backup round-trips `textOffset`.
+        // New JSON backup round-trips `anchor`.
         let encoded = try JSONEncoder().encode(BackupBookData(bookmarks: [offsetEntry]))
         let decodedNew = try JSONDecoder().decode(BackupBookData.self, from: encoded)
         let validatedNew = try decodedNew.validated(bookIDs: [bookID])
-        XCTAssertEqual(validatedNew.bookmarks.first?.textOffset, 2468)
+        XCTAssertEqual(validatedNew.bookmarks.first?.anchor.utf16Offset, 2468)
+        XCTAssertEqual(validatedNew.bookmarks.first?.anchor.quote, "正文样本")
 
-        // Corrupt negative textOffset is rejected by BackupBookData.validated.
+        // Corrupt anchor offset below BookmarkContentAnchor.unresolved (-1) is rejected by BackupBookData.validated.
         let corrupt = BackupBookData(bookmarks: [
             BookmarkEntry(
                 bookID: bookID,
@@ -912,9 +931,9 @@ final class LocalBookmarkNavigationTests: XCTestCase {
                 chapterURL: "ch-bad.txt",
                 chapterTitle: "异常",
                 pageIndex: 0,
-                textOffset: -1,
                 createdAt: baseDate,
-                updatedAt: baseDate
+                updatedAt: baseDate,
+                anchor: BookmarkContentAnchor(utf16Offset: -2, quote: "", prefix: "", suffix: "")
             )
         ])
         XCTAssertThrowsError(try corrupt.validated(bookIDs: [bookID]))
@@ -1058,7 +1077,7 @@ final class LocalBookmarkNavigationTests: XCTestCase {
             chapterURL: "ch0.txt",
             chapterTitle: "第一章 云端书签",
             pageIndex: 3,
-            textOffset: page4Offset
+            anchor: BookmarkAnchorResolver.capture(in: ch0Text, utf16Offset: page4Offset)
         )
         let missingBookmark = ReaderBookmarkController.makeEntry(
             bookID: missingBookID,
@@ -1066,7 +1085,7 @@ final class LocalBookmarkNavigationTests: XCTestCase {
             chapterURL: "ch1.xhtml",
             chapterTitle: "缺失章节",
             pageIndex: 2,
-            textOffset: 900
+            anchor: BookmarkContentAnchor(utf16Offset: 900, quote: "缺失段落", prefix: "", suffix: "")
         )
         try await srcContainer.bookmarkRepository.save(localBookmark)
         try await srcContainer.bookmarkRepository.save(missingBookmark)
@@ -1126,7 +1145,8 @@ final class LocalBookmarkNavigationTests: XCTestCase {
         let restored = try XCTUnwrap(restoredBookmarks.first)
         XCTAssertEqual(restored.chapterURL, "ch0.txt")
         XCTAssertEqual(restored.pageIndex, 3)
-        XCTAssertEqual(restored.textOffset, page4Offset)
+        XCTAssertEqual(restored.anchor.utf16Offset, page4Offset)
+        XCTAssertFalse(restored.anchor.quote.isEmpty)
 
         let skippedMissing = try await dstContainer.bookmarkRepository.fetch(bookID: missingBookID)
         XCTAssertTrue(skippedMissing.isEmpty)
@@ -1135,6 +1155,7 @@ final class LocalBookmarkNavigationTests: XCTestCase {
         let target = LocalBookmarkNavigationTarget.resolve(
             bookmark: restored,
             chapterIndex: 0,
+            chapterText: ch0Text,
             usesOriginalEPUB: false
         )
         XCTAssertEqual(target, LocalBookmarkNavigationTarget(chapterIndex: 0, pageIndex: 3, initialTextOffset: page4Offset))

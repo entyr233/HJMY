@@ -16,6 +16,7 @@ struct CatalogPageView: View {
     let onClose: () -> Void
     let onSelectChapter: (ChapterItem) -> Void
     let onSelectBookmark: (BookmarkEntry) -> Void
+    var bookmarkPageIndex: (BookmarkEntry) -> Int? = { $0.pageIndex }
     let onRefresh: (() -> Void)?
     let onSwitchSource: (() -> Void)?
     var catalogSnapshot: ChapterCatalogSnapshot? = nil
@@ -376,7 +377,14 @@ struct CatalogPageView: View {
                                         .appFont(size: 15, weight: .regular)
                                         .foregroundStyle(primaryText)
                                         .lineLimit(1)
-                                    Text("第 \(bookmark.pageIndex + 1) 页")
+                                    Group {
+                                        if let page = bookmarkPageIndex(bookmark) {
+                                            Text("第 \(page + 1) 页")
+                                        } else {
+                                            Text(bookmark.anchor.quote.isEmpty ? "打开定位" : bookmark.anchor.quote)
+                                        }
+                                    }
+                                        .lineLimit(1)
                                         .appFont(size: 12)
                                         .foregroundStyle(secondaryText)
                                 }

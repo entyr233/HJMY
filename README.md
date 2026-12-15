@@ -59,12 +59,6 @@
 <p align="center">在 iPhone 和 iPad 上读小说、看漫画、听故事。</p>
 
 <p align="center">
-  <a href="https://apps.apple.com/us/app/%E7%BA%A2%E7%AC%BA%E5%A2%A8%E8%AF%AD/id6768168121"><img src="docs/images/app-store-zh-cn.svg" alt="在美区 App Store 下载红笺墨语" height="48"></a>
-  <br>
-  <a href="https://apps.apple.com/us/app/%E7%BA%A2%E7%AC%BA%E5%A2%A8%E8%AF%AD/id6768168121"><strong>已上架美区 App Store</strong></a> · 免费下载，提供 App 内购买
-</p>
-
-<p align="center">
   <a href="docs/images/iphone/reader.png"><img src="docs/images/iphone/reader.png" width="31%" alt="iPhone 上的羊皮纸阅读主题，《旧书店的灯》正文"></a>
   <a href="docs/images/iphone/comic.png"><img src="docs/images/iphone/comic.png" width="31%" alt="在 iPhone 上阅读内置漫画《红笺小日记》"></a>
   <a href="docs/images/iphone/read-aloud.png"><img src="docs/images/iphone/read-aloud.png" width="31%" alt="在 iPhone 上听《山海旧信》，当前朗读句子随进度高亮"></a>

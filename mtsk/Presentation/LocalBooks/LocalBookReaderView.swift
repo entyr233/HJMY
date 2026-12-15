@@ -15,10 +15,19 @@ struct LocalBookmarkNavigationTarget: Equatable {
     static func resolve(
         bookmark: BookmarkEntry,
         chapterIndex: Int,
+        chapterText: String? = nil,
         usesOriginalEPUB: Bool
     ) -> LocalBookmarkNavigationTarget {
         let safePage = max(bookmark.pageIndex, 0)
-        let resolvedOffset: Int? = usesOriginalEPUB ? nil : bookmark.textOffset.map { max($0, 0) }
+        let resolvedOffset: Int?
+        if usesOriginalEPUB || !bookmark.anchor.isResolved {
+            resolvedOffset = nil
+        } else if let chapterText, !chapterText.isEmpty {
+            resolvedOffset = ReaderBookmarkController.textOffset(for: bookmark.anchor, in: chapterText)
+                ?? max(bookmark.anchor.utf16Offset, 0)
+        } else {
+            resolvedOffset = max(bookmark.anchor.utf16Offset, 0)
+        }
         return LocalBookmarkNavigationTarget(
             chapterIndex: chapterIndex,
             pageIndex: safePage,
@@ -534,6 +543,9 @@ struct LocalBookReaderView: View {
             await loadLocalBookmarks()
         }
         .onChangeCompat(of: chapter) { _ in
+            syncLocalBookmarkStatus()
+        }
+        .onChangeCompat(of: visiblePage) { _ in
             syncLocalBookmarkStatus()
         }
         .onChangeCompat(of: panel == .contents) { isCatalogOpen in
@@ -1317,6 +1329,7 @@ struct LocalBookReaderView: View {
             self.targetPath = nil
         }
         progression = Double(selection.pageIndex) / Double(max(selection.totalPages - 1, 1))
+        syncLocalBookmarkStatus()
     }
 
     private func restoredNativeOffset(
@@ -2075,13 +2088,25 @@ struct LocalBookReaderView: View {
         }
     }
 
-    private func syncLocalBookmarkStatus() {
-        guard book.format != .pdf else {
-            isBookmarked = false
-            return
-        }
+    private var currentLocalPageRange: ReaderPageRange? {
+        guard !usesOriginalEPUB, let start = textOffset ?? initialTextOffset else { return nil }
+        return ReaderPageRange(location: max(start, 0), length: max(currentPageUTF16Length, 1))
+    }
+
+    private var currentLocalBookmarkEntry: BookmarkEntry? {
+        guard book.format != .pdf else { return nil }
         let currentURL = currentLocalBookmarkChapterURL
-        isBookmarked = bookmarks.contains { $0.chapterURL == currentURL }
+        return ReaderBookmarkController.entry(
+            in: bookmarks,
+            chapterURL: currentURL,
+            pageIndex: visiblePage,
+            pageRange: currentLocalPageRange,
+            currentChapterURL: currentURL
+        )
+    }
+
+    private func syncLocalBookmarkStatus() {
+        isBookmarked = currentLocalBookmarkEntry != nil
     }
 
     private func toggleLocalBookmark() {
@@ -2090,18 +2115,37 @@ struct LocalBookReaderView: View {
         let chapterTitle = title
         let pageIndex = max(visiblePage, 0)
         let savedTextOffset = usesOriginalEPUB ? nil : (textOffset ?? initialTextOffset)
-        let wasBookmarked = isBookmarked
+        let existing = currentLocalBookmarkEntry
+        let wasBookmarked = existing != nil
         isBookmarked.toggle()
         Task {
             do {
-                if wasBookmarked {
+                if let existing {
                     try await container.bookmarkRepository.remove(
                         bookID: annotationBookID,
-                        chapterURL: chapterURL
+                        chapterURL: existing.chapterURL,
+                        pageIndex: existing.pageIndex,
+                        utf16Offset: existing.anchor.utf16Offset
                     )
                     await loadLocalBookmarks()
                     await MainActor.run { annotationController.notify("已移除书签") }
                 } else {
+                    let anchor: BookmarkContentAnchor
+                    if let savedTextOffset {
+                        let displayedText = paging.chapters[chapter].map { filteredLocalText($0.text) } ?? ""
+                        if !displayedText.isEmpty {
+                            anchor = BookmarkAnchorResolver.capture(in: displayedText, utf16Offset: savedTextOffset)
+                        } else {
+                            anchor = BookmarkContentAnchor(
+                                utf16Offset: savedTextOffset,
+                                quote: "",
+                                prefix: "",
+                                suffix: ""
+                            )
+                        }
+                    } else {
+                        anchor = .empty
+                    }
                     try await container.bookmarkRepository.save(
                         ReaderBookmarkController.makeEntry(
                             bookID: annotationBookID,
@@ -2109,7 +2153,7 @@ struct LocalBookReaderView: View {
                             chapterURL: chapterURL,
                             chapterTitle: chapterTitle,
                             pageIndex: pageIndex,
-                            textOffset: savedTextOffset
+                            anchor: anchor
                         )
                     )
                     await loadLocalBookmarks()
@@ -2129,7 +2173,9 @@ struct LocalBookReaderView: View {
             do {
                 try await container.bookmarkRepository.remove(
                     bookID: annotationBookID,
-                    chapterURL: bookmark.chapterURL
+                    chapterURL: bookmark.chapterURL,
+                    pageIndex: bookmark.pageIndex,
+                    utf16Offset: bookmark.anchor.utf16Offset
                 )
                 await loadLocalBookmarks()
                 await MainActor.run { annotationController.notify("已移除书签") }
@@ -2165,6 +2211,7 @@ struct LocalBookReaderView: View {
         let target = LocalBookmarkNavigationTarget.resolve(
             bookmark: bookmark,
             chapterIndex: targetIndex,
+            chapterText: paging.chapters[targetIndex].map { filteredLocalText($0.text) },
             usesOriginalEPUB: usesOriginalEPUB
         )
         goToChapter(

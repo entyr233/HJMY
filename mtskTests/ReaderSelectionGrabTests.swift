@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import mtsk
@@ -120,6 +121,41 @@ struct ReaderSelectionGrabTests {
             #expect(NSLocationInRange(jiyi.location + 1, range))
             #expect(NSMaxRange(range) <= text.length)
         }
+    }
+
+    // MARK: - 覆盖层下拉关闭
+
+    /// 手势被系统取消时不按松手判定：下拉 110 pt 后取消，目录必须仍在。
+    @Test func panelDismissDragIgnoresCancelledGesture() {
+        #expect(!PanelDismissDrag.shouldDismiss(
+            translation: CGSize(width: 0, height: 110),
+            predicted: CGSize(width: 0, height: 110),
+            velocity: .zero,
+            completed: false
+        ), "取消的手势即便位移越过阈值也不能关闭")
+        #expect(!PanelDismissDrag.shouldDismiss(
+            translation: CGSize(width: 0, height: 110),
+            predicted: CGSize(width: 0, height: 110),
+            velocity: CGPoint(x: 0, y: 2000),
+            completed: false
+        ), "取消的手势即便带下甩速度也不能关闭")
+
+        // 同样位移正常松手：关闭。
+        #expect(PanelDismissDrag.shouldDismiss(
+            translation: CGSize(width: 0, height: 110),
+            predicted: CGSize(width: 0, height: 110),
+            velocity: .zero,
+            completed: true
+        ))
+    }
+
+    @Test func panelDismissDragKeepsSmallDragOpenOnRelease() {
+        #expect(!PanelDismissDrag.shouldDismiss(
+            translation: CGSize(width: 0, height: 40),
+            predicted: CGSize(width: 0, height: 40),
+            velocity: CGPoint(x: 0, y: 100),
+            completed: true
+        ), "位移和速度都没到阈值时松手应回弹")
     }
 
     // MARK: - 手势状态机
