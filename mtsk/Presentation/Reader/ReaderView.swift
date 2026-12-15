@@ -6554,27 +6554,6 @@ private struct ReaderScreen: View {
         }
     }
 
-    private func deleteBookmark(_ bookmark: BookmarkEntry) {
-        let matchesCurrent = bookmark.chapterURL == viewModel.currentChapter.url
-        Task {
-            do {
-                try await container.bookmarkRepository.remove(
-                    bookID: viewModel.bookID,
-                    chapterURL: bookmark.chapterURL
-                )
-                await loadBookmarks()
-                if matchesCurrent {
-                    await MainActor.run {
-                        isBookmarked = bookmarks.contains { $0.chapterURL == viewModel.currentChapter.url }
-                    }
-                }
-                await showToast("已移除书签")
-            } catch {
-                await showToast("书签删除失败：\(error.localizedDescription)")
-            }
-        }
-    }
-
     private func loadBookmarks() async {
         let bookID = viewModel.bookID
         let previous = bookmarks
