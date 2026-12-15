@@ -31,7 +31,7 @@ final class LocalEPUBFilterAnchorTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let part1Body = (1...24).map { idx in
-            "<p>第一部分正文第 \(idx) 段：山雨欲来风满楼，长街青石映着檐角孤灯，这一节本身占满前两页正文，确保即便把广告全部清除，第二部分标题依然位于后续页而非第 0 页。</p>"
+            "<p>第一部分正文第 \(idx) 段：山雨欲来风满楼，长街青石映着檐角孤灯，这一节本身占满前两页正文，确保即便把广告全部清除，下一节标题依然位于后续页而非第 0 页。</p>"
         }.joined(separator: "\n")
         let beforePart2Ads = (1...80).map { idx in
             "<p>ADVERT_ITEM_\(idx)：这是一段在第二个标题之前、将被替换净化规则整段移除的冗余广告内容，确保原正文偏移远远超过过滤后的显示正文长度。</p>"
