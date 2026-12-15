@@ -68,6 +68,22 @@ private final class LocalBookmarkSpyHostDelegate: MTSKReaderEngineHostDelegate {
     func readerHost(_ host: MTSKReaderEngineHostViewController, didUpdateSwipeHint state: ReaderSwipeGestureHintState?) {}
 }
 
+private struct UnlockedLocalBookmarkBackupClient: PremiumStoreClient {
+    func loadProducts(ids: [String]) async throws -> [PremiumProductInfo] { [] }
+
+    func currentEntitlements() async -> [PremiumTransactionSnapshot] {
+        [PremiumTransactionSnapshot(productID: PremiumProduct.proLifetime.rawValue)]
+    }
+
+    func purchase(productID: String) async throws -> PremiumPurchaseOutcome { .cancelled }
+
+    func sync() async throws {}
+
+    func transactionUpdates() -> AsyncStream<PremiumTransactionDelivery> {
+        AsyncStream { $0.finish() }
+    }
+}
+
 @MainActor
 final class LocalBookmarkNavigationTests: XCTestCase {
 
@@ -969,5 +985,178 @@ final class LocalBookmarkNavigationTests: XCTestCase {
             ),
             420
         )
+    }
+
+    func testICloudFullBackupRoundTripRestoresLocalTXTBookmarkWithTextOffsetAndNavigation() async throws {
+        let (srcDBFilename, srcDBCleanup) = makeTempDatabaseFilename("icloud-backup-src")
+        let (dstDBFilename, dstDBCleanup) = makeTempDatabaseFilename("icloud-backup-dst")
+        defer {
+            srcDBCleanup()
+            dstDBCleanup()
+        }
+
+        let srcSuite = "local-bookmark-backup-src-\(UUID().uuidString)"
+        let dstSuite = "local-bookmark-backup-dst-\(UUID().uuidString)"
+        let srcDefaults = try XCTUnwrap(UserDefaults(suiteName: srcSuite))
+        let dstDefaults = try XCTUnwrap(UserDefaults(suiteName: dstSuite))
+        defer {
+            srcDefaults.removePersistentDomain(forName: srcSuite)
+            dstDefaults.removePersistentDomain(forName: dstSuite)
+        }
+
+        let localBook = LocalBook(
+            id: "icloud-local-txt-1",
+            title: "iCloud本地长篇",
+            author: "Tester",
+            format: .txt,
+            chapters: [],
+            navigation: [],
+            coverPath: nil,
+            importedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let missingBook = LocalBook(
+            id: "icloud-missing-epub-2",
+            title: "未安装本地书",
+            author: "Tester",
+            format: .epub,
+            chapters: [],
+            navigation: [],
+            coverPath: nil,
+            importedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let localBookID = LocalBookReadAloudSource.bookID(for: localBook)
+        let missingBookID = LocalBookReadAloudSource.bookID(for: missingBook)
+
+        let ch0Text = makeLongChapterText(prefix: "ICLOUD-BK")
+        let sourceDelegate = LocalBookmarkSpyHostDelegate()
+        let sourceHost = makeHost(turnPageType: 0, fontSize: 20, delegate: sourceDelegate)
+        sourceHost.updateContent(
+            text: ch0Text,
+            contentRevision: "icloud-txt-ch0-r1",
+            chapterTitle: "第一章 云端书签",
+            chapterIndex: 0,
+            chapterID: "\(localBookID)::ch0.txt",
+            chapterURL: "ch0.txt",
+            sourceID: "local",
+            initialPageIndex: 0,
+            initialTextOffset: 0,
+            totalChapterCount: 1
+        )
+        drainMainRunLoop()
+        XCTAssertGreaterThanOrEqual(sourceHost.totalPagesCount, 6)
+
+        sourceHost.gotoPage(at: 3, animated: false)
+        drainMainRunLoop()
+        XCTAssertEqual(sourceHost.currentPageIndex, 3)
+        let page4Offset = try XCTUnwrap(sourceHost.currentVisibleSourceUTF16Range).location
+        XCTAssertGreaterThan(page4Offset, 0)
+
+        let srcContainer = DependencyContainer(databaseFilename: srcDBFilename)
+        let localBookmark = ReaderBookmarkController.makeEntry(
+            bookID: localBookID,
+            bookTitle: localBook.title,
+            chapterURL: "ch0.txt",
+            chapterTitle: "第一章 云端书签",
+            pageIndex: 3,
+            textOffset: page4Offset
+        )
+        let missingBookmark = ReaderBookmarkController.makeEntry(
+            bookID: missingBookID,
+            bookTitle: missingBook.title,
+            chapterURL: "ch1.xhtml",
+            chapterTitle: "缺失章节",
+            pageIndex: 2,
+            textOffset: 900
+        )
+        try await srcContainer.bookmarkRepository.save(localBookmark)
+        try await srcContainer.bookmarkRepository.save(missingBookmark)
+
+        let entitlementStore = EntitlementStore(
+            client: UnlockedLocalBookmarkBackupClient(),
+            buildPolicy: .storeKit
+        )
+        await entitlementStore.refreshEntitlements()
+        let srcPremiumGate = PremiumGate(entitlements: entitlementStore, defaults: srcDefaults)
+
+        let srcViewModel = MeViewModel(
+            sourceRepository: srcContainer.sourceRepository,
+            cacheRepository: srcContainer.cacheRepository,
+            progressRepository: srcContainer.progressRepository,
+            coverStore: srcContainer.coverStore,
+            fetchSearchHistoryUseCase: FetchSearchHistoryUseCase(defaults: srcDefaults),
+            saveSearchHistoryUseCase: SaveSearchHistoryUseCase(defaults: srcDefaults),
+            fetchBookDetailUseCase: srcContainer.fetchBookDetailUseCase,
+            fetchChapterListUseCase: srcContainer.fetchChapterListUseCase,
+            fetchChapterContentUseCase: srcContainer.fetchChapterContentUseCase,
+            userDefaults: srcDefaults,
+            bookDataStore: srcContainer.backupBookDataStore,
+            premiumGate: srcPremiumGate
+        )
+
+        let artifact = try await srcViewModel.exportBackupData(
+            localBooks: [localBook, missingBook],
+            forICloud: true
+        )
+        XCTAssertFalse(artifact.isEmptyForAutomaticICloudBackup)
+
+        let inspected = try MeViewModel.inspectBackup(from: artifact.data)
+        XCTAssertEqual(inspected.summary.localBookBookmarkCount, 2)
+        XCTAssertEqual(inspected.package.localBookBookmarks?.count, 2)
+
+        // Restore via iCloud path into an empty database where only `localBook` is installed.
+        let dstContainer = DependencyContainer(databaseFilename: dstDBFilename)
+        let dstViewModel = MeViewModel(
+            sourceRepository: dstContainer.sourceRepository,
+            cacheRepository: dstContainer.cacheRepository,
+            progressRepository: dstContainer.progressRepository,
+            coverStore: dstContainer.coverStore,
+            fetchSearchHistoryUseCase: FetchSearchHistoryUseCase(defaults: dstDefaults),
+            saveSearchHistoryUseCase: SaveSearchHistoryUseCase(defaults: dstDefaults),
+            fetchBookDetailUseCase: dstContainer.fetchBookDetailUseCase,
+            fetchChapterListUseCase: dstContainer.fetchChapterListUseCase,
+            fetchChapterContentUseCase: dstContainer.fetchChapterContentUseCase,
+            userDefaults: dstDefaults,
+            bookDataStore: dstContainer.backupBookDataStore
+        )
+
+        try await dstViewModel.restoreICloudBackup(from: artifact.data, localBooks: [localBook])
+
+        let restoredBookmarks = try await dstContainer.bookmarkRepository.fetch(bookID: localBookID)
+        XCTAssertEqual(restoredBookmarks.count, 1)
+        let restored = try XCTUnwrap(restoredBookmarks.first)
+        XCTAssertEqual(restored.chapterURL, "ch0.txt")
+        XCTAssertEqual(restored.pageIndex, 3)
+        XCTAssertEqual(restored.textOffset, page4Offset)
+
+        let skippedMissing = try await dstContainer.bookmarkRepository.fetch(bookID: missingBookID)
+        XCTAssertTrue(skippedMissing.isEmpty)
+
+        // Jump using the restored bookmark and verify we land back on page 4 containing `page4Offset`.
+        let target = LocalBookmarkNavigationTarget.resolve(
+            bookmark: restored,
+            chapterIndex: 0,
+            usesOriginalEPUB: false
+        )
+        XCTAssertEqual(target, LocalBookmarkNavigationTarget(chapterIndex: 0, pageIndex: 3, initialTextOffset: page4Offset))
+
+        let targetDelegate = LocalBookmarkSpyHostDelegate()
+        let targetHost = makeHost(turnPageType: 0, fontSize: 20, delegate: targetDelegate)
+        targetHost.updateContent(
+            text: ch0Text,
+            contentRevision: "icloud-txt-ch0-r2",
+            chapterTitle: "第一章 云端书签",
+            chapterIndex: 0,
+            chapterID: "\(localBookID)::ch0.txt",
+            chapterURL: "ch0.txt",
+            sourceID: "local",
+            initialPageIndex: target.pageIndex,
+            initialTextOffset: target.initialTextOffset,
+            totalChapterCount: 1
+        )
+        drainMainRunLoop()
+
+        XCTAssertEqual(targetHost.currentPageIndex, 3)
+        let restoredVisibleRange = try XCTUnwrap(targetHost.currentVisibleSourceUTF16Range)
+        XCTAssertTrue(NSLocationInRange(page4Offset, restoredVisibleRange))
     }
 }

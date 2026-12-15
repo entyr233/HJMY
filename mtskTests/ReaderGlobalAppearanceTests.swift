@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import UIKit
 import UniformTypeIdentifiers
@@ -715,5 +716,121 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         )
         XCTAssertEqual(restoredProfile.day.themeIndex, ReaderAppearanceLibrary.defaultDayFallbackThemeIndex)
         XCTAssertNil(restoredProfile.day.customThemeID)
+    }
+
+    func testFullBackupRestoreWithLocalNotesAndGlobalAppearanceReloadsAppearanceOnce() async throws {
+        let dbFilename = "backup-global-appearance-notes-\(UUID().uuidString).sqlite"
+        let appSupportDir = try XCTUnwrap(
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        ).appendingPathComponent("mtsk")
+        defer {
+            for suffix in ["", "-wal", "-shm"] {
+                try? FileManager.default.removeItem(at: appSupportDir.appendingPathComponent(dbFilename + suffix))
+            }
+        }
+
+        _ = try await library.addTheme(
+            title: "本机自定义浅色背景",
+            imageData: nil,
+            background: "EFECE6",
+            text: "222222",
+            secondary: "666666"
+        )
+
+        let seedStore = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        let seedDraft = try await seedStore.editGlobalAppearance(using: library, systemIsDark: false)
+        var remoteProfile = seedDraft.globalProfile
+        remoteProfile.enabled = true
+        remoteProfile.mode = .day
+        remoteProfile.day.themeIndex = -1
+        remoteProfile.day.customThemeID = UUID().uuidString
+        remoteProfile.day.layout.lineSpacing = 8
+        let remoteProfileJSON = try XCTUnwrap(String(data: try JSONEncoder().encode(remoteProfile), encoding: .utf8))
+
+        let localBook = LocalBook(
+            id: "local-book-global-appearance-1",
+            title: "测试本地书",
+            author: "Tester",
+            format: .txt,
+            chapters: [],
+            navigation: [],
+            coverPath: nil,
+            importedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let localBookID = LocalBookReadAloudSource.bookID(for: localBook)
+        let noteDate = Date(timeIntervalSince1970: 1_710_000_000)
+        let localNote = BookAnnotationEntry(
+            id: "note-global-appearance-1",
+            bookID: localBookID,
+            chapterTitle: "第一章",
+            chapterIndex: 0,
+            utf16Location: 12,
+            utf16Length: 6,
+            quoteText: "雨声渐起",
+            noteText: "同步笔记",
+            createdAt: noteDate,
+            updatedAt: noteDate
+        )
+
+        let package = BackupPackage(
+            version: BackupConstants.version,
+            exportedAt: noteDate,
+            sources: [],
+            readingProgress: [],
+            searchHistory: [],
+            settings: [
+                BackupSettingRecord(
+                    key: ReaderPreferencesStore.globalAppearanceStorageKey,
+                    kind: .string,
+                    value: remoteProfileJSON
+                )
+            ],
+            localBookAnnotations: [localNote],
+            includesSearchHistory: false
+        )
+
+        let container = DependencyContainer(databaseFilename: dbFilename)
+        let viewModel = MeViewModel(
+            sourceRepository: container.sourceRepository,
+            cacheRepository: container.cacheRepository,
+            progressRepository: container.progressRepository,
+            coverStore: container.coverStore,
+            fetchSearchHistoryUseCase: FetchSearchHistoryUseCase(defaults: defaults),
+            saveSearchHistoryUseCase: SaveSearchHistoryUseCase(defaults: defaults),
+            fetchBookDetailUseCase: container.fetchBookDetailUseCase,
+            fetchChapterListUseCase: container.fetchChapterListUseCase,
+            fetchChapterContentUseCase: container.fetchChapterContentUseCase,
+            userDefaults: defaults,
+            bookDataStore: container.backupBookDataStore,
+            appearanceLibrary: library
+        )
+
+        var globalReloadCount = 0
+        let cancellable = ReaderPreferencesStore.globalAppearanceUpdates.sink { [defaults] update in
+            if update.defaults === defaults {
+                globalReloadCount += 1
+            }
+        }
+        defer { cancellable.cancel() }
+
+        await viewModel.restoreValidatedBackup(package, localBooks: [localBook])
+
+        XCTAssertEqual(globalReloadCount, 1)
+        let restoredNotes = try await container.bookAnnotationRepository.fetch(bookID: localBookID)
+        XCTAssertEqual(restoredNotes.count, 1)
+        XCTAssertEqual(restoredNotes.first?.noteText, "同步笔记")
+
+        let restoredProfile = try XCTUnwrap(
+            ReaderPreferencesStore.decodeAppearanceProfile(
+                defaults: defaults,
+                key: ReaderPreferencesStore.globalAppearanceStorageKey
+            )
+        )
+        XCTAssertEqual(restoredProfile.day.themeIndex, ReaderAppearanceLibrary.defaultDayFallbackThemeIndex)
+        XCTAssertNil(restoredProfile.day.customThemeID)
+
+        let msg = try XCTUnwrap(viewModel.actionMessage)
+        XCTAssertTrue(msg.contains("已恢复本地书籍笔记 1 条"), "Expected local note restore summary in: \(msg)")
+        XCTAssertTrue(msg.contains("全局白天自定义背景"), "Expected global appearance fallback notice in: \(msg)")
     }
 }

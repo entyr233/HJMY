@@ -1,0 +1,218 @@
+import Foundation
+import UIKit
+import XCTest
+@testable import mtsk
+
+private final class LocalEPUBFilterSpyHostDelegate: MTSKReaderEngineHostDelegate {
+    var completedTotalPages: [Int] = []
+
+    func readerHost(_ host: MTSKReaderEngineHostViewController, didCompletePaginationWithTotalPages totalPages: Int) {
+        completedTotalPages.append(totalPages)
+    }
+
+    func readerHostRequestPreviousChapter(_ host: MTSKReaderEngineHostViewController) {}
+    func readerHostRequestNextChapter(_ host: MTSKReaderEngineHostViewController) {}
+    func readerHostDidBeginUserNavigation(_ host: MTSKReaderEngineHostViewController) {}
+    func readerHostDidTapCenter(_ host: MTSKReaderEngineHostViewController) {}
+    func readerHost(_ host: MTSKReaderEngineHostViewController, didSelectText text: String) {}
+    func readerHost(_ host: MTSKReaderEngineHostViewController, configureRole selection: ReaderRoleSelection) {}
+    func readerHost(_ host: MTSKReaderEngineHostViewController, didPerformSelectionAction context: ReaderSelectionActionContext) {}
+    func readerHostDidRequestSwipeUpExit(_ host: MTSKReaderEngineHostViewController) {}
+    func readerHost(_ host: MTSKReaderEngineHostViewController, didTriggerSwipeGesture direction: ReaderSwipeDirection, action: ReaderSwipeGestureAction) {}
+}
+
+@MainActor
+final class LocalEPUBFilterAnchorTests: XCTestCase {
+    func testFilteredEPUBSameFileTwoTOCEntriesDeletesTextBeforeSecondAnchorAndJumpsToSecondHeading() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("epub-filter-anchor-\(UUID().uuidString)", isDirectory: true)
+        let contentsDir = dir.appendingPathComponent("contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contentsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let beforePart2Ads = (1...80).map { idx in
+            "<p>ADVERT_ITEM_\(idx)：这是一段在第二个标题之前、将被替换净化规则整段移除的冗余广告内容，确保原正文偏移远远超过过滤后的显示正文长度。</p>"
+        }.joined(separator: "\n")
+        let part2Body = (1...24).map { idx in
+            "<p>第二部分正文第 \(idx) 段：风从青石长街深处吹过，檐下灯笼轻轻晃动，翻过旧卷仍能准确找到这一节标题所在的页面位置。</p>"
+        }.joined(separator: "\n")
+
+        let xhtml = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml">
+        <head><title>合集章</title></head>
+        <body>
+          <h2 id="part1">第一部分标题</h2>
+          <p>第一部分引子：目录第一项指向这里。</p>
+          <p>ADVERT_START</p>
+          \(beforePart2Ads)
+          <p>ADVERT_END</p>
+          <h2 id="part2">第二部分标题</h2>
+          \(part2Body)
+        </body>
+        </html>
+        """
+        try Data(xhtml.utf8).write(to: contentsDir.appendingPathComponent("ch1.xhtml"))
+
+        let book = LocalBook(
+            id: "epub-filter-anchor-book",
+            title: "净化锚点测试书",
+            author: "Tester",
+            format: .epub,
+            chapters: [.init(path: "ch1.xhtml", title: "合集章")],
+            navigation: [
+                .init(path: "ch1.xhtml#part1", title: "第一部分"),
+                .init(path: "ch1.xhtml#part2", title: "第二部分")
+            ],
+            coverPath: nil,
+            importedAt: Date()
+        )
+
+        let reader = LocalBookPublicationReader(book: book, directoryURL: dir)
+        let chapter = try await reader.chapter(at: 0)
+
+        let rawPart1 = try XCTUnwrap(chapter.anchors["part1"])
+        let rawPart2 = try XCTUnwrap(chapter.anchors["part2"])
+        XCTAssertLessThan(rawPart1, rawPart2)
+
+        let rule = ReaderFilterRule(
+            name: "清除广告块",
+            pattern: "ADVERT_START.*?ADVERT_END\\s*",
+            replacement: "",
+            isRegex: true,
+            isEnabled: true,
+            scopeTitle: false,
+            scopeContent: true
+        )
+        let filter = ReaderContentFilter(config: ReaderFilterConfig(rules: [rule]))
+        let resolved = LocalBookFilteredContentResolver.resolve(
+            text: chapter.text,
+            anchors: chapter.anchors,
+            filter: filter,
+            allowsFilter: true
+        )
+
+        // Confirm raw #part2 offset exceeded filtered length so using raw anchors would overshoot past chapter end.
+        XCTAssertGreaterThan(rawPart2, resolved.text.utf16.count)
+        XCTAssertFalse(resolved.text.contains("ADVERT_START"))
+        XCTAssertFalse(resolved.text.contains("ADVERT_ITEM_"))
+
+        let mappedPart2 = try XCTUnwrap(
+            LocalBookFilteredContentResolver.anchorOffset(forFragment: "part2", in: resolved)
+        )
+        let expectedRange = (resolved.text as NSString).range(of: "第二部分标题")
+        XCTAssertNotEqual(expectedRange.location, NSNotFound)
+        XCTAssertEqual(mappedPart2, expectedRange.location)
+
+        // Page 0 (first heading) must NOT prematurely clear `targetPath` when target is #part2 on a later page,
+        // and paging to `mappedPart2` MUST land on the page containing "第二部分标题" and clear `targetPath`.
+        let delegate = LocalEPUBFilterSpyHostDelegate()
+        let host = MTSKReaderEngineHostViewController()
+        host.delegate = delegate
+        host.requiresAttachedWindow = false
+        host.isViewportReady = true
+        host.turnPageType = 0
+        host.fontSize = 20
+        host.lineSpacing = 10
+        host.paragraphSpacing = 14
+        host.horizontalPadding = 20
+        host.topMargin = 40
+        host.bottomMargin = 40
+        host.pageTurnAnimationEnabled = false
+        host.loadViewIfNeeded()
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 640)
+        host.view.layoutIfNeeded()
+
+        host.updateContent(
+            text: resolved.text,
+            contentRevision: "filtered-epub-anchor-test",
+            chapterTitle: "合集章",
+            chapterIndex: 0,
+            chapterID: "ch1",
+            chapterURL: chapter.path,
+            sourceID: "local",
+            initialPageIndex: 0,
+            initialTextOffset: mappedPart2,
+            totalChapterCount: 1,
+            adjacentCandidates: []
+        )
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        let pageCount = try XCTUnwrap(delegate.completedTotalPages.last)
+        XCTAssertGreaterThan(pageCount, 1)
+        XCTAssertGreaterThan(host.currentPageIndex, 0)
+
+        let visibleRange = try XCTUnwrap(host.currentVisibleSourceUTF16Range)
+        let visiblePageText = (resolved.text as NSString).substring(with: visibleRange)
+        XCTAssertTrue(visiblePageText.contains("第二部分标题"))
+
+        XCTAssertFalse(
+            LocalBookFilteredContentResolver.shouldClearTargetPath(
+                fragment: "part2",
+                in: resolved,
+                visiblePageOffset: 0,
+                visiblePageUTF16Length: max(1, visibleRange.length)
+            )
+        )
+        XCTAssertTrue(
+            LocalBookFilteredContentResolver.shouldClearTargetPath(
+                fragment: "part2",
+                in: resolved,
+                visiblePageOffset: visibleRange.location,
+                visiblePageUTF16Length: visibleRange.length
+            )
+        )
+    }
+
+    func testAnchorMappingHandlesMultipleRulesPunctuationAndDeletedAnchorSpan() {
+        let rawText = "前缀。AD_ONE[待删]主体内容，这里有#目标点。尾部文字"
+        let targetLocation = (rawText as NSString).range(of: "目标点").location
+        let deletedLocation = (rawText as NSString).range(of: "待删").location
+        let rawAnchors = [
+            "target": targetLocation,
+            "insideDeleted": deletedLocation + 1,
+            "encoded id": targetLocation
+        ]
+
+        let rules = [
+            ReaderFilterRule(
+                name: "删广告",
+                pattern: "AD_ONE",
+                replacement: "",
+                isRegex: false,
+                isEnabled: true,
+                scopeTitle: false,
+                scopeContent: true
+            ),
+            ReaderFilterRule(
+                name: "改标点前插前缀",
+                pattern: "\\[待删\\]",
+                replacement: "X",
+                isRegex: true,
+                isEnabled: true,
+                scopeTitle: false,
+                scopeContent: true
+            )
+        ]
+        let config = ReaderFilterConfig(punctuationEnabled: true, punctuation: "。，", rules: rules)
+        let filter = ReaderContentFilter(config: config)
+        let resolved = filter.apply(to: rawText, mappingAnchors: rawAnchors)
+
+        XCTAssertEqual(resolved.text, "前缀X主体内容这里有#目标点尾部文字")
+        let expectedTarget = (resolved.text as NSString).range(of: "目标点").location
+        XCTAssertEqual(
+            LocalBookFilteredContentResolver.anchorOffset(forFragment: "target", in: resolved),
+            expectedTarget
+        )
+        XCTAssertEqual(
+            LocalBookFilteredContentResolver.anchorOffset(forFragment: "encoded id", in: resolved),
+            expectedTarget
+        )
+        XCTAssertEqual(
+            LocalBookFilteredContentResolver.anchorOffset(forFragment: "encoded%20id", in: resolved),
+            expectedTarget
+        )
+        let deletedMapped = LocalBookFilteredContentResolver.anchorOffset(forFragment: "insideDeleted", in: resolved)
+        XCTAssertEqual(deletedMapped, (resolved.text as NSString).range(of: "X").location)
+    }
+}

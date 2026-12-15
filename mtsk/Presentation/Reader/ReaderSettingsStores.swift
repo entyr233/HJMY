@@ -907,7 +907,7 @@ final class ReaderPreferencesStore: ObservableObject {
 
     private static let bookAppearanceUpdates =
         PassthroughSubject<(defaults: UserDefaults, bookID: String, profile: ReaderBookAppearanceProfile), Never>()
-    private static let globalAppearanceUpdates =
+    static let globalAppearanceUpdates =
         PassthroughSubject<(defaults: UserDefaults, profile: ReaderBookAppearanceProfile?), Never>()
     private static let themeRemovedUpdates =
         PassthroughSubject<(defaults: UserDefaults, removedIndex: Int, fallbackIndex: Int), Never>()

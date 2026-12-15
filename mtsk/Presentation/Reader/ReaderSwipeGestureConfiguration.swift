@@ -342,12 +342,17 @@ public enum ReaderSwipeGesturePolicy {
     }
 
     /// 手势结束时核对位移/速度阈值，返回生效方向与动作。
+    /// 若已传入拖动阶段锁定的方向 `lockedDirection`，一旦最终位移判定为其它方向则视为改向取消，不触发未提示动作。
     public static func resolvedAction(
         translation: CGPoint,
         velocity: CGPoint,
-        configuration: ReaderSwipeGestureConfiguration
+        configuration: ReaderSwipeGestureConfiguration,
+        lockedDirection: ReaderSwipeDirection? = nil
     ) -> (ReaderSwipeDirection, ReaderSwipeGestureAction)? {
         guard let direction = detectedDirection(translation: translation, velocity: .zero) else {
+            return nil
+        }
+        if let lockedDirection, direction != lockedDirection {
             return nil
         }
         let action = configuration.action(for: direction)
@@ -389,6 +394,10 @@ public enum ReaderSwipeGesturePolicy {
     ) -> ReaderSwipeGestureHintState? {
         let action = configuration.action(for: lockedDirection)
         guard action != .none else { return nil }
+        if let detected = detectedDirection(translation: translation, velocity: .zero),
+           detected != lockedDirection {
+            return nil
+        }
 
         let primaryTravel: CGFloat
         switch lockedDirection {
@@ -408,13 +417,79 @@ public enum ReaderSwipeGesturePolicy {
         let isArmed = resolvedAction(
             translation: translation,
             velocity: .zero,
-            configuration: configuration
+            configuration: configuration,
+            lockedDirection: lockedDirection
         )?.0 == lockedDirection
         return ReaderSwipeGestureHintState(
             direction: lockedDirection,
             action: action,
             progress: progress,
             isArmed: isArmed
+        )
+    }
+}
+
+/// 单次滑动手势的方向锁定状态机：确保拖动期提示与松手结算共用同一方向，锁定后改向即取消。
+public struct ReaderSwipeGestureTracker: Equatable, Sendable {
+    public private(set) var lockedDirection: ReaderSwipeDirection?
+    public private(set) var isCancelled = false
+
+    public init() {}
+
+    public mutating func reset() {
+        lockedDirection = nil
+        isCancelled = false
+    }
+
+    public mutating func update(
+        translation: CGPoint,
+        velocity: CGPoint,
+        configuration: ReaderSwipeGestureConfiguration
+    ) -> ReaderSwipeGestureHintState? {
+        guard configuration.hasAnyAction else {
+            reset()
+            return nil
+        }
+        if isCancelled {
+            return nil
+        }
+        if lockedDirection == nil {
+            lockedDirection = ReaderSwipeGesturePolicy.detectedDirection(
+                translation: translation,
+                velocity: velocity
+            )
+        }
+        guard let direction = lockedDirection else {
+            return nil
+        }
+        if let detected = ReaderSwipeGesturePolicy.detectedDirection(
+            translation: translation,
+            velocity: .zero
+        ), detected != direction {
+            isCancelled = true
+            return nil
+        }
+        return ReaderSwipeGesturePolicy.liveHintState(
+            lockedDirection: direction,
+            translation: translation,
+            configuration: configuration
+        )
+    }
+
+    public mutating func finish(
+        translation: CGPoint,
+        velocity: CGPoint,
+        configuration: ReaderSwipeGestureConfiguration
+    ) -> (ReaderSwipeDirection, ReaderSwipeGestureAction)? {
+        let locked = lockedDirection
+        let wasCancelled = isCancelled
+        reset()
+        guard !wasCancelled else { return nil }
+        return ReaderSwipeGesturePolicy.resolvedAction(
+            translation: translation,
+            velocity: velocity,
+            configuration: configuration,
+            lockedDirection: locked
         )
     }
 }
@@ -495,7 +570,7 @@ struct TextReaderChromeSurface: View {
     var onSwipeHintChange: (ReaderSwipeGestureHintState?) -> Void = { _ in }
     let onSwipe: (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void
 
-    @State private var lockedDirection: ReaderSwipeDirection?
+    @State private var swipeTracker = ReaderSwipeGestureTracker()
 
     var body: some View {
         Color.black.opacity(0.001)
@@ -506,30 +581,15 @@ struct TextReaderChromeSurface: View {
                     .onChanged { value in
                         let translation = CGPoint(x: value.translation.width, y: value.translation.height)
                         let config = ReaderSwipeGestureConfiguration.current().resolvedForVisibleChrome(supportedActions: supportedActions)
-                        guard config.hasAnyAction else {
-                            if lockedDirection != nil {
-                                lockedDirection = nil
-                                onSwipeHintChange(nil)
-                            }
-                            return
-                        }
-                        if lockedDirection == nil,
-                           let detected = ReaderSwipeGesturePolicy.detectedDirection(translation: translation, velocity: .zero),
-                           config.action(for: detected) != .none {
-                            lockedDirection = detected
-                        }
-                        if let direction = lockedDirection {
-                            onSwipeHintChange(
-                                ReaderSwipeGesturePolicy.liveHintState(
-                                    lockedDirection: direction,
-                                    translation: translation,
-                                    configuration: config
-                                )
+                        onSwipeHintChange(
+                            swipeTracker.update(
+                                translation: translation,
+                                velocity: .zero,
+                                configuration: config
                             )
-                        }
+                        )
                     }
                     .onEnded { value in
-                        lockedDirection = nil
                         onSwipeHintChange(nil)
                         let translation = CGPoint(x: value.translation.width, y: value.translation.height)
                         let velocity: CGPoint
@@ -539,17 +599,17 @@ struct TextReaderChromeSurface: View {
                             velocity = .zero
                         }
                         let config = ReaderSwipeGestureConfiguration.current().resolvedForVisibleChrome(supportedActions: supportedActions)
-                        if let (direction, action) = ReaderSwipeGesturePolicy.resolvedAction(
-                            translation: translation, velocity: velocity, configuration: config
+                        if let (direction, action) = swipeTracker.finish(
+                            translation: translation,
+                            velocity: velocity,
+                            configuration: config
                         ) {
                             onSwipe(direction, action)
                         }
                     }
             )
             .onDisappear {
-                if lockedDirection != nil {
-                    lockedDirection = nil
-                }
+                swipeTracker.reset()
                 onSwipeHintChange(nil)
             }
             .ignoresSafeArea()

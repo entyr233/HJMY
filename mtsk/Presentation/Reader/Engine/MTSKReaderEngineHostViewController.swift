@@ -605,7 +605,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         }
     }
     private var customSwipeGesture: UIPanGestureRecognizer?
-    private var activeCustomSwipeDirection: ReaderSwipeDirection?
+    private var customSwipeTracker = ReaderSwipeGestureTracker()
 
     private func activeCustomSwipeConfiguration() -> ReaderSwipeGestureConfiguration {
         ReaderSwipeGestureConfiguration.current().filtering(supportedActions: supportedCustomSwipeActions)
@@ -622,8 +622,8 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
 
     @objc private func handleCustomSwipe(_ gesture: UIPanGestureRecognizer) {
         guard allowsCustomSwipeGestures else {
-            if activeCustomSwipeDirection != nil {
-                activeCustomSwipeDirection = nil
+            if customSwipeTracker.lockedDirection != nil || customSwipeTracker.isCancelled {
+                customSwipeTracker.reset()
                 delegate?.readerHost(self, didUpdateSwipeHint: nil)
             }
             return
@@ -634,46 +634,30 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
 
         switch gesture.state {
         case .began:
-            if let detected = ReaderSwipeGesturePolicy.detectedDirection(translation: translation, velocity: velocity),
-               config.action(for: detected) != .none {
-                activeCustomSwipeDirection = detected
-                let hint = ReaderSwipeGesturePolicy.liveHintState(
-                    lockedDirection: detected,
-                    translation: translation,
-                    configuration: config
-                )
-                delegate?.readerHost(self, didUpdateSwipeHint: hint)
-            } else {
-                activeCustomSwipeDirection = nil
-                delegate?.readerHost(self, didUpdateSwipeHint: nil)
-            }
+            customSwipeTracker.reset()
+            let hint = customSwipeTracker.update(
+                translation: translation,
+                velocity: velocity,
+                configuration: config
+            )
+            delegate?.readerHost(self, didUpdateSwipeHint: hint)
         case .changed:
-            if activeCustomSwipeDirection == nil,
-               let detected = ReaderSwipeGesturePolicy.detectedDirection(translation: translation, velocity: velocity),
-               config.action(for: detected) != .none {
-                activeCustomSwipeDirection = detected
-            }
-            if let direction = activeCustomSwipeDirection {
-                let hint = ReaderSwipeGesturePolicy.liveHintState(
-                    lockedDirection: direction,
-                    translation: translation,
-                    configuration: config
-                )
-                delegate?.readerHost(self, didUpdateSwipeHint: hint)
-            } else {
-                delegate?.readerHost(self, didUpdateSwipeHint: nil)
-            }
+            let hint = customSwipeTracker.update(
+                translation: translation,
+                velocity: velocity,
+                configuration: config
+            )
+            delegate?.readerHost(self, didUpdateSwipeHint: hint)
         case .ended:
-            activeCustomSwipeDirection = nil
             delegate?.readerHost(self, didUpdateSwipeHint: nil)
-            guard let (direction, action) = ReaderSwipeGesturePolicy.resolvedAction(
+            guard let (direction, action) = customSwipeTracker.finish(
                 translation: translation,
                 velocity: velocity,
                 configuration: config
             ) else { return }
             delegate?.readerHost(self, didTriggerSwipeGesture: direction, action: action)
         case .cancelled, .failed:
-            activeCustomSwipeDirection = nil
+            customSwipeTracker.reset()
             delegate?.readerHost(self, didUpdateSwipeHint: nil)
         default:
             break

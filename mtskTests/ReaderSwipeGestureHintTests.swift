@@ -180,4 +180,116 @@ final class ReaderSwipeGestureHintTests: XCTestCase {
             ))
         }
     }
+
+    func testChromeSwipeDirectionChangeFromUpCatalogToRightDoesNotTriggerDefaultExit() {
+        let chromeConfig = ReaderSwipeGestureConfiguration(up: .openCatalog, right: .none)
+            .resolvedForVisibleChrome()
+        var tracker = ReaderSwipeGestureTracker()
+
+        // 1. 先向上拖到 (0, -70)：锁定 .up 并提示「松手『打开目录』」
+        let initialHint = tracker.update(
+            translation: CGPoint(x: 0, y: -70),
+            velocity: .zero,
+            configuration: chromeConfig
+        )
+        XCTAssertEqual(initialHint?.direction, .up)
+        XCTAssertEqual(initialHint?.action, .openCatalog)
+        XCTAssertEqual(initialHint?.isArmed, true)
+
+        // 2. 拖动中向右上偏移到 (100, -30)：提示取消，且松手不得触发未提示的右滑退出，也不得触发原上滑目录
+        let redirectedHint = tracker.update(
+            translation: CGPoint(x: 100, y: -30),
+            velocity: .zero,
+            configuration: chromeConfig
+        )
+        XCTAssertNil(redirectedHint)
+
+        let finished = tracker.finish(
+            translation: CGPoint(x: 100, y: -30),
+            velocity: .zero,
+            configuration: chromeConfig
+        )
+        XCTAssertNil(finished)
+
+        // 若再晃回死区/原方向后松手，由于已改向取消，本次手势仍保持取消状态
+        var cancelledThenWobbled = ReaderSwipeGestureTracker()
+        _ = cancelledThenWobbled.update(
+            translation: CGPoint(x: 0, y: -70),
+            velocity: .zero,
+            configuration: chromeConfig
+        )
+        _ = cancelledThenWobbled.update(
+            translation: CGPoint(x: 100, y: -30),
+            velocity: .zero,
+            configuration: chromeConfig
+        )
+        XCTAssertNil(cancelledThenWobbled.update(
+            translation: CGPoint(x: 0, y: -70),
+            velocity: .zero,
+            configuration: chromeConfig
+        ))
+        XCTAssertNil(cancelledThenWobbled.finish(
+            translation: CGPoint(x: 0, y: -70),
+            velocity: .zero,
+            configuration: chromeConfig
+        ))
+
+        // 正向直接右滑仍正常触发默认退出阅读
+        var directRight = ReaderSwipeGestureTracker()
+        let directHint = directRight.update(
+            translation: CGPoint(x: 64, y: 4),
+            velocity: .zero,
+            configuration: chromeConfig
+        )
+        XCTAssertEqual(directHint?.direction, .right)
+        XCTAssertEqual(directHint?.action, .exitReader)
+        XCTAssertEqual(directHint?.isArmed, true)
+        let directFinish = directRight.finish(
+            translation: CGPoint(x: 64, y: 4),
+            velocity: .zero,
+            configuration: chromeConfig
+        )
+        XCTAssertEqual(directFinish?.0, .right)
+        XCTAssertEqual(directFinish?.1, .exitReader)
+    }
+
+    func testBodyAndUnconfiguredSwipeDirectionChangesCancelUnpromptedAction() {
+        let bodyConfig = ReaderSwipeGestureConfiguration(
+            up: .openCatalog,
+            down: .none,
+            left: .none,
+            right: .exitReader
+        )
+        var bodyTracker = ReaderSwipeGestureTracker()
+        let upHint = bodyTracker.update(
+            translation: CGPoint(x: 0, y: -64),
+            velocity: .zero,
+            configuration: bodyConfig
+        )
+        XCTAssertEqual(upHint?.direction, .up)
+        XCTAssertEqual(upHint?.action, .openCatalog)
+        XCTAssertNil(bodyTracker.update(
+            translation: CGPoint(x: 90, y: -20),
+            velocity: .zero,
+            configuration: bodyConfig
+        ))
+        XCTAssertNil(bodyTracker.finish(
+            translation: CGPoint(x: 90, y: -20),
+            velocity: .zero,
+            configuration: bodyConfig
+        ))
+
+        // 起始方向未绑定动作（down == .none）时同样锁定初始方向，后续右拐也不得误触发退出
+        var unconfiguredTracker = ReaderSwipeGestureTracker()
+        XCTAssertNil(unconfiguredTracker.update(
+            translation: CGPoint(x: 0, y: 40),
+            velocity: .zero,
+            configuration: bodyConfig
+        ))
+        XCTAssertNil(unconfiguredTracker.finish(
+            translation: CGPoint(x: 90, y: 20),
+            velocity: .zero,
+            configuration: bodyConfig
+        ))
+    }
 }

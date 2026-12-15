@@ -200,15 +200,32 @@ struct ReaderContentFilter: Sendable {
     /// `<img …>` 是行内图片标记，里面的 URL 含 `.`、`/` 等字符，任何规则都不能碰。
     private static let imageTag = try! NSRegularExpression(pattern: #"<img\b[^>]*>"#, options: [.caseInsensitive])
 
+    struct FilteredTextResult: Equatable, Sendable {
+        let text: String
+        let anchors: [String: Int]
+    }
+
     func apply(to text: String) -> String {
         applyReportingTimeouts(to: text).text
+    }
+
+    /// 过滤正文并同步将章节内 UTF-16 锚点映射为过滤后的显示偏移。
+    func apply(to text: String, mappingAnchors anchors: [String: Int]) -> FilteredTextResult {
+        guard isActive, !text.isEmpty else {
+            return FilteredTextResult(text: text, anchors: anchors)
+        }
+        let mutable = NSMutableAttributedString(string: text)
+        var mapped = anchors
+        _ = applyInPlace(to: mutable, mappingAnchors: &mapped)
+        return FilteredTextResult(text: mutable.string, anchors: mapped)
     }
 
     /// 同 `apply(to:)`，另外返回本次因超时被跳过的规则（规则编辑页的试一试用）。
     func applyReportingTimeouts(to text: String) -> (text: String, timedOutRuleIDs: Set<UUID>) {
         guard isActive, !text.isEmpty else { return (text, []) }
         let mutable = NSMutableAttributedString(string: text)
-        let timedOut = applyInPlace(to: mutable)
+        var emptyAnchors: [String: Int] = [:]
+        let timedOut = applyInPlace(to: mutable, mappingAnchors: &emptyAnchors)
         return (mutable.string, timedOut)
     }
 
@@ -222,16 +239,89 @@ struct ReaderContentFilter: Sendable {
     /// 就地修改：同一套编辑同时作用于文字和它的属性（行内图片、样式），两条路径结果一致。
     @discardableResult
     func applyInPlace(to mutable: NSMutableAttributedString) -> Set<UUID> {
+        var emptyAnchors: [String: Int] = [:]
+        return applyInPlace(to: mutable, mappingAnchors: &emptyAnchors)
+    }
+
+    @discardableResult
+    private func applyInPlace(
+        to mutable: NSMutableAttributedString,
+        mappingAnchors anchors: inout [String: Int]
+    ) -> Set<UUID> {
+        let shouldMapAnchors = !anchors.isEmpty
         var timedOut: Set<UUID> = []
         for item in applicableRules where item.rule.scopeContent {
-            guard !applyRule(item, to: mutable) else { continue }
-            timedOut.insert(item.rule.id)
+            if shouldMapAnchors {
+                guard let appliedEdits = applyRuleRecordingEdits(item, to: mutable) else {
+                    timedOut.insert(item.rule.id)
+                    continue
+                }
+                Self.mapUTF16Offsets(&anchors, through: appliedEdits, resultingLength: mutable.length)
+            } else {
+                guard !applyRule(item, to: mutable) else { continue }
+                timedOut.insert(item.rule.id)
+            }
         }
         if !removableUnits.isEmpty {
-            removePunctuation(from: mutable)
+            let removedRanges = removePunctuation(from: mutable)
+            if shouldMapAnchors && !removedRanges.isEmpty {
+                Self.mapUTF16Offsets(
+                    &anchors,
+                    through: removedRanges.map { ($0, 0) },
+                    resultingLength: mutable.length
+                )
+            }
+        }
+        if shouldMapAnchors {
+            let maxValidOffset = max(0, mutable.length - 1)
+            for key in anchors.keys {
+                if let current = anchors[key] {
+                    anchors[key] = mutable.length > 0 ? min(max(0, current), maxValidOffset) : 0
+                }
+            }
         }
         disableTimedOutRules(timedOut)
         return timedOut
+    }
+
+    private static func mapUTF16Offsets(
+        _ anchors: inout [String: Int],
+        through rawEdits: [(range: NSRange, replacementLength: Int)],
+        resultingLength: Int
+    ) {
+        guard !rawEdits.isEmpty, !anchors.isEmpty else { return }
+        let edits = rawEdits.sorted {
+            if $0.range.location != $1.range.location {
+                return $0.range.location < $1.range.location
+            }
+            return $0.range.length < $1.range.length
+        }
+        for (key, original) in anchors {
+            var delta = 0
+            var mapped = original
+            var matchedInsideEdit = false
+            for edit in edits {
+                if edit.range.length == 0 {
+                    if edit.range.location < original {
+                        delta += edit.replacementLength
+                    } else {
+                        break
+                    }
+                } else if NSMaxRange(edit.range) <= original {
+                    delta += edit.replacementLength - edit.range.length
+                } else if edit.range.location <= original {
+                    mapped = edit.range.location + delta
+                    matchedInsideEdit = true
+                    break
+                } else {
+                    break
+                }
+            }
+            if !matchedInsideEdit {
+                mapped = original + delta
+            }
+            anchors[key] = min(max(0, mapped), max(0, resultingLength))
+        }
     }
 
     /// One catalog pass skips a timed-out rule for the rest of the rows.
@@ -270,8 +360,16 @@ struct ReaderContentFilter: Sendable {
 
     /// - Returns: false 表示这条正则超时，本次未做任何修改。
     private func applyRule(_ item: CompiledRule, to mutable: NSMutableAttributedString) -> Bool {
+        applyRuleRecordingEdits(item, to: mutable) != nil
+    }
+
+    /// - Returns: `nil` 表示这条正则超时（未修改正文）；否则返回正向不重叠编辑记录。
+    private func applyRuleRecordingEdits(
+        _ item: CompiledRule,
+        to mutable: NSMutableAttributedString
+    ) -> [(range: NSRange, replacementLength: Int)]? {
         let string = mutable.string as NSString
-        guard string.length > 0 else { return true }
+        guard string.length > 0 else { return [] }
         let protected = protectedRanges(in: string)
         var edits: [(range: NSRange, replacement: String)] = []
 
@@ -295,7 +393,7 @@ struct ReaderContentFilter: Sendable {
                     for: match, in: source, offset: 0, template: item.rule.replacement
                 )))
             }
-            if timedOut { return false }
+            if timedOut { return nil }
         } else {
             var searchRange = NSRange(location: 0, length: string.length)
             while searchRange.length > 0 {
@@ -313,12 +411,13 @@ struct ReaderContentFilter: Sendable {
         for edit in edits.reversed() {
             mutable.replaceCharacters(in: edit.range, with: edit.replacement)
         }
-        return true
+        return edits.map { ($0.range, ($0.replacement as NSString).length) }
     }
 
-    private func removePunctuation(from mutable: NSMutableAttributedString) {
+    @discardableResult
+    private func removePunctuation(from mutable: NSMutableAttributedString) -> [NSRange] {
         let string = mutable.string as NSString
-        guard string.length > 0 else { return }
+        guard string.length > 0 else { return [] }
         let protected = protectedRanges(in: string)
         var ranges: [NSRange] = []
         var index = 0
@@ -345,6 +444,7 @@ struct ReaderContentFilter: Sendable {
         for range in ranges.reversed() {
             mutable.deleteCharacters(in: range)
         }
+        return ranges
     }
 }
 

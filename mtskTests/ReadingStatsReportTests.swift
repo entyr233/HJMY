@@ -8,6 +8,8 @@
 //
 
 import Foundation
+import PDFKit
+import UIKit
 import XCTest
 @testable import mtsk
 
@@ -590,5 +592,118 @@ private actor FailingMockReadingStatsRepository: ReadingStatsRepositoryProtocol 
             throw SimulatedError()
         }
         return activeDays
+    }
+}
+
+extension ReadingStatsReportTests {
+    func testLocalBookReadingSessionDoesNotAccumulateOnUnreadablePDFAndTracksValidPDF() async throws {
+        let (repository, cleanup) = makeTemporarySQLiteRepository()
+        defer { cleanup() }
+        let calendar = makeTestCalendar()
+        var currentTime = makeDate(year: 2026, month: 12, day: 15, hour: 9, minute: 0, calendar: calendar)
+        let todayKey = ReadingSessionTiming.dayKey(for: currentTime, calendar: calendar)
+
+        let tracker = ReadingSessionTracker(
+            nowProvider: { currentTime },
+            idleThreshold: ReadingSessionTiming.defaultIdleThreshold,
+            tickInterval: 3600,
+            calendar: calendar
+        )
+        tracker.configure(repository: repository)
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("local-pdf-stats-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let corruptPDFURL = tempDir.appendingPathComponent("corrupt.pdf")
+        try Data("not-a-pdf".utf8).write(to: corruptPDFURL)
+        XCTAssertNil(PDFDocument(url: corruptPDFURL))
+
+        var coordinator = LocalBookReadingSessionCoordinator()
+
+        // 1) Corrupt / unreadable PDF stays on loadingError view for 120s -> must record 0s.
+        let corruptCanTrack = LocalBookReadingSessionPolicy.canTrack(
+            isSceneActive: true,
+            isViewVisible: true,
+            isClosing: false,
+            hasBlockingError: true,
+            hasReadableContent: false
+        )
+        XCTAssertFalse(corruptCanTrack)
+        coordinator.sync(
+            bookID: "local-book::corrupt-pdf",
+            bookTitle: "损坏的 PDF",
+            canTrack: corruptCanTrack,
+            tracker: tracker
+        )
+        currentTime = currentTime.addingTimeInterval(120)
+        await tracker.flushAllRunning()
+        await coordinator.endAndWait(tracker: tracker)
+
+        let dailyAfterCorrupt = try await repository.fetchDailyTotals(dayKeys: [todayKey])
+        let booksAfterCorrupt = try await repository.fetchBookTotals(dayKeys: [todayKey], limit: 10)
+        XCTAssertEqual(dailyAfterCorrupt[todayKey] ?? 0, 0)
+        XCTAssertTrue(booksAfterCorrupt.isEmpty)
+
+        // 2) Valid readable PDF accumulates normally, pauses when an error hits, and resumes after retry.
+        let validPDFURL = tempDir.appendingPathComponent("valid.pdf")
+        let pdfData = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 320, height: 480)).pdfData { context in
+            context.beginPage()
+        }
+        try pdfData.write(to: validPDFURL)
+        let validDoc = try XCTUnwrap(PDFDocument(url: validPDFURL))
+        XCTAssertEqual(validDoc.pageCount, 1)
+
+        // Initial load starts actively tracking for 90s.
+        let validCanTrack = LocalBookReadingSessionPolicy.canTrack(
+            isSceneActive: true,
+            isViewVisible: true,
+            isClosing: false,
+            hasBlockingError: false,
+            hasReadableContent: validDoc.pageCount > 0
+        )
+        XCTAssertTrue(validCanTrack)
+        coordinator.sync(
+            bookID: "local-book::valid-pdf",
+            bookTitle: "正常 PDF",
+            canTrack: validCanTrack,
+            tracker: tracker
+        )
+        currentTime = currentTime.addingTimeInterval(90)
+        await tracker.flushAllRunning()
+
+        // Mid-session error pauses immediately for 60s -> 0 added while error is shown.
+        coordinator.sync(
+            bookID: "local-book::valid-pdf",
+            bookTitle: "正常 PDF",
+            canTrack: LocalBookReadingSessionPolicy.canTrack(
+                isSceneActive: true,
+                isViewVisible: true,
+                isClosing: false,
+                hasBlockingError: true,
+                hasReadableContent: true
+            ),
+            tracker: tracker
+        )
+        currentTime = currentTime.addingTimeInterval(60)
+        await tracker.flushAllRunning()
+
+        // Retry succeeds -> resumes for 30s (total 120s).
+        coordinator.sync(
+            bookID: "local-book::valid-pdf",
+            bookTitle: "正常 PDF",
+            canTrack: validCanTrack,
+            tracker: tracker
+        )
+        currentTime = currentTime.addingTimeInterval(30)
+        await coordinator.endAndWait(tracker: tracker)
+
+        let dailyAfterValid = try await repository.fetchDailyTotals(dayKeys: [todayKey])
+        let booksAfterValid = try await repository.fetchBookTotals(dayKeys: [todayKey], limit: 10)
+        XCTAssertEqual(dailyAfterValid[todayKey], 120)
+        XCTAssertEqual(booksAfterValid.count, 1)
+        XCTAssertEqual(booksAfterValid.first?.bookID, "local-book::valid-pdf")
+        XCTAssertEqual(booksAfterValid.first?.seconds, 120)
     }
 }
