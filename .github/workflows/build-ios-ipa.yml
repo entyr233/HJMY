@@ -30,6 +30,15 @@ on:
         required: false
         default: false
         type: boolean
+      runner:
+        description: GitHub Actions macOS runner image
+        required: false
+        default: macos-latest
+        type: choice
+        options:
+          - macos-latest
+          - macos-15
+          - macos-15-intel
   push:
     branches:
       - main
@@ -54,7 +63,7 @@ concurrency:
 jobs:
   build-ipa:
     name: Build Unsigned IPA (${{ inputs.configuration || 'SelfSigned' }}, ${{ inputs.strip_plugins && 'no-widgets' || 'with-widgets' }})
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
 
     env:
       SCHEME: ${{ inputs.scheme || 'mtsk-SelfSigned' }}
@@ -89,6 +98,14 @@ jobs:
 
       - name: Show Xcode and Swift versions
         run: |
+          CURRENT_XCODE_MAJOR=$(xcodebuild -version | awk '/^Xcode / {split($2, v, "."); print v[1]}')
+          if [ "${CURRENT_XCODE_MAJOR:-0}" -lt 26 ]; then
+            XCODE26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$XCODE26" ]; then
+              echo "Switching from Xcode ${CURRENT_XCODE_MAJOR} to $XCODE26"
+              sudo xcode-select -s "$XCODE26/Contents/Developer"
+            fi
+          fi
           xcodebuild -version
           swift --version
 
