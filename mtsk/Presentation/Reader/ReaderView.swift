@@ -1780,7 +1780,7 @@ private struct ReaderScreen: View {
 
     private var currentSwipeActionContext: ReaderSwipeActionContext {
         ReaderSwipeActionContext(
-            isBookmarked: isBookmarked,
+            isBookmarked: isCurrentPageBookmarked,
             isDarkMode: readerTheme.isDark,
             isMenuVisible: !barsHidden || activePanel != nil,
             willPauseReadAloud: false,
