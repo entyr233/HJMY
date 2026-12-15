@@ -333,7 +333,7 @@ struct LocalBookReaderView: View {
     @State private var viewportSafeAreaInsets = EdgeInsets()
     @State private var hasMeasuredViewport = false
 
-    var body: some View {
+    private var readerCanvas: some View {
         GeometryReader { geometry in
             let safeTop = geometry.safeAreaInsets.top
             let safeBottom = geometry.safeAreaInsets.bottom
@@ -492,6 +492,10 @@ struct LocalBookReaderView: View {
                 )
             }
         }
+    }
+
+    private var readerWithLifecycleModifiers: some View {
+        AnyView(readerCanvas)
         .environment(\.colorScheme, AppSkinBehavior.active.readerFollowsThemeColorScheme ? (theme.isDark ? .dark : .light) : inheritedColorScheme)
         .readerSystemStatusBar(
             followsSystemAppearance: preferences.autoDarkMode && !usesPDFImageLayout,
@@ -594,6 +598,10 @@ struct LocalBookReaderView: View {
                   (0..<chapterCount).contains(position.chapterIndex), position.chapterIndex != chapter else { return }
             goToChapter(position.chapterIndex, offset: usesPDFImageLayout ? 0 : position.range.location)
         }
+    }
+
+    private var readerWithModalSheets: some View {
+        AnyView(readerWithLifecycleModifiers)
         .alert("字体与背景", isPresented: Binding(get: { appearanceMessage != nil }, set: { if !$0 { appearanceMessage = nil } })) {
             Button("确定", role: .cancel) { appearanceMessage = nil }
         } message: { Text(appearanceMessage ?? "") }
@@ -784,6 +792,10 @@ struct LocalBookReaderView: View {
             }
             .preferredColorScheme(theme.isDark ? .dark : .light)
         }
+    }
+
+    var body: some View {
+        AnyView(readerWithModalSheets)
         .task(id: locationKey) {
             guard !catalogWasRebuilt else { return }
             guard book.format != .pdf || pdf != nil else { return }
