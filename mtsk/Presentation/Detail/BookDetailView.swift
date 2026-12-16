@@ -1495,6 +1495,7 @@ struct BookDetailView: View {
         SourceSwitchPage(
             sources: viewModel.availableSources,
             unmatchedSources: viewModel.unmatchedAlternativeSources,
+            retryingSourceID: viewModel.retryingSourceID,
             currentSourceID: viewModel.detail?.sourceID ?? viewModel.item.sourceID,
             currentSourceName: viewModel.detail?.sourceName,
             currentSourceType: viewModel.currentSourceType,
@@ -1529,7 +1530,12 @@ struct BookDetailView: View {
                     container: container,
                     onMessage: { message in showTip(message) },
                     onCompleted: {
-                        await viewModel.loadAvailableSources(forceRefresh: true)
+                        if !viewModel.isLoadingSources,
+                           viewModel.unmatchedAlternativeSources.contains(where: { $0.sourceID == sourceID }) {
+                            await viewModel.retryUnmatchedAlternativeSource(sourceID: sourceID)
+                        } else {
+                            await viewModel.loadAvailableSources(forceRefresh: true)
+                        }
                     }
                 )
             },
@@ -1543,9 +1549,23 @@ struct BookDetailView: View {
                         try await viewModel.disableAlternativeSource(sourceID: sourceID)
                     },
                     onCompleted: {
-                        await viewModel.loadAvailableSources(forceRefresh: true)
+                        if !viewModel.isLoadingSources,
+                           viewModel.unmatchedAlternativeSources.contains(where: { $0.sourceID == sourceID }) {
+                            await viewModel.retryUnmatchedAlternativeSource(sourceID: sourceID)
+                        } else {
+                            await viewModel.loadAvailableSources(forceRefresh: true)
+                        }
                     }
                 )
+            },
+            onRetryUnmatchedSource: { item in
+                if viewModel.isLoadingSources {
+                    showTip("正在搜索全部书源，请稍候或先点击停止")
+                } else {
+                    Task {
+                        await viewModel.retryUnmatchedAlternativeSource(sourceID: item.sourceID)
+                    }
+                }
             }
         )
         .task {

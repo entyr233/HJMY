@@ -380,6 +380,7 @@ final class ReaderStore: ObservableObject {
     /// 换源候选流式搜索的进度与失败原因（失败不再被吞成"暂无书源"）。
     @Published private(set) var sourceSearchProgress: CandidateSearchProgress?
     @Published private(set) var sourceSearchErrorMessage: String?
+    @Published private(set) var retryingSourceID: String?
     private let candidateSearchRunner = AlternativeSourceSearchRunner()
     private var sourceSearchID: UUID?
     private var sessionDisabledSourceIDs: Set<String> = []
@@ -1922,6 +1923,46 @@ final class ReaderStore: ObservableObject {
         sourceSearchID = nil
         candidateSearchRunner.cancel()
         isLoadingSources = false
+        retryingSourceID = nil
+    }
+
+    /// 仅重新搜索单个未命中书源（极简单飞策略）。
+    @discardableResult
+    func retryUnmatchedAlternativeSource(sourceID: String) async -> Bool {
+        let key = "\(bookID)|\(bookTitle)|\(currentChapter.sourceID)|\(SourceSwitchPreferences.requireAuthorMatch)"
+        return await candidateSearchRunner.retrySingleSource(
+            sourceID: sourceID,
+            useCase: switchBookSourceUseCase,
+            title: bookTitle,
+            author: bookAuthor,
+            currentSourceID: currentChapter.sourceID,
+            expectedSourceType: sourceType,
+            expectedBookKey: key,
+            currentBookKey: { [weak self] in
+                guard let self else { return nil }
+                return "\(self.bookID)|\(self.bookTitle)|\(self.currentChapter.sourceID)|\(SourceSwitchPreferences.requireAuthorMatch)"
+            },
+            disabledSourceIDs: { [weak self] in self?.sessionDisabledSourceIDs ?? [] },
+            readCurrentState: { [weak self] in
+                guard let self else { return ([], []) }
+                return (self.availableSources, self.unmatchedAlternativeSources)
+            },
+            applyMergedState: { [weak self] candidates, unmatched in
+                guard let self else { return }
+                self.availableSources = candidates
+                let prev = self.sourceSearchProgress
+                self.sourceSearchProgress = CandidateSearchProgress(
+                    candidates: candidates,
+                    completedSources: prev?.completedSources ?? 0,
+                    failedSources: prev?.failedSources ?? 0,
+                    snapshotDate: prev?.snapshotDate,
+                    unmatchedSources: unmatched
+                )
+            },
+            onRetryingChanged: { [weak self] retrying in
+                self?.retryingSourceID = retrying
+            }
+        )
     }
 
     private func applyCandidateProgress(_ progress: CandidateSearchProgress, searchID: UUID) {

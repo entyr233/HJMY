@@ -3593,6 +3593,7 @@ private struct ReaderScreen: View {
             bookTitle: viewModel.bookTitle,
             availableSources: viewModel.availableSources,
             unmatchedSources: viewModel.unmatchedAlternativeSources,
+            retryingSourceID: viewModel.retryingSourceID,
             isLoadingSources: viewModel.isLoadingSources,
             isSwitchingSource: viewModel.isSwitchingSource,
             switchingSourceID: sourceSwitchingSourceID,
@@ -3669,7 +3670,12 @@ private struct ReaderScreen: View {
                     container: container,
                     onMessage: { message in Task { await showToast(message) } },
                     onCompleted: {
-                        await viewModel.loadAlternativeSources(forceRefresh: true)
+                        if !viewModel.isLoadingSources,
+                           viewModel.unmatchedAlternativeSources.contains(where: { $0.sourceID == sourceID }) {
+                            await viewModel.retryUnmatchedAlternativeSource(sourceID: sourceID)
+                        } else {
+                            await viewModel.loadAlternativeSources(forceRefresh: true)
+                        }
                     }
                 )
             },
@@ -3683,7 +3689,12 @@ private struct ReaderScreen: View {
                         try await viewModel.disableAlternativeSource(sourceID: sourceID)
                     },
                     onCompleted: {
-                        await viewModel.loadAlternativeSources(forceRefresh: true)
+                        if !viewModel.isLoadingSources,
+                           viewModel.unmatchedAlternativeSources.contains(where: { $0.sourceID == sourceID }) {
+                            await viewModel.retryUnmatchedAlternativeSource(sourceID: sourceID)
+                        } else {
+                            await viewModel.loadAlternativeSources(forceRefresh: true)
+                        }
                     }
                 )
             },
@@ -3696,8 +3707,20 @@ private struct ReaderScreen: View {
                         await showToast("禁用失败：\(error.localizedDescription)")
                     }
                 }
+            },
+            onRetryUnmatchedSource: { item in
+                Task {
+                    if viewModel.isLoadingSources {
+                        await showToast("正在搜索全部书源，请稍候或先点击停止")
+                    } else {
+                        await viewModel.retryUnmatchedAlternativeSource(sourceID: item.sourceID)
+                    }
+                }
             }
         )
+        .onDisappear {
+            viewModel.cancelAlternativeSourceSearch()
+        }
     }
 
     private func fontPreviewButton(for option: ReaderFontOption) -> some View {

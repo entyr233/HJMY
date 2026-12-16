@@ -105,6 +105,7 @@ struct ChapterListView: View {
                 SourceSwitchPage(
                     sources: viewModel.availableSources,
                     unmatchedSources: viewModel.unmatchedAlternativeSources,
+                    retryingSourceID: viewModel.retryingSourceID,
                     currentSourceID: viewModel.detail.sourceID,
                     currentSourceName: viewModel.detail.sourceName,
                     currentSourceType: viewModel.effectiveSourceType,
@@ -138,7 +139,12 @@ struct ChapterListView: View {
                             preferredURL: preferredURL,
                             container: container,
                             onCompleted: {
-                                await viewModel.loadAvailableSources(forceRefresh: true)
+                                if !viewModel.isLoadingSources,
+                                   viewModel.unmatchedAlternativeSources.contains(where: { $0.sourceID == sourceID }) {
+                                    await viewModel.retryUnmatchedAlternativeSource(sourceID: sourceID)
+                                } else {
+                                    await viewModel.loadAvailableSources(forceRefresh: true)
+                                }
                             }
                         )
                     },
@@ -151,9 +157,19 @@ struct ChapterListView: View {
                                 try await viewModel.disableAlternativeSource(sourceID: sourceID)
                             },
                             onCompleted: {
-                                await viewModel.loadAvailableSources(forceRefresh: true)
+                                if !viewModel.isLoadingSources,
+                                   viewModel.unmatchedAlternativeSources.contains(where: { $0.sourceID == sourceID }) {
+                                    await viewModel.retryUnmatchedAlternativeSource(sourceID: sourceID)
+                                } else {
+                                    await viewModel.loadAvailableSources(forceRefresh: true)
+                                }
                             }
                         )
+                    },
+                    onRetryUnmatchedSource: { item in
+                        Task {
+                            await viewModel.retryUnmatchedAlternativeSource(sourceID: item.sourceID)
+                        }
                     },
                     closeStyle: .close
                 )

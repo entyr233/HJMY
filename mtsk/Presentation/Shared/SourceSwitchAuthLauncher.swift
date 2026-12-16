@@ -148,7 +148,19 @@ enum SourceSwitchAuthLauncher {
         return try? await container.sourceRepository.fetchSourceByID(sourceID)
     }
 
-    private static func originWebURL(for stored: StoredSource, preferredURL: String?) -> String? {
+    nonisolated static func canOpenOriginWebPage(sourceURL: String?, preferredURL: String? = nil) -> Bool {
+        if normalizedHTTPURL(preferredURL) != nil {
+            return true
+        }
+        if let sourceURL,
+           let root = LegadoAccessActionService.siteRootURL(for: sourceURL)?.absoluteString,
+           normalizedHTTPURL(root) != nil {
+            return true
+        }
+        return normalizedHTTPURL(sourceURL) != nil
+    }
+
+    nonisolated static func originWebURL(for stored: StoredSource, preferredURL: String?) -> String? {
         if let preferred = normalizedHTTPURL(preferredURL) {
             return preferred
         }
@@ -165,7 +177,7 @@ enum SourceSwitchAuthLauncher {
         return nil
     }
 
-    private static func normalizedHTTPURL(_ raw: String?) -> String? {
+    nonisolated static func normalizedHTTPURL(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty,
               let url = URL(string: trimmed),

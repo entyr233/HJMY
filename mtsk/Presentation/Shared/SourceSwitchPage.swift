@@ -9,6 +9,7 @@ struct SourceSwitchPage: View {
 
     let sources: [AlternativeSource]
     var unmatchedSources: [UnmatchedSwitchSource] = []
+    var retryingSourceID: String? = nil
     let currentSourceID: String
     var currentSourceName: String?
     var currentSourceType: String?
@@ -34,6 +35,8 @@ struct SourceSwitchPage: View {
     var onLoginSource: ((_ sourceID: String, _ preferredURL: String?) -> Void)?
     /// 长按书源打开原网页（过 CF 盾/验证码）。
     var onOpenOriginWebPage: ((_ sourceID: String, _ preferredURL: String?) -> Void)?
+    /// 单独重新搜索未命中书源。
+    var onRetryUnmatchedSource: ((UnmatchedSwitchSource) -> Void)? = nil
     /// 新版顶栏的关闭方式：推入用返回箭头，以表单呈现时用关闭叉。经典走系统导航栏，不读这个值。
     var closeStyle: CloseStyle = .back
 
@@ -45,6 +48,7 @@ struct SourceSwitchPage: View {
     init(
         sources: [AlternativeSource],
         unmatchedSources: [UnmatchedSwitchSource] = [],
+        retryingSourceID: String? = nil,
         currentSourceID: String,
         currentSourceName: String? = nil,
         currentSourceType: String? = nil,
@@ -62,10 +66,12 @@ struct SourceSwitchPage: View {
         onRate: ((AlternativeSource, Int) -> Void)? = nil,
         onLoginSource: ((_ sourceID: String, _ preferredURL: String?) -> Void)? = nil,
         onOpenOriginWebPage: ((_ sourceID: String, _ preferredURL: String?) -> Void)? = nil,
+        onRetryUnmatchedSource: ((UnmatchedSwitchSource) -> Void)? = nil,
         closeStyle: CloseStyle = .back
     ) {
         self.sources = sources
         self.unmatchedSources = unmatchedSources
+        self.retryingSourceID = retryingSourceID
         self.currentSourceID = currentSourceID
         self.currentSourceName = currentSourceName
         self.currentSourceType = currentSourceType
@@ -83,6 +89,7 @@ struct SourceSwitchPage: View {
         self.onRate = onRate
         self.onLoginSource = onLoginSource
         self.onOpenOriginWebPage = onOpenOriginWebPage
+        self.onRetryUnmatchedSource = onRetryUnmatchedSource
         self.closeStyle = closeStyle
     }
 
@@ -218,6 +225,17 @@ struct SourceSwitchPage: View {
 
     @ViewBuilder
     private func unmatchedContextMenu(_ item: UnmatchedSwitchSource) -> some View {
+        if let onRetryUnmatchedSource {
+            Button {
+                onRetryUnmatchedSource(item)
+            } label: {
+                Label(
+                    isLoading ? "单独重新搜索（全量搜索中）" : "单独重新搜索",
+                    systemImage: "arrow.clockwise"
+                )
+            }
+            .disabled(isLoading)
+        }
         if let onLoginSource {
             Button {
                 onLoginSource(item.sourceID, nil)
@@ -225,7 +243,7 @@ struct SourceSwitchPage: View {
                 Label("登录书源", systemImage: "person.crop.circle")
             }
         }
-        if let onOpenOriginWebPage {
+        if let onOpenOriginWebPage, item.canOpenOriginWebPage != false {
             Button {
                 onOpenOriginWebPage(item.sourceID, nil)
             } label: {
@@ -456,9 +474,14 @@ struct SourceSwitchPage: View {
                     .lineLimit(2)
             }
             Spacer(minLength: 8)
-            Image(systemName: item.failed ? "exclamationmark.shield" : "safari")
-                .font(.system(size: 14))
-                .foregroundStyle(item.failed ? InkPaper.accent : InkPaper.inkTertiary)
+            if retryingSourceID == item.sourceID {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: item.failed ? "exclamationmark.shield" : "safari")
+                    .font(.system(size: 14))
+                    .foregroundStyle(item.failed ? InkPaper.accent : InkPaper.inkTertiary)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
@@ -686,9 +709,14 @@ struct SourceSwitchPage: View {
                                     .lineLimit(2)
                             }
                             Spacer(minLength: 8)
-                            Image(systemName: item.failed ? "exclamationmark.shield" : "safari")
-                                .font(.system(size: 14))
-                                .foregroundStyle(item.failed ? Color.red : Color.secondary)
+                            if retryingSourceID == item.sourceID {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: item.failed ? "exclamationmark.shield" : "safari")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(item.failed ? Color.red : Color.secondary)
+                            }
                         }
                         .padding(.vertical, 4)
                         .contentShape(Rectangle())

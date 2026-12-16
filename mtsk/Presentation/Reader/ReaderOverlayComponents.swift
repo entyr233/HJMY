@@ -934,6 +934,7 @@ struct ReaderSourceSwitchPanelContent: View {
     let bookTitle: String
     let availableSources: [AlternativeSource]
     var unmatchedSources: [UnmatchedSwitchSource] = []
+    var retryingSourceID: String? = nil
     let isLoadingSources: Bool
     let isSwitchingSource: Bool
     let switchingSourceID: String?
@@ -949,6 +950,7 @@ struct ReaderSourceSwitchPanelContent: View {
     var onLoginSource: ((_ sourceID: String, _ preferredURL: String?) -> Void)? = nil
     var onOpenOriginWebPage: ((_ sourceID: String, _ preferredURL: String?) -> Void)? = nil
     var onDisableUnmatchedSource: ((UnmatchedSwitchSource) -> Void)? = nil
+    var onRetryUnmatchedSource: ((UnmatchedSwitchSource) -> Void)? = nil
 
     @State private var expandsUnmatchedSources = false
 
@@ -1211,9 +1213,14 @@ struct ReaderSourceSwitchPanelContent: View {
                                             .lineLimit(2)
                                     }
                                     Spacer(minLength: 8)
-                                    Image(systemName: item.failed ? "exclamationmark.shield" : "safari")
-                                        .appChromeFont(size: 13)
-                                        .foregroundStyle(item.failed ? ReadingChromeStyle.accent : ReadingChromeStyle.onChrome(0.45))
+                                    if retryingSourceID == item.sourceID {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    } else {
+                                        Image(systemName: item.failed ? "exclamationmark.shield" : "safari")
+                                            .appChromeFont(size: 13)
+                                            .foregroundStyle(item.failed ? ReadingChromeStyle.accent : ReadingChromeStyle.onChrome(0.45))
+                                    }
                                 }
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 10)
@@ -1228,6 +1235,17 @@ struct ReaderSourceSwitchPanelContent: View {
                                 )
                                 .contentShape(Rectangle())
                                 .contextMenu {
+                                    if let onRetryUnmatchedSource {
+                                        Button {
+                                            onRetryUnmatchedSource(item)
+                                        } label: {
+                                            Label(
+                                                isLoadingSources ? "单独重新搜索（全量搜索中）" : "单独重新搜索",
+                                                systemImage: "arrow.clockwise"
+                                            )
+                                        }
+                                        .disabled(isLoadingSources)
+                                    }
                                     if let onLoginSource {
                                         Button {
                                             onLoginSource(item.sourceID, nil)
@@ -1235,7 +1253,7 @@ struct ReaderSourceSwitchPanelContent: View {
                                             Label("登录书源", systemImage: "person.crop.circle")
                                         }
                                     }
-                                    if let onOpenOriginWebPage {
+                                    if let onOpenOriginWebPage, item.canOpenOriginWebPage != false {
                                         Button {
                                             onOpenOriginWebPage(item.sourceID, nil)
                                         } label: {

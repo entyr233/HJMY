@@ -30,6 +30,11 @@ on:
         required: false
         default: false
         type: boolean
+      skip_release:
+        description: Skip publishing a GitHub Release (run tests, archive, and upload artifact only)
+        required: false
+        default: false
+        type: boolean
       runner:
         description: GitHub Actions macOS runner image
         required: false
@@ -398,6 +403,7 @@ jobs:
           retention-days: 14
 
       - name: Publish GitHub Release
+        if: ${{ github.ref == 'refs/heads/main' && !inputs.skip_release }}
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.package.outputs.version }}

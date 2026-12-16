@@ -163,13 +163,15 @@ enum SearchSchedulingPolicy {
         physicalMemory >= 3_500 * 1_024 * 1_024 ? 3 : 2
     }
 
-    /// 一个源最多等多久。真机实测（10-28，906 源搜「斗破」）：成功的 285 个香色源里只有 1 个超过 8 秒，
-    /// 而 106 个跑满 20 秒后被取消、一条结果都没有，白占了 81% 的并发名额时间。
-    /// 全局搜索里普通源只等 10 秒；WebView 要先加载页面，单源搜索是用户点名要的，这两种仍按原来的 15–20 秒。
+    /// 一个源最多等多久：普通 HTTP 多源 15s、WebView 多源 20s、单源重试 45s。
     static func perSourceTimeout(requestTimeout: TimeInterval, isSingleSource: Bool, usesWebView: Bool) -> TimeInterval {
-        let patient = max(min(requestTimeout, 20), 15)
-        if isSingleSource || usesWebView { return patient }
-        return min(patient, 10)
+        if isSingleSource {
+            return min(max(requestTimeout, 15), 45)
+        }
+        if usesWebView {
+            return min(max(requestTimeout, 15), 20)
+        }
+        return min(max(requestTimeout, 10), 15)
     }
 
     /// 失败报告的前缀：`[blocked]` 被拦、`[empty]` 站点正常但没搜到、其余 `[fail]`。
@@ -278,7 +280,11 @@ struct SearchBooksUseCase {
         } else {
             throw ReaderError.invalidSource("未找到指定书源：\(sourceID)")
         }
-        let perSourceTimeout = max(environment.requestTimeout, 30)
+        let perSourceTimeout = SearchSchedulingPolicy.perSourceTimeout(
+            requestTimeout: environment.requestTimeout,
+            isSingleSource: true,
+            usesWebView: false
+        )
         do {
             let (items, report) = try await withSearchSourceTimeout(seconds: perSourceTimeout) {
                 try await XBSSearchKeywordFilter.$isEnabled.withValue(resultFilter != .noFilter) {
@@ -286,6 +292,8 @@ struct SearchBooksUseCase {
                 }
             }
             return (items, report)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             let outcome = SourceExecutionOutcomeClassifier.classify(error)
             let taggedMessage = SearchSchedulingPolicy.taggedFailureMessage(for: error, outcome: outcome)
@@ -773,7 +781,18 @@ struct SearchLane {
     }
 }
 
-struct SearchSourceTimeoutError: Error {}
+struct SearchSourceTimeoutError: LocalizedError, Sendable {
+    let seconds: TimeInterval
+
+    init(seconds: TimeInterval = 30) {
+        self.seconds = seconds
+    }
+
+    var errorDescription: String? {
+        let rounded = max(1, Int(seconds.rounded()))
+        return "搜索超时，未在 \(rounded) 秒内返回结果"
+    }
+}
 
 /// 超时后立刻放行并取消、抛下仍在跑的操作，不再等它返回。
 /// 结构化任务组会等所有子任务结束才返回；某个书源卡在不响应取消的同步调用里时，
@@ -795,7 +814,7 @@ func withSearchSourceTimeout<T: Sendable>(
             // 才能恢复——池子不被占满这件事由 SourcePipelineAdmission 保证，两者缺一不可。
             // 回归：SourcePipelineAdmissionTests 的两条超时用例。
             let timer = DispatchWorkItem {
-                race.finish(.failure(SearchSourceTimeoutError()))
+                race.finish(.failure(SearchSourceTimeoutError(seconds: seconds)))
             }
             DispatchQueue.global(qos: .userInitiated)
                 .asyncAfter(deadline: .now() + max(0.1, seconds), execute: timer)

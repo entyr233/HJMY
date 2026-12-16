@@ -12,6 +12,9 @@ import Foundation
 final class AlternativeSourceSearchRunner {
     private var task: Task<[AlternativeSource], Error>?
     private var activeID: UUID?
+    private var sessionID = UUID()
+    private var activeRetryID: UUID?
+    private var retryTask: Task<Bool, Never>?
 
     var isRunning: Bool { task != nil }
 
@@ -58,9 +61,119 @@ final class AlternativeSourceSearchRunner {
         return result
     }
 
+    /// 极简单飞单源重试（对标 Legado ChangeBookSourceViewModel.startSearch(origin)）：
+    /// 同一时间只保留最新一次单源重搜，前一个直接取消；结果返回后仅按 sourceID 局部替换当前列表并同步刷新缓存。
+    @discardableResult
+    func retrySingleSource(
+        sourceID: String,
+        useCase: any SwitchBookSourceUseCaseProtocol,
+        title: String,
+        author: String?,
+        currentSourceID: String,
+        expectedSourceType: String?,
+        expectedBookKey: String,
+        currentBookKey: @escaping @MainActor () -> String?,
+        disabledSourceIDs: @escaping @MainActor () -> Set<String>,
+        readCurrentState: @escaping @MainActor () -> (candidates: [AlternativeSource], unmatched: [UnmatchedSwitchSource]),
+        applyMergedState: @escaping @MainActor (_ candidates: [AlternativeSource], _ unmatched: [UnmatchedSwitchSource]) -> Void,
+        onRetryingChanged: @escaping @MainActor (_ sourceID: String?) -> Void
+    ) async -> Bool {
+        guard task == nil,
+              !disabledSourceIDs().contains(sourceID),
+              currentBookKey() == expectedBookKey else {
+            return false
+        }
+
+        retryTask?.cancel()
+        let expectedSessionID = sessionID
+        let retryID = UUID()
+        activeRetryID = retryID
+        onRetryingChanged(sourceID)
+
+        let innerTask = Task<Bool, Never> { @MainActor [weak self] in
+            guard let self else { return false }
+            defer {
+                if self.activeRetryID == retryID {
+                    self.activeRetryID = nil
+                    self.retryTask = nil
+                    onRetryingChanged(nil)
+                }
+            }
+
+            let result: SingleSourceRetryResult
+            do {
+                result = try await useCase.retrySingleSource(
+                    sourceID: sourceID,
+                    title: title,
+                    author: author,
+                    currentSourceID: currentSourceID,
+                    expectedSourceType: expectedSourceType
+                )
+            } catch {
+                return false
+            }
+
+            guard !Task.isCancelled,
+                  !result.wasCancelled,
+                  self.sessionID == expectedSessionID,
+                  self.activeRetryID == retryID,
+                  currentBookKey() == expectedBookKey,
+                  !disabledSourceIDs().contains(sourceID) else {
+                return false
+            }
+
+            let live = readCurrentState()
+            let disabled = disabledSourceIDs()
+            var mergedCandidates = live.candidates.filter { $0.sourceID != sourceID && !disabled.contains($0.sourceID) }
+            var seen = Set(mergedCandidates.map(\.id))
+            for candidate in result.matchedCandidates where !disabled.contains(candidate.sourceID) {
+                if seen.insert(candidate.id).inserted {
+                    mergedCandidates.append(candidate)
+                }
+            }
+            var mergedUnmatched = live.unmatched.filter { $0.sourceID != sourceID && !disabled.contains($0.sourceID) }
+            if result.matchedCandidates.isEmpty, let unmatched = result.unmatchedSource {
+                mergedUnmatched.insert(unmatched, at: 0)
+            }
+
+            applyMergedState(mergedCandidates, mergedUnmatched)
+
+            _ = await useCase.storeCandidatesSnapshot(
+                mergedCandidates,
+                unmatchedSources: mergedUnmatched,
+                title: title,
+                author: author,
+                currentSourceID: currentSourceID,
+                expectedSourceType: expectedSourceType,
+                shouldStore: { [weak self] in
+                    guard let self else { return false }
+                    guard self.sessionID == expectedSessionID else { return false }
+                    guard self.activeRetryID == retryID else { return false }
+                    guard currentBookKey() == expectedBookKey else { return false }
+                    return !disabledSourceIDs().contains(sourceID)
+                }
+            )
+            return !result.matchedCandidates.isEmpty
+        }
+
+        retryTask = innerTask
+        return await withTaskCancellationHandler {
+            await innerTask.value
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, self.activeRetryID == retryID else { return }
+                innerTask.cancel()
+            }
+        }
+    }
+
     func cancel() {
+        sessionID = UUID()
         task?.cancel()
         task = nil
         activeID = nil
+        retryTask?.cancel()
+        retryTask = nil
+        activeRetryID = nil
     }
 }
