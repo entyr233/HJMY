@@ -167,15 +167,16 @@ final class SourceSwitchMinimalTests: XCTestCase {
     }
 
     func testPartialCatalogTimeoutDoesNotTriggerFullCatalogFallback() async throws {
-        let target = Self.makeSource(alias: "target-1", name: "目标源", sourceURL: "https://target-1.example")
+        let sourceID = "target-timeout-\(UUID().uuidString)"
+        let target = Self.makeSource(alias: sourceID, name: "目标源", sourceURL: "https://\(sourceID).example")
         let repo = MinimalSourceRepo(sources: [target])
         let gate = MinimalSearchGate()
         let stageStub = PrepareStageStub(chapterListSteps: [.park])
         let useCase = Self.makeSwitchUseCase(repo: repo, gate: gate, stageStub: stageStub, chapterListBudget: 0.2)
         let candidate = AlternativeSource(
-            sourceID: "target-1",
+            sourceID: sourceID,
             sourceName: "目标源",
-            detailUrl: "https://target-1.example/book",
+            detailUrl: "https://\(sourceID).example/book",
             weight: 0,
             sourceType: "text",
             bookName: "测试书名",
@@ -207,13 +208,25 @@ final class SourceSwitchMinimalTests: XCTestCase {
     }
 
     func testPartialCatalogNonTimeoutFailureFallsBackUsingRemainingBudget() async throws {
-        let target = Self.makeSource(alias: "target-1", name: "目标源", sourceURL: "https://target-1.example")
-        let repo = MinimalSourceRepo(sources: [target])
+        let sourceIDA = "target-fallback-a-\(UUID().uuidString)"
+        let sourceIDB = "target-fallback-b-\(UUID().uuidString)"
+        let targetA = Self.makeSource(alias: sourceIDA, name: "目标源A", sourceURL: "https://\(sourceIDA).example")
+        let targetB = Self.makeSource(alias: sourceIDB, name: "目标源B", sourceURL: "https://\(sourceIDB).example")
+        let repo = MinimalSourceRepo(sources: [targetA, targetB])
         let gate = MinimalSearchGate()
-        let candidate = AlternativeSource(
-            sourceID: "target-1",
-            sourceName: "目标源",
-            detailUrl: "https://target-1.example/book",
+        let candidateA = AlternativeSource(
+            sourceID: sourceIDA,
+            sourceName: "目标源A",
+            detailUrl: "https://\(sourceIDA).example/book",
+            weight: 0,
+            sourceType: "text",
+            bookName: "测试书名",
+            author: "作者甲"
+        )
+        let candidateB = AlternativeSource(
+            sourceID: sourceIDB,
+            sourceName: "目标源B",
+            detailUrl: "https://\(sourceIDB).example/book",
             weight: 0,
             sourceType: "text",
             bookName: "测试书名",
@@ -228,7 +241,7 @@ final class SourceSwitchMinimalTests: XCTestCase {
         ])
         let fastUseCase = Self.makeSwitchUseCase(repo: repo, gate: gate, stageStub: fastStub, chapterListBudget: 0.35)
         let prepared = try await fastUseCase.prepareSwitch(
-            candidate: candidate,
+            candidate: candidateA,
             currentDetail: nil,
             currentChapter: currentChapter,
             currentChapterIndex: 0,
@@ -249,7 +262,7 @@ final class SourceSwitchMinimalTests: XCTestCase {
         let start = ProcessInfo.processInfo.systemUptime
         do {
             _ = try await slowUseCase.prepareSwitch(
-                candidate: candidate,
+                candidate: candidateB,
                 currentDetail: nil,
                 currentChapter: currentChapter,
                 currentChapterIndex: 0,
@@ -272,13 +285,25 @@ final class SourceSwitchMinimalTests: XCTestCase {
 
     @MainActor
     func testCancelledSwitchOrContentPrecheckFailureDoesNotCommitSwitch() async throws {
-        let target = Self.makeSource(alias: "target-1", name: "目标源", sourceURL: "https://target-1.example")
-        let repo = MinimalSourceRepo(sources: [target])
+        let cancelSourceID = "target-cancel-\(UUID().uuidString)"
+        let failSourceID = "target-fail-\(UUID().uuidString)"
+        let cancelTarget = Self.makeSource(alias: cancelSourceID, name: "取消目标源", sourceURL: "https://\(cancelSourceID).example")
+        let failTarget = Self.makeSource(alias: failSourceID, name: "失败目标源", sourceURL: "https://\(failSourceID).example")
+        let repo = MinimalSourceRepo(sources: [cancelTarget, failTarget])
         let gate = MinimalSearchGate()
-        let candidate = AlternativeSource(
-            sourceID: "target-1",
-            sourceName: "目标源",
-            detailUrl: "https://target-1.example/book",
+        let cancelCandidate = AlternativeSource(
+            sourceID: cancelSourceID,
+            sourceName: "取消目标源",
+            detailUrl: "https://\(cancelSourceID).example/book",
+            weight: 0,
+            sourceType: "text",
+            bookName: "测试书名",
+            author: "作者甲"
+        )
+        let failCandidate = AlternativeSource(
+            sourceID: failSourceID,
+            sourceName: "失败目标源",
+            detailUrl: "https://\(failSourceID).example/book",
             weight: 0,
             sourceType: "text",
             bookName: "测试书名",
@@ -290,7 +315,7 @@ final class SourceSwitchMinimalTests: XCTestCase {
         let cancelSpy = CommitSpy()
         let cancelStore = Self.makeReaderStore(repo: repo, gate: gate, stageStub: cancelStub, commitSpy: cancelSpy)
         let switchTask = Task {
-            try await cancelStore.switchToSource(candidate, preservedOffset: 0)
+            try await cancelStore.switchToSource(cancelCandidate, preservedOffset: 0)
         }
         try await cancelStub.waitUntilContentStarted()
         switchTask.cancel()
@@ -312,7 +337,7 @@ final class SourceSwitchMinimalTests: XCTestCase {
         let failSpy = CommitSpy()
         let failStore = Self.makeReaderStore(repo: repo, gate: gate, stageStub: failStub, commitSpy: failSpy)
         do {
-            _ = try await failStore.switchToSource(candidate, preservedOffset: 0)
+            _ = try await failStore.switchToSource(failCandidate, preservedOffset: 0)
             XCTFail("Expected SourceSwitchError.unreadableContent when content precheck fails")
         } catch let error as SourceSwitchError {
             guard case .unreadableContent = error else {
@@ -544,7 +569,7 @@ private actor PrepareStageStub {
 
         switch contentStep {
         case .succeed:
-            let body = "这是测试正文第一段内容，用于验证换源正文预检与提交流程是否正常工作。\n\n这是第二段正文内容，保证长度充足且不包含任何异常拦截关键字。"
+            let body = "清晨的薄雾还未散去，远处的钟楼敲响了第一声报时，石板路上泛着微微的湿意与淡淡的青草气息，行人与车马渐渐开始穿梭在街巷之间，一切都显得格外宁静而真实。\n\n少年站在巷口的旧书摊前翻开那本泛黄的笔记本，纸页间记录着昨晚尚未解开的线索与去向。他将笔记本仔细收进外套内袋，沿着长街缓步走向城东的车站，准备在天亮之前赶上第一班列车。"
             let content = ChapterContentModel(
                 sourceID: source.alias, title: "第一章", rawContent: body,
                 cleanContent: body, nextPageUrl: nil, finalURL: nil
