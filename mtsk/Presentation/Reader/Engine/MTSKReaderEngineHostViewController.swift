@@ -607,6 +607,10 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         didSet {
             guard oldValue != allowsCustomSwipeGestures else { return }
             customSwipeGesture?.isEnabled = allowsCustomSwipeGestures
+            if !allowsCustomSwipeGestures {
+                customSwipeTracker.reset()
+                delegate?.readerHost(self, didUpdateSwipeHint: nil)
+            }
         }
     }
     /// 当前阅读器支持执行的四向自定义动作集合（本地书籍可排除换源/书签等在线专属动作）。

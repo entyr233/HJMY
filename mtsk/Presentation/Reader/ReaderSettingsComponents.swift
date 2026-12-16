@@ -63,7 +63,8 @@ struct ReaderQuickSettingsPanel: View {
     /// 新版面板的「边距」「行距」微调；不传时不显示。
     var horizontalPadding: Binding<Double>? = nil
     var lineSpacing: Binding<Double>? = nil
-    @Binding var brightness: Double
+    let brightness: Double
+    let followsSystemBrightness: Bool
     let selectedTheme: ReaderThemeOption
     let themeChoices: [ReaderQuickThemeChoice]
     let onThemeSelect: (ReaderQuickThemeChoice) -> Void
@@ -72,6 +73,7 @@ struct ReaderQuickSettingsPanel: View {
     let onOpenFontSettings: () -> Void
     let onOpenMoreSettings: () -> Void
     let onBrightnessChange: (Double) -> Void
+    let onFollowsSystemBrightnessChange: (Bool) -> Void
     var isBookAppearanceEnabled: Bool = false
     var bookAppearanceStatus: String = "默认"
     var editingScopeNotice: String? = nil
@@ -128,17 +130,11 @@ struct ReaderQuickSettingsPanel: View {
                 inkPill("交互", action: onOpenMoreSettings)
             }
 
-            InkCapsuleSlider(
-                value: Binding(get: { brightness * 100 }, set: { value in
-                    brightness = value / 100
-                    onBrightnessChange(value / 100)
-                }),
-                range: 0...100,
-                leading: AnyView(Image(systemName: "sun.min").font(.system(size: 14, weight: .medium))),
-                trailing: AnyView(Image(systemName: "sun.max").font(.system(size: 17, weight: .medium))),
-                thumbTitle: "亮度",
-                commitsOnRelease: false,
-                accessibilityLabel: "亮度"
+            ReaderSettingsBrightnessControl(
+                brightness: brightness,
+                followsSystemBrightness: followsSystemBrightness,
+                onChange: onBrightnessChange,
+                onFollowsSystemBrightnessChange: onFollowsSystemBrightnessChange
             )
 
             if let onOpenBookAppearance {
@@ -255,8 +251,10 @@ struct ReaderQuickSettingsPanel: View {
             ReaderSettingsDivider()
 
             ReaderSettingsBrightnessControl(
-                brightness: $brightness,
-                onChange: onBrightnessChange
+                brightness: brightness,
+                followsSystemBrightness: followsSystemBrightness,
+                onChange: onBrightnessChange,
+                onFollowsSystemBrightnessChange: onFollowsSystemBrightnessChange
             )
             .padding(.horizontal, AppSpacing.large)
             .padding(.vertical, 10)
@@ -701,59 +699,84 @@ struct ReaderSettingsModeRow: View {
 }
 
 struct ReaderSettingsBrightnessControl: View {
-    @Binding var brightness: Double
+    let brightness: Double
+    let followsSystemBrightness: Bool
     let onChange: (Double) -> Void
+    let onFollowsSystemBrightnessChange: (Bool) -> Void
 
     @ViewBuilder
     var body: some View {
-        if AppSkinLayout.active.readerSettings.isInk {
-            HStack(spacing: 12) {
-                Image(systemName: "sun.min.fill")
-                    .appChromeFont(size: 15, weight: .medium)
-                    .foregroundStyle(InkReader.secondary)
-                ReaderSettingsValueSlider(
-                    value: brightness,
-                    onChange: { value in
-                        brightness = value
-                        onChange(value)
-                    },
-                    accessibilityLabelText: "亮度",
-                    accessibilityValueText: "\(Int((min(max(brightness, 0), 1) * 100).rounded()))%"
+        let isInk = AppSkinLayout.active.readerSettings.isInk
+        VStack(spacing: 10) {
+            followSystemToggle(isInk: isInk)
+
+            if isInk {
+                InkCapsuleSlider(
+                    value: Binding(
+                        get: { brightness * 100 },
+                        set: { value in
+                            guard !followsSystemBrightness else { return }
+                            onChange(value / 100)
+                        }
+                    ),
+                    range: 0...100,
+                    leading: AnyView(Image(systemName: "sun.min").font(.system(size: 14, weight: .medium))),
+                    trailing: AnyView(Image(systemName: "sun.max").font(.system(size: 17, weight: .medium))),
+                    thumbTitle: "亮度",
+                    commitsOnRelease: false,
+                    accessibilityLabel: "亮度"
                 )
-                .frame(height: 36)
-                Image(systemName: "sun.max.fill")
-                    .appChromeFont(size: 19, weight: .medium)
-                    .foregroundStyle(InkReader.text.opacity(0.85))
+                .disabled(followsSystemBrightness)
+                .accessibilityIdentifier("reader.brightness.slider")
+            } else {
+                classicSliderRow
             }
-            .padding(.horizontal, 14)
-            .frame(height: 50)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(InkReader.fill))
-        } else {
-            classicBody
         }
     }
 
-    private var classicBody: some View {
+    private func followSystemToggle(isInk: Bool) -> some View {
+        Toggle(isOn: Binding(
+            get: { followsSystemBrightness },
+            set: { newValue in
+                guard newValue != followsSystemBrightness else { return }
+                AppHaptics.light()
+                onFollowsSystemBrightnessChange(newValue)
+            }
+        )) {
+            Text("跟随系统亮度")
+                .appChromeFont(size: isInk ? 14 : 15, weight: isInk ? .medium : .regular)
+                .foregroundStyle(isInk ? ReadingChromeStyle.onChrome(0.85) : ReadingChromeStyle.iconTint)
+        }
+        .toggleStyle(.switch)
+        .tint(isInk ? InkReader.accent : ReaderSettingsStyle.accent)
+        .padding(.horizontal, isInk ? 4 : 0)
+        .accessibilityIdentifier("reader.brightness.followSystem")
+    }
+
+    private var classicSliderRow: some View {
         HStack(spacing: 18) {
             Image(systemName: "sun.min")
                 .appChromeFont(size: 27, weight: .regular)
-                .foregroundStyle(ReadingChromeStyle.onChrome(0.28))
+                .foregroundStyle(ReadingChromeStyle.onChrome(followsSystemBrightness ? 0.16 : 0.28))
                 .frame(width: 34)
 
             ReaderSettingsValueSlider(
                 value: brightness,
+                isEnabled: !followsSystemBrightness,
                 onChange: { value in
-                    brightness = value
+                    guard !followsSystemBrightness else { return }
                     onChange(value)
                 },
                 accessibilityLabelText: "亮度",
                 accessibilityValueText: "\(Int((min(max(brightness, 0), 1) * 100).rounded()))%"
             )
+            .disabled(followsSystemBrightness)
             .frame(height: 42)
+            .accessibilityIdentifier("reader.brightness.slider")
 
             Image(systemName: "sun.max")
                 .appChromeFont(size: 31, weight: .regular)
-                .foregroundStyle(ReadingChromeStyle.onChrome(0.30))
+                .foregroundStyle(ReadingChromeStyle.onChrome(followsSystemBrightness ? 0.16 : 0.30))
                 .frame(width: 34)
         }
     }
@@ -761,6 +784,7 @@ struct ReaderSettingsBrightnessControl: View {
 
 struct ReaderSettingsValueSlider: View {
     let value: Double
+    var isEnabled: Bool = true
     let onChange: (Double) -> Void
     let accessibilityLabelText: String
     let accessibilityValueText: String
@@ -768,7 +792,7 @@ struct ReaderSettingsValueSlider: View {
     var onEditingChanged: (Bool) -> Void = { _ in }
 
     var body: some View {
-        ReaderSettingsNativeSlider(value: value, onChange: onChange,
+        ReaderSettingsNativeSlider(value: value, isEnabled: isEnabled, onChange: onChange,
             accessibilityLabelText: accessibilityLabelText, accessibilityValueText: accessibilityValueText,
             previewInterval: previewInterval, onEditingChanged: onEditingChanged)
     }
@@ -1717,6 +1741,7 @@ struct ReaderTypographyStepperRow: View {
 /// Keep the thumb local to UIKit so expensive text previews cannot stall it.
 private struct ReaderSettingsNativeSlider: UIViewRepresentable {
     let value: Double
+    let isEnabled: Bool
     let onChange: (Double) -> Void
     let accessibilityLabelText: String
     let accessibilityValueText: String
@@ -1760,6 +1785,13 @@ private struct ReaderSettingsNativeSlider: UIViewRepresentable {
 
     func updateUIView(_ slider: UISlider, context: Context) {
         context.coordinator.parent = self
+        let enabled = context.environment.isEnabled && isEnabled
+        slider.isEnabled = enabled
+        slider.alpha = enabled ? 1.0 : 0.45
+        if !enabled && context.coordinator.isEditing {
+            context.coordinator.isEditing = false
+            onEditingChanged(false)
+        }
         if !context.coordinator.isEditing { slider.value = Float(min(max(value, 0), 1)) }
         slider.accessibilityLabel = accessibilityLabelText
         slider.accessibilityValue = accessibilityValueText
@@ -1776,13 +1808,14 @@ private struct ReaderSettingsNativeSlider: UIViewRepresentable {
         init(_ parent: ReaderSettingsNativeSlider) { self.parent = parent }
 
         @objc func began(_ slider: UISlider) {
-            guard !isEditing else { return }
+            guard slider.isEnabled, !isEditing else { return }
             isEditing = true
             lastPreviewTime = 0
             parent.onEditingChanged(true)
         }
 
         @objc func changed(_ slider: UISlider) {
+            guard slider.isEnabled else { return }
             // VoiceOver changes arrive without a touch and commit immediately.
             let now = ProcessInfo.processInfo.systemUptime
             if !isEditing || parent.previewInterval == 0 || now - lastPreviewTime >= parent.previewInterval {
@@ -1794,7 +1827,9 @@ private struct ReaderSettingsNativeSlider: UIViewRepresentable {
         @objc func ended(_ slider: UISlider) {
             guard isEditing else { return }
             isEditing = false
-            parent.onChange(Double(slider.value))
+            if slider.isEnabled {
+                parent.onChange(Double(slider.value))
+            }
             parent.onEditingChanged(false)
         }
     }

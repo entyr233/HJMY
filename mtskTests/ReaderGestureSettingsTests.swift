@@ -52,7 +52,7 @@ final class ReaderGestureSettingsTests: XCTestCase {
         )?.1, .exitReader)
     }
 
-    func testVisibleChromeDefaultsRightSwipeToExitWithoutAffectingOtherDirections() {
+    func testVisibleChromeDefaultsRightSwipeToExitAndDisablesAllCustomSwipes() {
         let defaultChrome = ReaderSwipeGestureConfiguration().resolvedForVisibleChrome()
         XCTAssertEqual(defaultChrome.right, .exitReader)
         XCTAssertEqual(defaultChrome.up, .none)
@@ -73,21 +73,43 @@ final class ReaderGestureSettingsTests: XCTestCase {
             ))
         }
 
-        let explicit = ReaderSwipeGestureConfiguration(down: .toggleBookmark, right: .openCatalog)
-            .resolvedForVisibleChrome()
-        XCTAssertEqual(explicit.right, .openCatalog)
-        XCTAssertEqual(explicit.down, .toggleBookmark)
+        // 工具栏展开时即使配置了四向自定义动作（含自定义右滑），仍一律禁用自定义动作并保持右滑退出阅读。
+        let customAll = ReaderSwipeGestureConfiguration(
+            up: .toggleReadAloud,
+            down: .toggleBookmark,
+            left: .toggleNightMode,
+            right: .openCatalog
+        )
+        let chromeWithCustom = customAll.resolvedForVisibleChrome()
+        XCTAssertEqual(chromeWithCustom.right, .exitReader)
+        XCTAssertEqual(chromeWithCustom.up, .none)
+        XCTAssertEqual(chromeWithCustom.down, .none)
+        XCTAssertEqual(chromeWithCustom.left, .none)
 
-        let localSupported: Set<ReaderSwipeGestureAction> = [
-            .exitReader, .toggleBookmark, .openCatalog, .toggleNightMode, .toggleReadAloud, .toggleMenu
-        ]
-        let unsupportedRightFallback = ReaderSwipeGestureConfiguration(right: .openSourceSwitch)
-            .resolvedForVisibleChrome(supportedActions: localSupported)
-        XCTAssertEqual(unsupportedRightFallback.right, .exitReader)
+        let customRightToNoneChrome = ReaderSwipeGestureConfiguration(
+            up: .openCatalog,
+            down: .exitReader,
+            left: .toggleMenu,
+            right: .none
+        ).resolvedForVisibleChrome()
+        XCTAssertEqual(customRightToNoneChrome.right, .exitReader)
+        XCTAssertEqual(customRightToNoneChrome.up, .none)
+        XCTAssertEqual(customRightToNoneChrome.down, .none)
+        XCTAssertEqual(customRightToNoneChrome.left, .none)
 
-        let withoutExitSupport = ReaderSwipeGestureConfiguration()
-            .resolvedForVisibleChrome(supportedActions: [.openCatalog])
+        // 工具栏收起态正文配置仍严格遵守用户对右滑（退出阅读/其他动作/无操作）的绑定。
+        let collapsedCatalog = customAll.filtering(supportedActions: Set(ReaderSwipeGestureAction.allCases))
+        XCTAssertEqual(collapsedCatalog.right, .openCatalog)
+        let collapsedExit = ReaderSwipeGestureConfiguration(right: .exitReader)
+            .filtering(supportedActions: Set(ReaderSwipeGestureAction.allCases))
+        XCTAssertEqual(collapsedExit.right, .exitReader)
+        let collapsedNone = ReaderSwipeGestureConfiguration(right: .none)
+            .filtering(supportedActions: Set(ReaderSwipeGestureAction.allCases))
+        XCTAssertEqual(collapsedNone.right, .none)
+
+        let withoutExitSupport = ReaderSwipeGestureConfiguration.visibleChrome(allowsRightSwipeExit: false)
         XCTAssertEqual(withoutExitSupport.right, .none)
+        XCTAssertFalse(withoutExitSupport.hasAnyAction)
     }
 
     @MainActor

@@ -761,7 +761,7 @@ struct BookDetailView: View {
 
     private func detailMoreMenu(glassmorphic: Bool) -> some View {
         Menu {
-            Menu {
+            Section("阅读模式") {
                 ForEach(BookReadingModeOverride.allCases) { mode in
                     Button {
                         Task {
@@ -779,10 +779,7 @@ struct BookDetailView: View {
                     }
                     .accessibilityIdentifier("detail.readingMode.\(mode.rawValue)")
                 }
-            } label: {
-                Label("阅读模式", systemImage: "book.closed")
             }
-            .accessibilityIdentifier("detail.readingMode.menu")
         } label: {
             Image(systemName: glassmorphic ? "ellipsis" : "ellipsis.circle")
                 .font(.system(size: 18, weight: glassmorphic ? .semibold : .medium))

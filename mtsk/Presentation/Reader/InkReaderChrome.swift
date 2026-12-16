@@ -149,6 +149,7 @@ struct InkCapsuleSlider: View {
     var commitsOnRelease = true
     var accessibilityLabel: String
 
+    @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragValue: Double?
     private let height: CGFloat = 46
@@ -185,6 +186,7 @@ struct InkCapsuleSlider: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { gesture in
+                        guard isEnabled else { return }
                         let raw = range.lowerBound + Double((gesture.location.x - thumb / 2 - 3) / usable)
                             * (range.upperBound - range.lowerBound)
                         let stepped = InkSliderValuePolicy.stepped(raw, in: range, step: step)
@@ -193,16 +195,28 @@ struct InkCapsuleSlider: View {
                         if !commitsOnRelease { value = stepped }
                     }
                     .onEnded { _ in
+                        guard isEnabled else {
+                            dragValue = nil
+                            return
+                        }
                         if let dragValue, dragValue != value { value = dragValue }
                         dragValue = nil
                     }
             )
         }
         .frame(height: height)
+        .opacity(isEnabled ? 1 : 0.45)
+        .allowsHitTesting(isEnabled)
+        .onChangeCompat(of: isEnabled) { enabled in
+            if !enabled {
+                dragValue = nil
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityValue("\(Int(value.rounded()))")
         .accessibilityAdjustableAction { direction in
+            guard isEnabled else { return }
             switch direction {
             case .increment: value = InkSliderValuePolicy.stepped(value + step, in: range, step: step)
             case .decrement: value = InkSliderValuePolicy.stepped(value - step, in: range, step: step)

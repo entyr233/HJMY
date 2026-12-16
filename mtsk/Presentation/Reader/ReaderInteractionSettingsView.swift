@@ -155,9 +155,8 @@ struct ReaderInteractionPanelView: View {
         )
     }
 
-    private var usesDefaultChromeRightSwipeExit: Bool {
-        currentConfiguration.filtering(supportedActions: supportedActionSet).right == .none
-            && supportedActionSet.contains(.exitReader)
+    private var showsChromeDefaultExitNotice: Bool {
+        supportedActionSet.contains(.exitReader)
     }
 
     private var tapZoneStatusText: String {
@@ -323,8 +322,8 @@ struct ReaderInteractionPanelView: View {
                     .accessibilityIdentifier("reader.swipeGesture.conflictNotice")
             }
 
-            if usesDefaultChromeRightSwipeExit {
-                Text("工具栏展开时，右滑默认退出阅读。")
+            if showsChromeDefaultExitNotice {
+                Text("工具栏收起时生效；工具栏展开时右滑默认退出阅读。")
                     .appChromeFont(size: 12)
                     .foregroundStyle(secondaryText)
                     .fixedSize(horizontal: false, vertical: true)

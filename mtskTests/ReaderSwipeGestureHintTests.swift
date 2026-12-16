@@ -182,21 +182,32 @@ final class ReaderSwipeGestureHintTests: XCTestCase {
     }
 
     func testChromeSwipeDirectionChangeFromUpCatalogToRightDoesNotTriggerDefaultExit() {
-        let chromeConfig = ReaderSwipeGestureConfiguration(up: .openCatalog, right: .none)
-            .resolvedForVisibleChrome()
+        let chromeConfig = ReaderSwipeGestureConfiguration(
+            up: .openCatalog,
+            down: .toggleBookmark,
+            left: .openSourceSwitch,
+            right: .openCatalog
+        ).resolvedForVisibleChrome()
         var tracker = ReaderSwipeGestureTracker()
 
-        // 1. 先向上拖到 (0, -70)：锁定 .up 并提示「松手『打开目录』」
-        let initialHint = tracker.update(
+        // 1. 工具栏展开时自定义上/下/左滑均禁用，不显示提示胶囊
+        XCTAssertNil(tracker.update(
             translation: CGPoint(x: 0, y: -70),
             velocity: .zero,
             configuration: chromeConfig
-        )
-        XCTAssertEqual(initialHint?.direction, .up)
-        XCTAssertEqual(initialHint?.action, .openCatalog)
-        XCTAssertEqual(initialHint?.isArmed, true)
+        ))
+        XCTAssertNil(ReaderSwipeGesturePolicy.liveHintState(
+            lockedDirection: .down,
+            translation: CGPoint(x: 0, y: 70),
+            configuration: chromeConfig
+        ))
+        XCTAssertNil(ReaderSwipeGesturePolicy.liveHintState(
+            lockedDirection: .left,
+            translation: CGPoint(x: -70, y: 0),
+            configuration: chromeConfig
+        ))
 
-        // 2. 拖动中向右上偏移到 (100, -30)：提示取消，且松手不得触发未提示的右滑退出，也不得触发原上滑目录
+        // 2. 拖动中从上滑向右上偏移到 (100, -30)：因起始已锁定为 .up，改向后仍取消，不得触发未提示的右滑退出
         let redirectedHint = tracker.update(
             translation: CGPoint(x: 100, y: -30),
             velocity: .zero,
@@ -211,7 +222,7 @@ final class ReaderSwipeGestureHintTests: XCTestCase {
         )
         XCTAssertNil(finished)
 
-        // 若再晃回死区/原方向后松手，由于已改向取消，本次手势仍保持取消状态
+        // 若再晃回原方向后松手，由于已改向取消，本次手势仍保持取消状态
         var cancelledThenWobbled = ReaderSwipeGestureTracker()
         _ = cancelledThenWobbled.update(
             translation: CGPoint(x: 0, y: -70),
@@ -234,7 +245,7 @@ final class ReaderSwipeGestureHintTests: XCTestCase {
             configuration: chromeConfig
         ))
 
-        // 正向直接右滑仍正常触发默认退出阅读
+        // 3. 即使自定义右滑为「打开目录」，工具栏展开时正向直接右滑仍固定提示并执行默认退出阅读
         var directRight = ReaderSwipeGestureTracker()
         let directHint = directRight.update(
             translation: CGPoint(x: 64, y: 4),
@@ -251,6 +262,20 @@ final class ReaderSwipeGestureHintTests: XCTestCase {
         )
         XCTAssertEqual(directFinish?.0, .right)
         XCTAssertEqual(directFinish?.1, .exitReader)
+
+        // 4. 工具栏退出保护生效时，禁用默认右滑退出也不显示提示胶囊
+        let blockedChrome = ReaderSwipeGestureConfiguration.visibleChrome(allowsRightSwipeExit: false)
+        var blockedTracker = ReaderSwipeGestureTracker()
+        XCTAssertNil(blockedTracker.update(
+            translation: CGPoint(x: 64, y: 0),
+            velocity: .zero,
+            configuration: blockedChrome
+        ))
+        XCTAssertNil(blockedTracker.finish(
+            translation: CGPoint(x: 64, y: 0),
+            velocity: .zero,
+            configuration: blockedChrome
+        ))
     }
 
     func testBodyAndUnconfiguredSwipeDirectionChangesCancelUnpromptedAction() {

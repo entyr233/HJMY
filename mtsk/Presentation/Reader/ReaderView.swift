@@ -59,14 +59,9 @@ private final class ReaderUIStore: ObservableObject {
     @Published var barsHidden = true
     @Published var activePanel: ReaderPanel?
     @Published var cacheToast: String?
-    @Published var readerBrightness: Double
     @Published var tutorialStep = 0
     @Published var showTutorialNudge = false
     @Published var didOfferTutorialHint = false
-
-    init(readerBrightness: Double) {
-        self.readerBrightness = readerBrightness
-    }
 }
 
 struct ReaderPageID: Hashable, Identifiable {
@@ -203,7 +198,8 @@ private struct ReaderScreen: View {
     @EnvironmentObject private var container: DependencyContainer
     @EnvironmentObject private var authCoordinator: SourceAuthenticationCoordinator
     @StateObject var viewModel: ReaderViewModel
-    @StateObject private var uiStore: ReaderUIStore
+    @StateObject private var uiStore = ReaderUIStore()
+    @StateObject private var brightnessController = ReaderBrightnessController()
     @StateObject private var readerPreferences = ReaderPreferencesStore()
     @StateObject private var autoReadSession = ReaderAutoReadSession()
     @ObservedObject private var appearance = ReaderAppearanceLibrary.shared
@@ -294,9 +290,6 @@ private struct ReaderScreen: View {
     @State private var convertedPageWindowCandidates: [ReaderAdjacentChapterPageCandidate] = []
     @State private var readerDisplayText = ""
     @State private var readerDisplayAttributedText: ReaderAttributedText?
-    @State private var originalScreenBrightness: Double?
-    @State private var isAppChangingBrightness = false
-    @State private var appBrightnessWriteDeadline = Date.distantPast
     @State private var pendingPaymentPayload: ReaderPaymentActionPayload?
     @State private var deferredPaymentAction: DeferredPaymentAction?
     @State private var isExecutingPaymentAction = false
@@ -366,17 +359,8 @@ private struct ReaderScreen: View {
     private static let isPageEventLoggingEnabled = false
     #endif
 
-    private static var initialScreenBrightness: Double {
-        #if canImport(UIKit)
-        return Double(currentWindowScreen?.brightness ?? 0.5)
-        #else
-        return 0.5
-        #endif
-    }
-
     init(viewModel: ReaderViewModel) {
         _viewModel = StateObject(wrappedValue: viewModel)
-        _uiStore = StateObject(wrappedValue: ReaderUIStore(readerBrightness: Self.initialScreenBrightness))
     }
 
     private var barsHidden: Bool {
@@ -630,14 +614,11 @@ private struct ReaderScreen: View {
 
             if !barsHidden && activePanel == nil && blockingIssue == nil {
                 TextReaderChromeSurface(
-                    supportedActions: chromeSwipeSupportedActions,
+                    allowsRightSwipeExit: canHandleChromeExitSwipe,
                     onHideChrome: closeChrome,
-                    onSwipeHintChange: updateSwipeGestureHint
-                ) { direction, action in
-                    let allowed = action == .exitReader ? canHandleChromeExitSwipe : canHandleReaderSwipe
-                    guard !barsHidden, allowed else { return }
-                    handleCustomSwipeGesture(direction, action: action)
-                }
+                    onSwipeHintChange: updateSwipeGestureHint,
+                    onExitReader: handleChromeRightSwipeExit
+                )
                 .transition(.opacity)
                 .zIndex(1)
             }
@@ -1009,8 +990,8 @@ private struct ReaderScreen: View {
             // PR-D：全局听书不再随页面消失停止；终止权只属于用户主动关闭/播完/数据失效
             flushVisibleProgressInBackground(reason: "disappear", notifyBookshelf: true)
             viewModel.stopAutoSave()
+            brightnessController.deactivate()
             #if canImport(UIKit)
-            restoreOriginalBrightness()
             UIApplication.shared.isIdleTimerDisabled = false
             UIDevice.current.isBatteryMonitoringEnabled = false
             #endif
@@ -1085,6 +1066,7 @@ private struct ReaderScreen: View {
             scheduleProgressCommit(pageIndex: currentPage, totalPages: totalPages)
         }
         .readerOnChange(of: scenePhase) { phase in
+            brightnessController.handleScenePhaseChange(phase)
             if phase != .active { autoReadSession.pause() }
             if phase == .active {
                 viewModel.resumeAutomaticChapterWork()
@@ -1146,7 +1128,7 @@ private struct ReaderScreen: View {
             UIDevice.current.isBatteryMonitoringEnabled = true
             #endif
             refreshBatteryInfo()
-            syncReaderBrightness()
+            brightnessController.activate(scenePhase: scenePhase)
             syncBookmarkState()
             viewModel.startAutoSave(intervalSeconds: 30)
             if let handle = readingSessionHandle {
@@ -1482,8 +1464,9 @@ private struct ReaderScreen: View {
         let barsYield = barsHidden || activePanel == .catalog || renderedPanel == .catalog
         // Before the renderer is ready there is no center-tap handler to reveal
         // chrome. Offer a quiet exit on the reading background while it loads.
+        let isRendererReady = viewModel.content.map { isDisplayedContentReady(for: $0) } ?? false
         let showsLoadingExit = barsHidden && activePanel == nil && renderedPanel == nil && blockingIssue == nil
-            && (viewModel.isLoading || (viewModel.content.map { !isDisplayedContentReady(for: $0) } ?? true))
+            && !isRendererReady
 
         return ZStack {
             topOverlay
@@ -1730,10 +1713,12 @@ private struct ReaderScreen: View {
         }
     }
 
-    private func exitReader(reason: String) {
+    private func exitReader(reason: String, emitHaptic: Bool = true) {
         guard !didRequestReaderExit, !viewModel.isAddingToBookshelf else { return }
         autoReadSession.end()
-        AppHaptics.light()
+        if emitHaptic {
+            AppHaptics.light()
+        }
         didRequestReaderExit = true
         logReaderEvent("exitRequest reason=\(reason)")
         viewModel.cancelReaderLoads()
@@ -1768,14 +1753,11 @@ private struct ReaderScreen: View {
             && !didRequestReaderExit
     }
 
-    private var chromeSwipeSupportedActions: Set<ReaderSwipeGestureAction> {
-        if canHandleReaderSwipe {
-            return Set(ReaderSwipeGestureAction.allCases)
-        }
-        if canHandleChromeExitSwipe {
-            return [.exitReader]
-        }
-        return []
+    private func handleChromeRightSwipeExit() {
+        guard !barsHidden, canHandleChromeExitSwipe else { return }
+        let alreadyBuzzed = didFireSwipeThresholdHaptic
+        didFireSwipeThresholdHaptic = false
+        exitReader(reason: "chromeRightSwipe", emitHaptic: !alreadyBuzzed)
     }
 
     private var currentSwipeActionContext: ReaderSwipeActionContext {
@@ -1808,7 +1790,7 @@ private struct ReaderScreen: View {
         case .none:
             break
         case .exitReader:
-            exitReader(reason: "customSwipe_\(direction.rawValue)")
+            exitReader(reason: "customSwipe_\(direction.rawValue)", emitHaptic: false)
         case .toggleBookmark:
             toggleBookmark()
         case .openCatalog:
@@ -2477,7 +2459,7 @@ private struct ReaderScreen: View {
     private func toolbarExtensionIdealHeight(for panel: ReaderPanel) -> CGFloat {
         switch panel {
         case .settings:
-            return 368
+            return 412
         case .paging:
             return 278
         case .fonts:
@@ -2507,7 +2489,8 @@ private struct ReaderScreen: View {
             fontWeight: preferenceBinding(\.fontWeight),
             horizontalPadding: preferenceBinding(\.horizontalPadding),
             lineSpacing: preferenceBinding(\.lineSpacing),
-            brightness: $uiStore.readerBrightness,
+            brightness: brightnessController.displayedBrightness,
+            followsSystemBrightness: brightnessController.followsSystemBrightness,
             selectedTheme: readerTheme,
             themeChoices: readerQuickThemeChoices,
             onThemeSelect: { choice in
@@ -2529,7 +2512,8 @@ private struct ReaderScreen: View {
             onOpenMoreSettings: {
                 openPanel(.interaction)
             },
-            onBrightnessChange: applyReaderBrightness(_:),
+            onBrightnessChange: { brightnessController.setManualBrightness($0) },
+            onFollowsSystemBrightnessChange: { brightnessController.setFollowsSystemBrightness($0) },
             isBookAppearanceEnabled: readerPreferences.isBookAppearanceEnabled,
             bookAppearanceStatus: readerPreferences.appearanceSchemeSummary,
             editingScopeNotice: readerPreferences.activeEditingScopeNotice,
@@ -5564,6 +5548,7 @@ private struct ReaderScreen: View {
     private func revealChrome() {
         autoReadSession.pause()
         showTutorialNudge = false
+        updateSwipeGestureHint(nil)
         AppHaptics.light()
         withAnimation(readerChromeAnimation) {
             barsHidden = false
@@ -5621,6 +5606,7 @@ private struct ReaderScreen: View {
     private func openPanel(_ panel: ReaderPanel, returningToParent: Bool = false) {
         autoReadSession.pause()
         showTutorialNudge = false
+        updateSwipeGestureHint(nil)
         panelTransitionID += 1
         if panel == .catalog {
             viewModel.cancelBackgroundChapterWork()
@@ -5892,54 +5878,7 @@ private struct ReaderScreen: View {
         #endif
     }
 
-    private func syncReaderBrightness() {
-        #if canImport(UIKit)
-        captureOriginalBrightnessIfNeeded()
-        guard let activeScreen else { return }
-        uiStore.readerBrightness = Double(activeScreen.brightness)
-        #endif
-    }
-
-    private func applyReaderBrightness(_ value: Double) {
-        let clamped = min(max(value, 0.05), 1)
-        uiStore.readerBrightness = clamped
-        #if canImport(UIKit)
-        isAppChangingBrightness = true
-        appBrightnessWriteDeadline = Date().addingTimeInterval(2)
-        activeScreen?.brightness = CGFloat(clamped)
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            if Date() >= appBrightnessWriteDeadline {
-                isAppChangingBrightness = false
-            }
-        }
-        #endif
-    }
-
-    private func handleScreenBrightnessDidChange() {
-        #if canImport(UIKit)
-        guard let activeScreen else { return }
-        let current = Double(activeScreen.brightness)
-        let isEchoOfAppWrite = Date() <= appBrightnessWriteDeadline
-            && abs(current - uiStore.readerBrightness) < 0.005
-        if isAppChangingBrightness, isEchoOfAppWrite {
-            isAppChangingBrightness = false
-            return
-        }
-        isAppChangingBrightness = false
-        uiStore.readerBrightness = current
-        originalScreenBrightness = current
-        #endif
-    }
-
     private func runReaderLifecycleTask() async {
-        captureOriginalBrightnessIfNeeded()
-        let brightnessTask = Task { @MainActor in
-            await observeScreenBrightnessChanges()
-        }
-        defer {
-            brightnessTask.cancel()
-        }
         logReaderEvent("task loadIfNeeded contentReady=\(viewModel.content != nil)")
         if viewModel.content == nil {
             if viewModel.openingTrace == nil {
@@ -5950,31 +5889,6 @@ private struct ReaderScreen: View {
         guard !Task.isCancelled, !didRequestReaderExit else { return }
         await updateReaderDisplayText()
         logReaderEvent("task finished contentReady=\(viewModel.content != nil) loading=\(viewModel.isLoading)")
-        await brightnessTask.value
-    }
-
-    private func observeScreenBrightnessChanges() async {
-        #if canImport(UIKit)
-        let sequence = NotificationCenter.default.notifications(named: UIScreen.brightnessDidChangeNotification)
-        for await _ in sequence {
-            handleScreenBrightnessDidChange()
-        }
-        #endif
-    }
-
-    private func captureOriginalBrightnessIfNeeded() {
-        #if canImport(UIKit)
-        if let activeScreen, originalScreenBrightness == nil {
-            originalScreenBrightness = Double(activeScreen.brightness)
-        }
-        #endif
-    }
-
-    private func restoreOriginalBrightness() {
-        #if canImport(UIKit)
-        guard let originalScreenBrightness, let activeScreen else { return }
-        activeScreen.brightness = CGFloat(min(max(originalScreenBrightness, 0.05), 1))
-        #endif
     }
 
     private var readerSafeAreaTopInset: CGFloat {

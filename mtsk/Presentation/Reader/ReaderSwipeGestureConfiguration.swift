@@ -239,23 +239,21 @@ public struct ReaderSwipeGestureConfiguration: Equatable, Sendable {
         )
     }
 
-    /// 工具栏展开态下的有效手势配置：未自定义「右拉」（或在当前阅读器不支持该动作）时，默认右滑退出阅读。
+    /// 工具栏展开态下的有效手势配置：禁用所有用户自定义四向滑动，仅在允许退出时启用默认右滑退出阅读。
+    public static func visibleChrome(allowsRightSwipeExit: Bool = true) -> Self {
+        Self(
+            up: .none,
+            down: .none,
+            left: .none,
+            right: allowsRightSwipeExit ? .exitReader : .none
+        )
+    }
+
+    /// 工具栏展开态下的有效手势配置：忽略用户自定义四向动作，仅在支持退出阅读时启用默认右滑退出阅读。
     public func resolvedForVisibleChrome(
         supportedActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
     ) -> Self {
-        let filtered = filtering(supportedActions: supportedActions)
-        let effectiveRight: ReaderSwipeGestureAction
-        if filtered.right == .none && supportedActions.contains(.exitReader) {
-            effectiveRight = .exitReader
-        } else {
-            effectiveRight = filtered.right
-        }
-        return Self(
-            up: filtered.up,
-            down: filtered.down,
-            left: filtered.left,
-            right: effectiveRight
-        )
+        Self.visibleChrome(allowsRightSwipeExit: supportedActions.contains(.exitReader))
     }
 
     public func action(for direction: ReaderSwipeDirection) -> ReaderSwipeGestureAction {
@@ -563,16 +561,18 @@ struct ReaderSwipeGestureHintOverlay: View {
     }
 }
 
-/// 工具栏展开时正文被遮罩覆盖，拖动仍使用正文的方向、阈值和动作；未自定义「右拉」时默认支持右滑退出阅读。
+/// 工具栏展开时正文被遮罩覆盖：仅保留轻点收起与默认右滑退出阅读，不触发用户自定义四向手势。
 struct TextReaderChromeSurface: View {
-    var supportedActions: Set<ReaderSwipeGestureAction> = Set(ReaderSwipeGestureAction.allCases)
+    var allowsRightSwipeExit: Bool = true
     let onHideChrome: () -> Void
     var onSwipeHintChange: (ReaderSwipeGestureHintState?) -> Void = { _ in }
-    let onSwipe: (ReaderSwipeDirection, ReaderSwipeGestureAction) -> Void
+    let onExitReader: () -> Void
 
     @State private var swipeTracker = ReaderSwipeGestureTracker()
 
     var body: some View {
+        let config = ReaderSwipeGestureConfiguration.visibleChrome(allowsRightSwipeExit: allowsRightSwipeExit)
+
         Color.black.opacity(0.001)
             .contentShape(Rectangle())
             .onTapGesture(perform: onHideChrome)
@@ -580,7 +580,6 @@ struct TextReaderChromeSurface: View {
                 DragGesture(minimumDistance: 12)
                     .onChanged { value in
                         let translation = CGPoint(x: value.translation.width, y: value.translation.height)
-                        let config = ReaderSwipeGestureConfiguration.current().resolvedForVisibleChrome(supportedActions: supportedActions)
                         onSwipeHintChange(
                             swipeTracker.update(
                                 translation: translation,
@@ -598,16 +597,21 @@ struct TextReaderChromeSurface: View {
                         } else {
                             velocity = .zero
                         }
-                        let config = ReaderSwipeGestureConfiguration.current().resolvedForVisibleChrome(supportedActions: supportedActions)
                         if let (direction, action) = swipeTracker.finish(
                             translation: translation,
                             velocity: velocity,
                             configuration: config
-                        ) {
-                            onSwipe(direction, action)
+                        ), direction == .right, action == .exitReader {
+                            onExitReader()
                         }
                     }
             )
+            .onChangeCompat(of: allowsRightSwipeExit) { allowed in
+                if !allowed {
+                    swipeTracker.reset()
+                    onSwipeHintChange(nil)
+                }
+            }
             .onDisappear {
                 swipeTracker.reset()
                 onSwipeHintChange(nil)
