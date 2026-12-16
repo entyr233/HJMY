@@ -50,7 +50,7 @@ struct BlackHoleDiskPlayback: UIViewRepresentable {
 
         private var canPlay: Bool {
             guard wantsPlayback, window != nil else { return false }
-            #if compiler(>=6.4) && !targetEnvironment(macCatalyst)
+            #if compiler(>=6.4) && !targetEnvironment(macCatalyst) && !XCROSS_IOS_SDK_UNDER_27
             if #available(iOS 27.0, *) { return true }
             #endif
             // Older players cannot opt out of the shared audio session.
@@ -79,7 +79,7 @@ struct BlackHoleDiskPlayback: UIViewRepresentable {
                 player.allowsExternalPlayback = false
                 player.audiovisualBackgroundPlaybackPolicy = .pauses
                 // Xcode 27 was the first toolchain to include this AVPlayer API.
-                #if compiler(>=6.4) && !targetEnvironment(macCatalyst)
+                #if compiler(>=6.4) && !targetEnvironment(macCatalyst) && !XCROSS_IOS_SDK_UNDER_27
                 if #available(iOS 27.0, *) {
                     await withCheckedContinuation { continuation in
                         player.setDisconnectedFromSystemAudio(true) { continuation.resume() }
