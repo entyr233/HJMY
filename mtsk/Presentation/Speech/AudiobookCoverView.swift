@@ -89,7 +89,8 @@ struct AudiobookCoverView: View {
             Image(uiImage: uiImage)
                 .resizable()
                 .aspectRatio(contentMode: .fill)
-        } else if !session.coverURL.isEmpty && !Self.isPlaceholderCoverURL(session.coverURL) {
+        } else if (!session.coverURL.isEmpty && !Self.isPlaceholderCoverURL(session.coverURL))
+            || session.coverLocalPath?.isEmpty == false {
             // 复用项目已有解码封面组件：完整支持 Legado 书源解密、缓存、自定义 script 与本地路径
             DecodedCoverImageView(
                 sourceID: session.coverSourceID ?? "",

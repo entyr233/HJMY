@@ -86,7 +86,8 @@ final class AudioBookPlayerViewModel: ObservableObject {
     let bookTitle: String
     let bookAuthor: String?
     let bookCoverURL: String?
-    private let bookCoverLocalPath: String?
+    /// 书架页当前使用的本地封面（自定义封面或缓存文件）：播放页和悬浮胶囊与书架页同一张图。
+    let bookCoverLocalPath: String?
     var artworkLoader: PlaybackArtworkLoader?
     private var artworkTask: Task<Void, Never>?
     private var nowPlayingArtwork: MPMediaItemArtwork?

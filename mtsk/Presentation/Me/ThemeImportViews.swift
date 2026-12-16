@@ -359,7 +359,6 @@ struct ThemeManagerView: View {
     @ObservedObject var store: AppSkinStore
     @State private var isSwitching = false
     @State private var switchTask: Task<Void, Never>?
-    @State private var pendingSwitch: AppTheme?
     @State private var pendingDeletion: ThemeLibrary.Entry?
     @State private var brokenDetail: ThemeLibrary.Entry?
     @State private var errorMessage: String?
@@ -446,18 +445,6 @@ struct ThemeManagerView: View {
             blockedThemeID = nil
             switchTheme(to: themeID)
         }
-        .alert("切换到「\(pendingSwitch?.title ?? "")」？", isPresented: Binding(
-            get: { pendingSwitch != nil }, set: { if !$0 { pendingSwitch = nil } }
-        )) {
-            Button("取消", role: .cancel) { pendingSwitch = nil }
-            Button("切换") {
-                guard let theme = pendingSwitch else { return }
-                pendingSwitch = nil
-                switchTheme(to: theme.id)
-            }
-        } message: {
-            Text("界面会重新加载。")
-        }
         .confirmationDialog(
             "删除主题「\(pendingDeletion?.title ?? "")」？",
             isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }),
@@ -492,7 +479,7 @@ struct ThemeManagerView: View {
         return Button {
             guard !isCurrent else { return }
             AppHaptics.selection()
-            pendingSwitch = theme
+            switchTheme(to: theme.id)
         } label: {
             HStack(spacing: 12) {
                 ThemeSwatchView(theme: theme)

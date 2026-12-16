@@ -224,6 +224,7 @@ struct AudioBookPlayerView: View {
 
     private var coverPlaceholder: some View {
         AppBookCoverView(sourceID: viewModel.currentChapter.sourceID, coverURL: viewModel.bookCoverURL,
+                         localPath: viewModel.bookCoverLocalPath,
                          title: viewModel.bookTitle, sourceType: "audio",
                          preset: .custom(width: 160, height: 160, cornerRadius: AppRadius.large))
             .accessibilityIdentifier("audio.cover")

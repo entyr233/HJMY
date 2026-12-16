@@ -22,6 +22,7 @@ struct ReadAloudMiniPillBar: View {
                 chapterOrdinal: sessionStore.displayChapterOrdinal,
                 sourceID: sessionStore.foregroundSourceID ?? "",
                 coverURL: sessionStore.coverURL,
+                coverLocalPath: sessionStore.coverLocalPath,
                 coverImage: sessionStore.coverImage,
                 coverSourceType: nil,
                 isPlaying: sessionStore.isPlaying,

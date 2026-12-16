@@ -10,7 +10,10 @@ extension RemoteCoverPipeline {
         legadoImageDecoder: LegadoImageDecoder
     ) -> PlaybackArtworkLoader {
         { sourceID, coverURL, localPath in
-            let size = CGSize(width: 384, height: 384)
+            // 这张图同时供锁屏 artwork 和 App 内播放器封面（舞台最大 320pt，@3x 需要约 960px）。
+            // 按 384px 解码再放大到舞台必然发虚；给到 1024px 后与显示需求对齐，
+            // 源图更小时 DisplayImageDecoder 不会放大，仍按原尺寸解码。
+            let size = CGSize(width: 1024, height: 1024)
             let coverURL = coverURL?.trimmingCharacters(in: .whitespacesAndNewlines)
             let fileURL = coverURL.flatMap(URL.init(string:))
             let filePath = fileURL.flatMap { $0.isFileURL ? $0.path : nil }

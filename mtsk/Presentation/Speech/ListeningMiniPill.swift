@@ -23,6 +23,8 @@ struct ListeningMiniPillContent {
     var chapterOrdinal: Int
     var sourceID: String
     var coverURL: String
+    /// 与书架页同一张的本地封面文件（自定义/缓存），没有远程地址的本地书也靠它取图。
+    var coverLocalPath: String? = nil
     var coverImage: UIImage?
     /// 封面占位图的书籍类型（有声书传 "audio"）。
     var coverSourceType: String?
@@ -236,7 +238,7 @@ struct ListeningMiniPill: View {
             AppBookCoverView(
                 sourceID: content.sourceID,
                 coverURL: content.coverURL,
-                localPath: nil,
+                localPath: content.coverLocalPath,
                 title: content.displayTitle,
                 sourceType: content.coverSourceType,
                 preset: .custom(width: Self.coverDiameter, height: Self.coverDiameter, cornerRadius: Self.coverDiameter / 2)

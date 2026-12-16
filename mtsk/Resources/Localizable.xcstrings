@@ -9154,28 +9154,6 @@
         }
       }
     },
-    "切换到「%@」？" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Switch to “%@”?"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切换到「%@」？"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切換到「%@」？"
-          }
-        }
-      }
-    },
     "切换到全部书源" : {
       "localizations" : {
         "en" : {
@@ -9264,28 +9242,6 @@
         }
       }
     },
-    "切换后界面会重新加载" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The interface will reload after switching"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切换后界面会重新加载"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切換後介面會重新載入"
-          }
-        }
-      }
-    },
     "切换后界面会重新加载。" : {
       "localizations" : {
         "en" : {
@@ -9304,28 +9260,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "切換後介面會重新載入。"
-          }
-        }
-      }
-    },
-    "切换界面风格？" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Switch interface style?"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切换界面风格？"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "切換介面風格？"
           }
         }
       }
@@ -32025,28 +31959,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "介面主題"
-          }
-        }
-      }
-    },
-    "界面会重新加载。" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The interface will reload."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "界面会重新加载。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "介面會重新載入。"
           }
         }
       }

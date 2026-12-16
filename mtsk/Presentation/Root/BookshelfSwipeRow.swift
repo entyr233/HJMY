@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 书架列表行左滑露出「置顶 / 删除」。书架是 ScrollView + LazyVGrid，用不了 List 的
+/// 书架列表行左滑露出「置顶 / 详情 / 删除」。书架是 ScrollView + LazyVGrid，用不了 List 的
 /// swipeActions，这里自己实现：只认横向为主的拖动，竖向滑动交给外层 ScrollView；
 /// 同一时间只展开一行（由外层传入的 revealedID 控制）。
 struct BookshelfSwipeRow<Content: View>: View {
@@ -8,6 +8,7 @@ struct BookshelfSwipeRow<Content: View>: View {
     let isPinned: Bool
     @Binding var revealedID: String?
     let onPin: () -> Void
+    let onDetail: () -> Void
     let onDelete: () -> Void
     /// 打开书。由这里决定是否算点击：刚发生过横向拖动、或有任意行处于展开状态时都不打开。
     let onTap: () -> Void
@@ -18,14 +19,15 @@ struct BookshelfSwipeRow<Content: View>: View {
         .interactiveSpring(response: 0.28, dampingFraction: 0.88)
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var isGestureActive = false
     @State private var dragOffset: CGFloat = 0
     @State private var dragAnchorX: CGFloat = 0
     @State private var axisDecision: BookshelfDrawerPolicy.AxisDecision = .undecided
     @State private var closesOtherRowOnly = false
 
-    private let buttonWidth: CGFloat = 78
-    private var actionsWidth: CGFloat { buttonWidth * 2 }
+    private let buttonWidth: CGFloat = 68
+    private var actionsWidth: CGFloat { buttonWidth * 3 }
     private var isRevealed: Bool { revealedID == id }
 
     private var restingOffset: CGFloat { isRevealed ? -actionsWidth : 0 }
@@ -36,25 +38,35 @@ struct BookshelfSwipeRow<Content: View>: View {
         return raw
     }
 
+    private var animatesCapsules: Bool {
+        if #available(iOS 26.0, *) { return !reduceMotion }
+        return false
+    }
+
+    private var swipeActions: some View {
+        let visibleWidth = min(max(-currentOffset, 0), actionsWidth)
+        // 以右缘为锚点，让三个胶囊随拖动一起放大、分开，松手时与书籍行共用弹簧动画。
+        let scale = animatesCapsules ? visibleWidth / actionsWidth : 1
+        return HStack(spacing: 0) {
+            actionButton(title: isPinned ? String(localized: "取消置顶") : String(localized: "置顶"),
+                         color: AppRowActionColor.pin, identifier: "bookshelf.swipe.pin", action: onPin)
+            actionButton(title: String(localized: "详情"), color: AppRowActionColor.share,
+                         identifier: "bookshelf.swipe.detail", action: onDetail)
+            actionButton(title: String(localized: "删除"), color: AppRowActionColor.delete,
+                         identifier: "bookshelf.swipe.delete", action: onDelete)
+        }
+        .frame(width: actionsWidth)
+        .scaleEffect(scale, anchor: .trailing)
+        .mask(alignment: .trailing) {
+            Rectangle().frame(width: visibleWidth)
+        }
+        .allowsHitTesting(isRevealed && abs(dragOffset) < 1)
+        .accessibilityHidden(!isRevealed)
+    }
+
     var body: some View {
         ZStack(alignment: .trailing) {
-            HStack(spacing: 0) {
-                actionButton(title: isPinned ? String(localized: "取消置顶") : String(localized: "置顶"), color: Color(uiColor: .systemGray3),
-                             foreground: .primary, identifier: "bookshelf.swipe.pin") {
-                    close()
-                    onPin()
-                }
-                actionButton(title: String(localized: "删除"), color: .red, foreground: .white,
-                             identifier: "bookshelf.swipe.delete") {
-                    close()
-                    onDelete()
-                }
-            }
-            .frame(width: actionsWidth)
-            .mask(alignment: .trailing) {
-                Rectangle().frame(width: min(max(-currentOffset, 0), actionsWidth))
-            }
-            .allowsHitTesting(isRevealed && abs(dragOffset) < 1)
+            swipeActions
 
             content(onTapCover.map { action in { handleTap(action) } })
                 .background(ShelfListAppearanceKind.active.hasTransparentBackground ? Color.clear : InkPaper.pageCanvas)
@@ -87,6 +99,7 @@ struct BookshelfSwipeRow<Content: View>: View {
             }
         }
         .accessibilityAction(named: Text(isPinned ? String(localized: "取消置顶") : String(localized: "置顶")), onPin)
+        .accessibilityAction(named: Text("详情"), onDetail)
         .accessibilityAction(named: Text("删除"), onDelete)
     }
 
@@ -184,13 +197,16 @@ struct BookshelfSwipeRow<Content: View>: View {
             let flickedClosed = translation > 16 && projected > -actionsWidth * 0.45
             shouldReveal = !(draggedClosed || flickedClosed)
         } else {
-            // 未展开状态：向左拖过 40%（约 62pt）或向左快速滑出即展开。
-            let draggedOpen = current <= -actionsWidth * 0.4
+            // 增加第三个按钮后仍保持约 62pt 的展开距离。
+            let draggedOpen = current <= -62
             let flickedOpen = translation <= -22 && projected <= -actionsWidth * 0.55
             shouldReveal = draggedOpen || flickedOpen
         }
         // 在同一个动画事务里同时更新 revealedID 和归零 dragOffset，消除松手瞬间的跳帧抖动。
-        withAnimation(Self.spring) {
+        let animation: Animation = animatesCapsules && shouldReveal
+            ? .interactiveSpring(response: 0.32, dampingFraction: 0.74)
+            : Self.spring
+        withAnimation(animation) {
             revealedID = shouldReveal ? id : (isRevealed ? nil : revealedID)
             dragOffset = 0
         }
@@ -207,20 +223,32 @@ struct BookshelfSwipeRow<Content: View>: View {
 
     private func actionButton(
         title: String,
-        color: Color,
-        foreground: Color,
+        color: UIColor,
         identifier: String,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        Button {
+            close()
+            action()
+        } label: {
             Text(title)
-                .appFont(size: 15, weight: .medium)
-                .foregroundStyle(foreground)
+                .font(.body)
+                .foregroundStyle(.white)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 4)
                 .frame(width: buttonWidth)
                 .frame(maxHeight: .infinity)
-                .background(color)
+                .background {
+                    if #available(iOS 26.0, *) {
+                        Capsule().fill(Color(uiColor: color))
+                            .frame(maxHeight: 52)
+                            .padding(3)
+                    } else {
+                        Color(uiColor: color)
+                    }
+                }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(identifier)

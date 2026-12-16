@@ -97,7 +97,9 @@ struct ListeningCoverArt: View {
     private var content: some View {
         if let image = session.coverImage {
             Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
-        } else if !session.coverURL.isEmpty, !AudiobookCoverView.isPlaceholderCoverURL(session.coverURL) {
+        } else if (!session.coverURL.isEmpty && !AudiobookCoverView.isPlaceholderCoverURL(session.coverURL))
+            || session.coverLocalPath?.isEmpty == false {
+            // 本地书只有本地路径、没有远程地址时也要走解码组件，否则只能等 artwork 到位才有图。
             DecodedCoverImageView(
                 sourceID: session.coverSourceID ?? "",
                 coverURL: session.coverURL,

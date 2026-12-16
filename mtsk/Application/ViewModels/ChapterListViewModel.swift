@@ -674,6 +674,15 @@ final class ChapterListViewModel: ObservableObject {
         )
     }
 
+    /// 与书架页/详情页同一规则解析出的自定义封面：播放器没有本地路径时只能按远程地址取图，
+    /// 书上换过封面就会和书架页不一致。
+    var customCoverLocalPath: String? {
+        guard let name = bookExtra?.customCover,
+              let url = BookCustomCoverFiles.url(for: name),
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return url.path
+    }
+
     func makeReaderViewModel(for chapter: ChapterItem) -> ReaderViewModel {
         let chapterListURL = resolveChapterListURL()
         let chapterListLoader: ReaderChapterListLoader = { [fetchChapterListUseCase] forceRefresh, refreshContext in
@@ -694,6 +703,7 @@ final class ChapterListViewModel: ObservableObject {
             bookTitle: detail.displayTitle,
             bookAuthor: detail.author,
             bookCoverURL: detail.cover,
+            bookCoverLocalPath: customCoverLocalPath,
             bookDetailURL: detail.url ?? ReadingDataHealth.detailURL(from: bookID),
             chapterListURL: chapterListURL,
             chapter: chapter,
@@ -731,6 +741,7 @@ final class ChapterListViewModel: ObservableObject {
             bookTitle: detail.displayTitle,
             bookAuthor: detail.author,
             bookCoverURL: detail.cover,
+            bookCoverLocalPath: customCoverLocalPath,
             bookDetailURL: detail.url ?? ReadingDataHealth.detailURL(from: bookID),
             chapter: chapter,
             chapters: chapters,

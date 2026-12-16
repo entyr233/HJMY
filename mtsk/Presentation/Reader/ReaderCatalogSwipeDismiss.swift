@@ -97,10 +97,13 @@ struct ReaderCatalogSwipeDismissContainer<Content: View>: View {
                         startPoint: .leading,
                         endPoint: .trailing
                     )
-                    .frame(width: 16, height: proxy.size.height)
+                    // 只固定宽度，高度由外层铺满安全区的 frame 决定。这里原本写死
+                    // proxy.size.height（安全区高度），外层又忽略了安全区，渐变会被
+                    // 垂直居中，顶部状态栏和底部 Home 指示条处各缺一截。
+                    .frame(width: 16)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .offset(x: dragOffset - 16)
-                    .ignoresSafeArea()
+                    .ignoresSafeArea(edges: .vertical)
                     .allowsHitTesting(false)
                 }
 

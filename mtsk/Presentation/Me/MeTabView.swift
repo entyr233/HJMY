@@ -2684,8 +2684,6 @@ private struct AppearanceSettingsSection: View {
     @AppStorage(AppHaptics.userDefaultsKey) private var hapticsEnabled = true
     @State private var isSwitching = false
     @State private var switchTask: Task<Void, Never>?
-    @State private var pendingThemeID: String?
-    @State private var showsConfirmation = false
     @State private var applyError: String?
     @State private var paywallFeature: PremiumFeature?
     /// 被付费拦下的主题：在付费页解锁后直接切过去。
@@ -2731,8 +2729,7 @@ private struct AppearanceSettingsSection: View {
                 get: { store.theme.id },
                 set: { selection in
                     guard selection != store.theme.id else { return }
-                    pendingThemeID = selection
-                    showsConfirmation = true
+                    switchTheme(to: selection)
                 }
             )) {
                 ForEach(options) { option in
@@ -2748,16 +2745,6 @@ private struct AppearanceSettingsSection: View {
                 guard let themeID = blockedThemeID else { return }
                 blockedThemeID = nil
                 switchTheme(to: themeID)
-            }
-            .alert("切换界面风格？", isPresented: $showsConfirmation) {
-                Button("取消", role: .cancel) { pendingThemeID = nil }
-                Button("切换") {
-                    guard let selection = pendingThemeID else { return }
-                    pendingThemeID = nil
-                    switchTheme(to: selection)
-                }
-            } message: {
-                Text("切换后界面会重新加载")
             }
             .alert("主题无法使用", isPresented: Binding(
                 get: { applyError != nil },
