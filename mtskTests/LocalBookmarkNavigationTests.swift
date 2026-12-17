@@ -65,7 +65,6 @@ private final class LocalBookmarkSpyHostDelegate: MTSKReaderEngineHostDelegate {
     func readerHost(_ host: MTSKReaderEngineHostViewController, didPerformSelectionAction context: ReaderSelectionActionContext) {}
     func readerHostDidRequestSwipeUpExit(_ host: MTSKReaderEngineHostViewController) {}
     func readerHost(_ host: MTSKReaderEngineHostViewController, didTriggerSwipeGesture direction: ReaderSwipeDirection, action: ReaderSwipeGestureAction) {}
-    func readerHost(_ host: MTSKReaderEngineHostViewController, didUpdateSwipeHint state: ReaderSwipeGestureHintState?) {}
 }
 
 private struct UnlockedLocalBookmarkBackupClient: PremiumStoreClient {

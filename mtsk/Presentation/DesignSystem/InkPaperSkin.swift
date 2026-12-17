@@ -269,9 +269,18 @@ extension View {
     /// 新版下把 List / Form 的系统分组底色换成纸色（iOS 16 才有这个开关；iOS 15 与经典保持原样）。
     @ViewBuilder
     func inkScrollBackground() -> some View {
-        if AppSkinLayout.active.listSurface.isInk, #available(iOS 16.0, *) {
-            self.scrollContentBackground(.hidden)
-                .background(InkPaper.canvas.ignoresSafeArea())
+        // iOS 16.0–16.3：List 的 scrollContentBackground(.hidden) 再叠加 ignoresSafeArea
+        // 背景会与根容器 GeometryReader 形成 AttributeGraph 布局依赖环，主线程卡死。
+        // 老系统上只隐藏系统分组底色，背景色交给上层 Canvas，不再叠加这一层。
+        if AppSkinLayout.active.listSurface.isInk {
+            if #available(iOS 17.0, *) {
+                self.scrollContentBackground(.hidden)
+                    .background(InkPaper.canvas.ignoresSafeArea())
+            } else if #available(iOS 16.0, *) {
+                self.scrollContentBackground(.hidden)
+            } else {
+                self
+            }
         } else {
             self
         }

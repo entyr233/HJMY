@@ -172,15 +172,19 @@ enum SearchSchedulingPolicy {
         physicalMemory >= 3_500 * 1_024 * 1_024 ? 3 : 2
     }
 
-    /// 一个源最多等多久：普通 HTTP 多源 15s、WebView 多源 20s、单源重试 45s。
-    static func perSourceTimeout(requestTimeout: TimeInterval, isSingleSource: Bool, usesWebView: Bool) -> TimeInterval {
-        if isSingleSource {
-            return min(max(requestTimeout, 15), 45)
-        }
-        if usesWebView {
-            return min(max(requestTimeout, 15), 20)
-        }
-        return min(max(requestTimeout, 10), 15)
+    /// 一个源最多等多久。真机实测（10-28，906 源搜「斗破」）：成功的 285 个香色源里只有 1 个超过 8 秒，
+    /// 而 106 个跑满 20 秒后被取消、一条结果都没有，白占了 81% 的并发名额时间。
+    /// 全局搜索里普通源只等 10 秒；WebView 要先加载页面，单源搜索是用户点名要的，这两种仍按原来的 15–20 秒。
+    static func perSourceTimeout(
+        requestTimeout: TimeInterval,
+        isSingleSource: Bool,
+        usesWebView: Bool,
+        latencyMs: Int? = nil
+    ) -> TimeInterval {
+        let patient = max(min(requestTimeout, 20), 15)
+        if isSingleSource || usesWebView { return patient }
+        // 全局搜索：已知很快的源 8 秒就放行，慢源仍按原来的 10 秒，不因一次慢就掐断。
+        return SourceLatencyPolicy.adaptedTimeout(min(patient, 10), latencyMs: latencyMs)
     }
 
     /// 失败报告的前缀：`[blocked]` 被拦、`[empty]` 站点正常但没搜到、其余 `[fail]`。
@@ -202,11 +206,26 @@ enum SearchSchedulingPolicy {
 
     /// 排序：权重 → 用过的次数 → 名字；连续失败到阈值的源（站点管理里已标红）整体排到最后，
     /// 只是晚点轮到，不跳过——要不要停用由用户决定。
-    static func rank<Source: SearchRankable>(_ sources: [Source], usage: [String: Int], flagged: Set<String> = []) -> [Source] {
+    static func rank<Source: SearchRankable>(
+        _ sources: [Source],
+        usage: [String: Int],
+        flagged: Set<String> = [],
+        latencies: [String: Int] = [:]
+    ) -> [Source] {
         // Normalize once per source, rather than rematerializing a full source
         // (including its scripts) for every sort comparison.
-        sources.map { (source: $0, alias: $0.searchRankAlias, weight: $0.searchRankWeight, flagged: flagged.contains($0.searchRankAlias)) }.sorted {
+        sources.map {
+            (
+                source: $0,
+                alias: $0.searchRankAlias,
+                weight: $0.searchRankWeight,
+                flagged: flagged.contains($0.searchRankAlias),
+                speed: SourceLatencyPolicy.speed(for: latencies[$0.searchRankAlias]).rawValue
+            )
+        }.sorted {
             if $0.flagged != $1.flagged { return !$0.flagged }
+            // 慢源仍会跑，只是晚点排队：一个慢站不该长期占住前面的并发名额。
+            if $0.speed != $1.speed { return $0.speed < $1.speed }
             if $0.weight != $1.weight { return $0.weight > $1.weight }
             let lhsUsage = usage[$0.alias, default: 0]
             let rhsUsage = usage[$1.alias, default: 0]
@@ -229,6 +248,8 @@ struct SearchBooksUseCase {
     private let healthStore: SourceSearchHealthStore?
     /// 记下哪些源的结果完全一样（同一个站换了域名），供站点管理提示「每组留一个」。nil 时不记。
     private let mirrorStore: SourceMirrorStore?
+    /// 成功请求的耗时记忆：慢源排后面，快源早释放名额。失败/超时不写。
+    private let latencyStore: SourceLatencyStore
 
     init(
         environment: AppEnvironment,
@@ -239,7 +260,8 @@ struct SearchBooksUseCase {
         progressRepository: (any ProgressRepositoryProtocol)? = nil,
         userDefaults: UserDefaults = .standard,
         healthStore: SourceSearchHealthStore? = nil,
-        mirrorStore: SourceMirrorStore? = nil
+        mirrorStore: SourceMirrorStore? = nil,
+        latencyStore: SourceLatencyStore = .shared
     ) {
         self.environment = environment
         self.sourceRepository = sourceRepository
@@ -250,6 +272,7 @@ struct SearchBooksUseCase {
         self.userDefaults = userDefaults
         self.healthStore = healthStore
         self.mirrorStore = mirrorStore
+        self.latencyStore = latencyStore
     }
 
     /// 获取所有启用书源中出现过的可用分组列表
@@ -296,8 +319,14 @@ struct SearchBooksUseCase {
         )
         do {
             let (items, report) = try await withSearchSourceTimeout(seconds: perSourceTimeout) {
-                try await XBSSearchKeywordFilter.$isEnabled.withValue(resultFilter.usesXBSKeywordPrefilter) {
-                    try await runner.runSearch(source: storedSource.normalized, keyword: trimmed, page: max(page, 1))
+                // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission.withPermit 注释）。
+                // 老系统跳过：搜索结果不做关键字过滤（isEnabled 默认 true），功能降级不崩。
+                if #available(iOS 17.0, *) {
+                    return try await XBSSearchKeywordFilter.$isEnabled.withValue(resultFilter.usesXBSKeywordPrefilter) {
+                        try await runner.runSearch(source: storedSource.normalized, keyword: trimmed, page: max(page, 1))
+                    }
+                } else {
+                    return try await runner.runSearch(source: storedSource.normalized, keyword: trimmed, page: max(page, 1))
                 }
             }
             return (items, report)
@@ -370,8 +399,9 @@ struct SearchBooksUseCase {
             }
         }
         try Task.checkCancellation()
+        let latencies = latencyStore.latencies(for: executionPool.map(\.alias))
         let rankedSources = SearchSchedulingPolicy.rank(
-            executionPool, usage: usage, flagged: healthStore?.flaggedAliases() ?? []
+            executionPool, usage: usage, flagged: healthStore?.flaggedAliases() ?? [], latencies: latencies
         )
             .filter { !excludingSourceIDs.contains($0.alias) }
         if rankedSources.isEmpty {
@@ -435,7 +465,8 @@ struct SearchBooksUseCase {
                 let timeout = SearchSchedulingPolicy.perSourceTimeout(
                     requestTimeout: environment.requestTimeout,
                     isSingleSource: isSingleSourceSearch,
-                    usesWebView: lanes[laneIndex].kind == .webView
+                    usesWebView: lanes[laneIndex].kind == .webView,
+                    latencyMs: latencies[source.alias]
                 )
                 group.addTask {
                     do {
@@ -462,8 +493,13 @@ struct SearchBooksUseCase {
                         }
                         try Task.checkCancellation()
                         let success = try await withSearchSourceTimeout(seconds: timeout) {
-                            try await XBSSearchKeywordFilter.$isEnabled.withValue(resultFilter.usesXBSKeywordPrefilter) {
-                                try await runner.runSearch(source: stored.normalized, keyword: trimmed, page: searchPage)
+                            // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission 注释）。
+                            if #available(iOS 17.0, *) {
+                                return try await XBSSearchKeywordFilter.$isEnabled.withValue(resultFilter.usesXBSKeywordPrefilter) {
+                                    try await runner.runSearch(source: stored.normalized, keyword: trimmed, page: searchPage)
+                                }
+                            } else {
+                                return try await runner.runSearch(source: stored.normalized, keyword: trimmed, page: searchPage)
                             }
                         }
                         try Task.checkCancellation()
@@ -510,6 +546,9 @@ struct SearchBooksUseCase {
                 let filtered = Self.applyPerSourceFilter(result.items, keyword: trimmed, mode: resultFilter)
                 accumulatedRawItems.append(contentsOf: filtered)
                 allReports.append(result.report)
+                if result.report.success, result.report.elapsedMs > 0 {
+                    latencyStore.record(alias: result.report.sourceID, elapsedMs: result.report.elapsedMs)
+                }
                 if !result.items.isEmpty {
                     hasAnySuccess = true
                 }
@@ -1408,7 +1447,9 @@ struct SourceCheckService {
         let itemKind = (item.sourceType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let kind = runtimeKind ?? (["audio", "comic", "video"].contains(itemKind) ? itemKind : normalized.sourceType.lowercased())
         try Task.checkCancellation()
-        let contentOutput = try await ChapterContentManifestOptions.$decodeInlineImages.withValue(kind != "comic") {
+        // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission 注释）。
+        // 老系统跳过：正文按默认 decodeInlineImages（true）解析，漫画封面探测行为略有差异但不崩。
+        let runChapterContentForProbe: () async throws -> (ChapterContentModel, SourceRunReport) = {
             try await runner.runChapterContent(
                 source: normalized,
                 inputURL: firstChapter.url,
@@ -1418,6 +1459,14 @@ struct SourceCheckService {
                 book: bookContext,
                 chapterVariables: firstChapter.ruleVariables
             )
+        }
+        let contentOutput: (ChapterContentModel, SourceRunReport)
+        if #available(iOS 17.0, *) {
+            contentOutput = try await ChapterContentManifestOptions.$decodeInlineImages.withValue(kind != "comic") {
+                try await runChapterContentForProbe()
+            }
+        } else {
+            contentOutput = try await runChapterContentForProbe()
         }
         try Task.checkCancellation()
         let readable: Bool

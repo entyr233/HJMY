@@ -19,17 +19,9 @@ struct DengxiaPaperPanel: View {
     }
 
     @ObservedObject private var library = ReaderAppearanceLibrary.shared
-    @Environment(\.colorScheme) private var colorScheme
     @State private var tab: Tab?
     @State private var showsImportChoices = false
-    @State private var pendingImportChoice: PendingImportChoice?
     @State private var importTarget: ReaderAppearanceImportTarget = .image
-
-    private enum PendingImportChoice {
-        case photo
-        case imageFile
-        case themeFile
-    }
     @State private var importingFile = false
     @State private var importingPhoto = false
     @State private var pickedPhoto: Result<Data, Error>?
@@ -53,13 +45,24 @@ struct DengxiaPaperPanel: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            AppSegmentedControl(
-                options: Tab.allCases.map { ($0, $0.rawValue) },
-                selection: Binding(get: { currentTab }, set: { tab = $0 }),
-                style: .readerChrome,
-                height: 34,
-                accessibilityIdentifier: "reader.dengxia.paperPanel.tabs"
-            )
+            HStack(spacing: 0) {
+                ForEach(Tab.allCases) { item in
+                    let on = item == currentTab
+                    Button { tab = item } label: {
+                        Text(item.rawValue)
+                            .appChromeFont(size: 13, weight: on ? .medium : .regular)
+                            .foregroundStyle(ReadingChromeStyle.onChrome(on ? 1 : 0.55))
+                            .frame(maxWidth: .infinity, minHeight: 30)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(on ? ReadingChromeStyle.onChrome(0.1) : .clear))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .padding(3)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(ReadingChromeStyle.onChrome(0.05)))
 
             if let scopeNotice, !scopeNotice.isEmpty {
                 Text(scopeNotice)
@@ -95,41 +98,11 @@ struct DengxiaPaperPanel: View {
         .padding(.vertical, 14)
         .disabled(busy)
         .accessibilityIdentifier("reader.dengxia.paperPanel")
-        .sheet(isPresented: $showsImportChoices, onDismiss: runPendingImportChoice) {
-            ReaderActionChoiceSheet(
-                title: "添加自定义背景或主题",
-                options: [
-                    ReaderActionChoiceOption(
-                        id: "importPhoto",
-                        title: "从相册选择图片",
-                        systemImage: "photo.on.rectangle",
-                        action: {
-                            pendingImportChoice = .photo
-                            showsImportChoices = false
-                        }
-                    ),
-                    ReaderActionChoiceOption(
-                        id: "importImageFile",
-                        title: "从文件选择图片",
-                        systemImage: "doc",
-                        action: {
-                            pendingImportChoice = .imageFile
-                            showsImportChoices = false
-                        }
-                    ),
-                    ReaderActionChoiceOption(
-                        id: "importXMSTheme",
-                        title: "导入 XMS 主题",
-                        systemImage: "paintpalette",
-                        action: {
-                            pendingImportChoice = .themeFile
-                            showsImportChoices = false
-                        }
-                    )
-                ],
-                onCancel: { showsImportChoices = false }
-            )
-            .preferredColorScheme(colorScheme)
+        .confirmationDialog("添加自定义背景或主题", isPresented: $showsImportChoices, titleVisibility: .visible) {
+            Button("从相册选择图片") { beginPhotoImport() }
+            Button("从文件选择图片") { beginFileImport(.image) }
+            Button("导入 XMS 主题") { beginFileImport(.theme) }
+            Button("取消", role: .cancel) {}
         }
         .fileImporter(isPresented: $importingFile, allowedContentTypes: importTarget.contentTypes) { result in
             let target = importTarget
@@ -156,7 +129,6 @@ struct DengxiaPaperPanel: View {
                 pickedPhoto = result
                 importingPhoto = false
             }
-            .preferredColorScheme(colorScheme)
         }
         .premiumPaywallSheet(feature: $paywallFeature)
         .alert(
@@ -308,19 +280,6 @@ struct DengxiaPaperPanel: View {
             } catch {
                 onError?(error.localizedDescription)
             }
-        }
-    }
-
-    private func runPendingImportChoice() {
-        guard let choice = pendingImportChoice else { return }
-        pendingImportChoice = nil
-        switch choice {
-        case .photo:
-            beginPhotoImport()
-        case .imageFile:
-            beginFileImport(.image)
-        case .themeFile:
-            beginFileImport(.theme)
         }
     }
 

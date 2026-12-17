@@ -10,7 +10,7 @@ struct BookshelfDragValue {
 /// SwiftUI drag has begun is too late to give a ScrollView its pan back.
 struct BookshelfHorizontalDrag: ViewModifier {
     /// iOS 18 以下走 SwiftUI DragGesture：外层 ScrollView 接管时它会被取消且不调 onEnded，
-    /// 调用方靠这个 GestureState 回落到 false 来兜底归位（见 RootView / BookshelfSwipeRow）。
+    /// RootView 靠这个 GestureState 回落到 false 来兜底归位。
     let isActive: GestureState<Bool>
     let canBegin: (CGSize) -> Bool
     let onChanged: (BookshelfDragValue) -> Void

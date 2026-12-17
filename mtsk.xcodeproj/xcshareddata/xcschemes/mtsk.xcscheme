@@ -41,6 +41,17 @@
                ReferencedContainer = "container:mtsk.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "793909432F6C0C38006963D9"
+               BuildableName = "mtskUITests.xctest"
+               BlueprintName = "mtskUITests"
+               ReferencedContainer = "container:mtsk.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

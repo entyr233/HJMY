@@ -280,11 +280,9 @@ struct ReaderSelectionMenuEditorView: View {
         List {
             Section {
                 VStack(spacing: 12) {
-                    AppSegmentedControl(
+                    InkSegmentedControl(
                         options: PreviewMode.allCases.map { ($0, $0.title) },
                         selection: $previewMode,
-                        style: .surface,
-                        height: 32,
                         accessibilityIdentifier: "reader.selectionMenu.previewMode"
                     )
 

@@ -167,6 +167,29 @@ final class LocalEPUBFilterAnchorTests: XCTestCase {
         )
     }
 
+    func testProgressUsesSourceCoordinatesWhenFilterRulesChange() {
+        let raw = "👋开头广告。保留的句子。尾巴"
+        let phrase = "保留的句子"
+        let rawRange = (raw as NSString).range(of: phrase)
+        let removal = ReaderFilterRule(name: "去广告", pattern: "广告。", replacement: "",
+                                      isRegex: false, isEnabled: true, scopeTitle: false, scopeContent: true)
+        let shorter = ReaderContentFilter(config: ReaderFilterConfig(rules: [removal]))
+            .apply(to: raw, mappingAnchors: [:])
+        let inserted = ReaderFilterRule(name: "添加段首", pattern: "^", replacement: "序章：",
+                                       isRegex: true, isEnabled: true, scopeTitle: false, scopeContent: true)
+        let longer = ReaderContentFilter(config: ReaderFilterConfig(rules: [inserted]))
+            .apply(to: raw, mappingAnchors: [:])
+
+        let visibleRange = (shorter.text as NSString).range(of: phrase)
+        XCTAssertNotEqual(rawRange.location, visibleRange.location)
+        let savedRange = shorter.sourceRange(forDisplayRange: visibleRange)
+        XCTAssertEqual(savedRange, rawRange)
+        XCTAssertEqual(shorter.displayRange(forSourceRange: savedRange), visibleRange)
+        XCTAssertEqual(longer.displayRange(forSourceRange: savedRange), (longer.text as NSString).range(of: phrase))
+        XCTAssertEqual(longer.sourceRange(forDisplayRange: NSRange(location: 0, length: 3)).length, 0)
+        XCTAssertEqual(shorter.sourceOffset(forDisplayOffset: shorter.displayOffset(forSourceOffset: raw.utf16.count)), raw.utf16.count)
+    }
+
     func testAnchorMappingHandlesMultipleRulesPunctuationAndDeletedAnchorSpan() {
         let rawText = "前缀。AD_ONE[待删]主体内容，这里有#目标点。尾部文字"
         let targetLocation = (rawText as NSString).range(of: "目标点").location

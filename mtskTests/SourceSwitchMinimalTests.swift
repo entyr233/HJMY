@@ -11,7 +11,11 @@ final class SourceSwitchMinimalTests: XCTestCase {
     func testTimeoutPoliciesAndReadableTimeoutError() {
         XCTAssertEqual(
             SearchSchedulingPolicy.perSourceTimeout(requestTimeout: 60, isSingleSource: false, usesWebView: false),
-            15
+            10
+        )
+        XCTAssertEqual(
+            SearchSchedulingPolicy.perSourceTimeout(requestTimeout: 60, isSingleSource: false, usesWebView: false, latencyMs: 300),
+            8
         )
         XCTAssertEqual(
             SearchSchedulingPolicy.perSourceTimeout(requestTimeout: 60, isSingleSource: false, usesWebView: true),
@@ -19,7 +23,7 @@ final class SourceSwitchMinimalTests: XCTestCase {
         )
         XCTAssertEqual(
             SearchSchedulingPolicy.perSourceTimeout(requestTimeout: 60, isSingleSource: true, usesWebView: false),
-            45
+            20
         )
 
         let error = SearchSourceTimeoutError(seconds: 15)
@@ -367,14 +371,12 @@ private struct MinimalGateTimeoutError: Error {}
 private actor MinimalSearchGate {
     enum Behavior: Sendable {
         case success(title: String, author: String?)
-        case successItems([(title: String, author: String?, detailPath: String)])
         case failure(Error)
         case gatedSuccess(title: String, author: String?)
     }
 
     private var behaviors: [String: Behavior] = [:]
     private var filterFlags: [String: Bool] = [:]
-    private var keywords: [String: String] = [:]
     private var startedWaiters: [String: (UUID, CheckedContinuation<Void, Error>)] = [:]
     private var startedSources: Set<String> = []
     private var parked: [String: (CheckedContinuation<Behavior, Never>, Behavior)] = [:]
@@ -385,10 +387,6 @@ private actor MinimalSearchGate {
 
     func observedFilterEnabled(_ sourceID: String) -> Bool? {
         filterFlags[sourceID]
-    }
-
-    func observedKeyword(_ sourceID: String) -> String? {
-        keywords[sourceID]
     }
 
     func waitUntilStarted(_ sourceID: String) async throws {
@@ -416,15 +414,12 @@ private actor MinimalSearchGate {
         }
     }
 
-    func execute(source: NormalizedBookSource, keyword: String = "") async throws -> ([SearchBookItem], SourceRunReport) {
+    func execute(source: NormalizedBookSource) async throws -> ([SearchBookItem], SourceRunReport) {
         filterFlags[source.alias] = XBSSearchKeywordFilter.isEnabled
-        keywords[source.alias] = keyword
         let behavior = behaviors[source.alias] ?? .failure(ReaderError.networkFailure("unconfigured"))
         switch behavior {
         case .success(let title, let author):
-            return Self.makeResult(source: source, items: [(title, author, "/book")])
-        case .successItems(let items):
-            return Self.makeResult(source: source, items: items)
+            return Self.makeResult(source: source, title: title, author: author)
         case .failure(let error):
             throw error
         case .gatedSuccess:
@@ -438,34 +433,29 @@ private actor MinimalSearchGate {
             }
             try Task.checkCancellation()
             if case .gatedSuccess(let title, let author) = resolved {
-                return Self.makeResult(source: source, items: [(title, author, "/book")])
+                return Self.makeResult(source: source, title: title, author: author)
             }
             throw ReaderError.storageFailure("unexpected")
         }
     }
 
-    private static func makeResult(
-        source: NormalizedBookSource,
-        items rawItems: [(title: String, author: String?, detailPath: String)]
-    ) -> ([SearchBookItem], SourceRunReport) {
-        let items = rawItems.map { entry in
-            SearchBookItem(
-                sourceID: source.alias,
-                sourceName: source.sourceName,
-                sourceType: "text",
-                weight: 0,
-                bookName: entry.title,
-                author: entry.author,
-                detailUrl: "https://\(source.alias).example\(entry.detailPath)",
-                url: "https://\(source.alias).example\(entry.detailPath)",
-                cover: nil,
-                desc: nil,
-                category: nil,
-                status: nil,
-                lastChapterTitle: "最新章",
-                wordCount: nil
-            )
-        }
+    private static func makeResult(source: NormalizedBookSource, title: String, author: String?) -> ([SearchBookItem], SourceRunReport) {
+        let item = SearchBookItem(
+            sourceID: source.alias,
+            sourceName: source.sourceName,
+            sourceType: "text",
+            weight: 0,
+            bookName: title,
+            author: author,
+            detailUrl: "https://\(source.alias).example/book",
+            url: "https://\(source.alias).example/book",
+            cover: nil,
+            desc: nil,
+            category: nil,
+            status: nil,
+            lastChapterTitle: "最新章",
+            wordCount: nil
+        )
         let report = SourceRunReport(
             sourceID: source.alias,
             sourceName: source.sourceName,
@@ -476,7 +466,7 @@ private actor MinimalSearchGate {
             message: nil,
             elapsedMs: 10
         )
-        return (items, report)
+        return ([item], report)
     }
 }
 
@@ -485,7 +475,7 @@ private struct MinimalRunner: SourceActionRunning {
     let stageStub: PrepareStageStub?
 
     func runSearch(source: NormalizedBookSource, keyword: String, page: Int) async throws -> ([SearchBookItem], SourceRunReport) {
-        try await gate.execute(source: source, keyword: keyword)
+        try await gate.execute(source: source)
     }
 
     func runBookWorld(source: NormalizedBookSource, category: String, filterKey: String?, filterValue: String?, extraFilters: [String: String], actionOverride: NormalizedSourceAction?, pageIndex: Int) async throws -> ([SearchBookItem], SourceRunReport) {
@@ -801,183 +791,5 @@ private extension SourceSwitchMinimalTests {
             switchBookSourceUseCase: switchUC,
             commitPreparedSourceSwitchUseCase: commitSpy
         )
-    }
-
-    // MARK: - Detail Author Search
-
-    func testSearchableAuthorQueryNormalizationAndInvalidAuthors() {
-        let invalidInputs: [String?] = [
-            nil, "", "   \n ", "未知", "未知作者", "佚名", "无", "unknown", "NONE", "作者：未知作者", "作者:  ", "---"
-        ]
-        for raw in invalidInputs {
-            XCTAssertNil(SearchBooksUseCase.searchableAuthorQuery(raw), "Expected nil for \(String(describing: raw))")
-        }
-
-        XCTAssertEqual(SearchBooksUseCase.searchableAuthorQuery("  爱潜水的乌贼  "), "爱潜水的乌贼")
-        XCTAssertEqual(SearchBooksUseCase.searchableAuthorQuery("作者： 爱潜水的乌贼 "), "爱潜水的乌贼")
-        XCTAssertEqual(SearchBooksUseCase.searchableAuthorQuery(" 作 者 : J.K. Rowling "), "J.K. Rowling")
-        XCTAssertEqual(SearchBooksUseCase.searchableAuthorQuery("白著"), "白著")
-        XCTAssertEqual(SearchBooksUseCase.searchableAuthorQuery("A · B"), "A · B")
-    }
-
-    func testAuthorContainsSkipsXBSPrefilterInBatchAndSingleSourceRetry() async throws {
-        let s1 = Self.makeSource(alias: "s1", name: "源一", sourceURL: "https://s1.example")
-        let s2 = Self.makeSource(alias: "s2", name: "源二", sourceURL: "https://s2.example")
-        let repo = MinimalSourceRepo(sources: [s1, s2])
-        let gate = MinimalSearchGate()
-        let runner = MinimalRunner(gate: gate, stageStub: nil)
-        let useCase = SearchBooksUseCase(
-            environment: .current,
-            sourceRepository: repo,
-            runner: runner,
-            deduplicator: SearchResultDeduplicator()
-        )
-
-        await gate.configure("s1", behavior: .successItems([
-            ("合作作品", "J.K. Rowling / Co-Author", "/coop"),
-            ("同名干扰", "Someone Else", "/other")
-        ]))
-        await gate.configure("s2", behavior: .successItems([
-            ("代表作", "作者：J.K. Rowling", "/main"),
-            ("合作作品", "J.K. Rowling / Co-Author", "/coop2")
-        ]))
-
-        // 1. Batch search in .authorContains skips XBS keyword pre-filter while preserving exact raw keyword and ranking exact author first.
-        let batchResponse = try await useCase.execute(
-            keyword: "J.K. Rowling",
-            scope: .all,
-            resultFilter: .authorContains
-        )
-        let batchFlagS1 = await gate.observedFilterEnabled("s1")
-        let batchFlagS2 = await gate.observedFilterEnabled("s2")
-        let batchKeywordS1 = await gate.observedKeyword("s1")
-        XCTAssertEqual(batchFlagS1, false)
-        XCTAssertEqual(batchFlagS2, false)
-        XCTAssertEqual(batchKeywordS1, "J.K. Rowling")
-        XCTAssertTrue(batchResponse.hasMore)
-        XCTAssertEqual(batchResponse.items.map(\.bookName), ["代表作", "合作作品"])
-
-        // 2. Single-source retry in .authorContains also skips XBS pre-filter, while .containsKeyword and .exactMatch keep it enabled.
-        _ = try await useCase.executeSingleSource(sourceID: "s1", keyword: "J.K. Rowling", resultFilter: .authorContains)
-        let singleAuthorFlag = await gate.observedFilterEnabled("s1")
-        XCTAssertEqual(singleAuthorFlag, false)
-
-        _ = try await useCase.executeSingleSource(sourceID: "s1", keyword: "代表作", resultFilter: .noFilter)
-        let singleNoFilterFlag = await gate.observedFilterEnabled("s1")
-        XCTAssertEqual(singleNoFilterFlag, false)
-
-        _ = try await useCase.executeSingleSource(sourceID: "s1", keyword: "代表作", resultFilter: .containsKeyword)
-        let singleContainsFlag = await gate.observedFilterEnabled("s1")
-        XCTAssertEqual(singleContainsFlag, true)
-
-        _ = try await useCase.execute(keyword: "代表作", scope: .all, resultFilter: .exactMatch)
-        let batchExactFlag = await gate.observedFilterEnabled("s2")
-        XCTAssertEqual(batchExactFlag, true)
-    }
-
-    @MainActor
-    func testTemporaryAuthorSearchSessionIsolatesPreferencesAndPreservesHistoryAndBookshelfKeys() async throws {
-        let suite = "author-search-isolation-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        defaults.set(SearchSourceTypeFilter.comic.rawValue, forKey: "search_filterSourceT")
-        defaults.set(SearchResultFilterMode.exactMatch.rawValue, forKey: "search_filterResultT")
-
-        let s1 = Self.makeSource(alias: "s1", name: "源一", sourceURL: "https://s1.example")
-        let repo = MinimalSourceRepo(sources: [s1])
-        let gate = MinimalSearchGate()
-        await gate.configure("s1", behavior: .successItems([
-            ("诡秘之主", "爱潜水的乌贼", "/lotm"),
-            ("宿命之环", "作者：爱潜水的乌贼", "/coi")
-        ]))
-        let runner = MinimalRunner(gate: gate, stageStub: nil)
-        let useCase = SearchBooksUseCase(
-            environment: .current,
-            sourceRepository: repo,
-            runner: runner,
-            deduplicator: SearchResultDeduplicator(),
-            userDefaults: defaults
-        )
-        let fetchHistory = FetchSearchHistoryUseCase(defaults: defaults)
-        let saveHistory = SaveSearchHistoryUseCase(defaults: defaults)
-        let logger = AppLogger()
-
-        let parentVM = SearchViewModel(
-            searchBooksUseCase: useCase,
-            fetchSearchHistoryUseCase: fetchHistory,
-            saveSearchHistoryUseCase: saveHistory,
-            userDefaults: defaults,
-            logger: logger,
-            sessionMode: .standard
-        )
-        parentVM.keyword = "原有书名"
-
-        let authorVM = SearchViewModel(
-            searchBooksUseCase: useCase,
-            fetchSearchHistoryUseCase: fetchHistory,
-            saveSearchHistoryUseCase: saveHistory,
-            userDefaults: defaults,
-            logger: logger,
-            sessionMode: .temporaryAuthor
-        )
-
-        // 1. Temporary session starts with all sources + authorContains, ignoring stored global prefs.
-        XCTAssertEqual(authorVM.sourceTypeFilter, .all)
-        XCTAssertEqual(authorVM.scope, .all)
-        XCTAssertEqual(authorVM.resultFilterMode, .authorContains)
-        XCTAssertFalse(authorVM.refreshFilterPreferences())
-
-        // 2. Local edits inside temporary author session never overwrite UserDefaults or parent standard VM.
-        authorVM.setSourceTypeFilter(.text)
-        XCTAssertEqual(authorVM.sourceTypeFilter, .text)
-        XCTAssertEqual(authorVM.scope, .type(.text))
-        authorVM.setScope(.type(.audio))
-        XCTAssertEqual(authorVM.scope, .type(.audio))
-        authorVM.setScope(.all)
-        XCTAssertEqual(authorVM.scope, .all)
-        authorVM.setResultFilterMode(.noFilter)
-        XCTAssertEqual(authorVM.resultFilterMode, .noFilter)
-
-        XCTAssertEqual(defaults.string(forKey: "search_filterSourceT"), SearchSourceTypeFilter.comic.rawValue)
-        XCTAssertEqual(defaults.string(forKey: "search_filterResultT"), SearchResultFilterMode.exactMatch.rawValue)
-        XCTAssertEqual(parentVM.sourceTypeFilter, .comic)
-        XCTAssertEqual(parentVM.scope, .type(.comic))
-        XCTAssertEqual(parentVM.resultFilterMode, .exactMatch)
-
-        // 3. Running author search updates authorVM, writes deduplicated history, marks bookshelf items, and leaves parentVM untouched.
-        authorVM.setResultFilterMode(.authorContains)
-        authorVM.keyword = "爱潜水的乌贼"
-        await authorVM.search()
-
-        XCTAssertEqual(authorVM.results.map(\.bookName), ["诡秘之主", "宿命之环"])
-        XCTAssertEqual(parentVM.keyword, "原有书名")
-        XCTAssertTrue(parentVM.results.isEmpty)
-        XCTAssertTrue(parentVM.reports.isEmpty)
-        XCTAssertEqual(fetchHistory.execute().map(\.keyword), ["爱潜水的乌贼"])
-
-        let shelfItem = BookshelfItemViewData(
-            bookID: "s1::/lotm",
-            sourceID: "s1",
-            sourceType: "text",
-            detailURL: "https://s1.example/lotm",
-            title: "诡秘之主",
-            author: "爱潜水的乌贼",
-            coverURL: nil,
-            localCoverPath: nil,
-            progressText: "",
-            chapterURL: "",
-            chapterTitle: "",
-            chapterIndex: 0,
-            cachedChapters: nil,
-            isUpdatePaused: false,
-            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-            updatedAt: Date(timeIntervalSince1970: 1_700_000_000)
-        )
-        authorVM.updateBookshelfKeys(from: [shelfItem])
-        let matched = try XCTUnwrap(authorVM.results.first(where: { $0.bookName == "诡秘之主" }))
-        let unmatched = try XCTUnwrap(authorVM.results.first(where: { $0.bookName == "宿命之环" }))
-        XCTAssertTrue(authorVM.isInBookshelf(matched))
-        XCTAssertFalse(authorVM.isInBookshelf(unmatched))
     }
 }

@@ -258,7 +258,8 @@ func makeAlternativeSources(
     preferredAuthor: String?,
     requireAuthorMatch: Bool = true,
     responseTimes: [String: Int] = [:],
-    scoreStore: SourceScoreStore = .shared
+    scoreStore: SourceScoreStore = .shared,
+    latencyStore: SourceLatencyStore = .shared
 ) -> [AlternativeSource] {
     // 对标 legado ChangeBookSourceViewModel: name == name && (!checkAuthor || author.contains(author))。
     // 书名只允许在去掉「（精校版）」之类括号注释后全等；不再接受互相包含或仅作者相同。
@@ -323,7 +324,8 @@ func makeAlternativeSources(
             matchScore: candidate.titleScore + candidate.authorScore,
             lastChapterTitle: trimmedNonEmptyString(candidate.item.lastChapterTitle),
             wordCount: trimmedNonEmptyString(candidate.item.wordCount),
-            respondTimeMs: responseTimes[candidate.item.sourceID],
+            respondTimeMs: responseTimes[candidate.item.sourceID]
+                ?? latencyStore.latencyMs(for: candidate.item.sourceID),
             bookName: candidate.item.bookName,
             author: trimmedNonEmptyString(candidate.item.author),
             bookScore: scoreStore.bookScore(
@@ -342,13 +344,22 @@ func makeAlternativeSources(
     return sortedAlternativeSources(output)
 }
 
-/// 换源候选排序（移植 Legado ChangeBookSourceViewModel 的比较器）：
-/// 书评分 → 书源总分 → 匹配度 → 书源权重 → 书源名。
+/// 换源候选排序（移植 Legado ChangeBookSourceViewModel 的比较器，并补上慢源适配）：
+/// 书评分 → 书源总分 → 匹配度 → 响应快慢 → 响应耗时 → 书源权重 → 书源名。
+///
+/// 用户的「好源」评分仍然最高优先；同样好、同样匹配的候选之间，加载快的排前面。
+/// 没有耗时数据的源按「正常」处理，不会因为刚启动就被压到末尾。
 func sortedAlternativeSources(_ sources: [AlternativeSource]) -> [AlternativeSource] {
     sources.sorted { lhs, rhs in
         if lhs.bookScore != rhs.bookScore { return lhs.bookScore > rhs.bookScore }
         if lhs.sourceScore != rhs.sourceScore { return lhs.sourceScore > rhs.sourceScore }
         if lhs.matchScore != rhs.matchScore { return lhs.matchScore > rhs.matchScore }
+        let lhsSpeed = SourceLatencyPolicy.speed(for: lhs.respondTimeMs).rawValue
+        let rhsSpeed = SourceLatencyPolicy.speed(for: rhs.respondTimeMs).rawValue
+        if lhsSpeed != rhsSpeed { return lhsSpeed < rhsSpeed }
+        if let lhsMs = lhs.respondTimeMs, let rhsMs = rhs.respondTimeMs, lhsMs != rhsMs {
+            return lhsMs < rhsMs
+        }
         if lhs.weight != rhs.weight { return lhs.weight > rhs.weight }
         return lhs.sourceName < rhs.sourceName
     }

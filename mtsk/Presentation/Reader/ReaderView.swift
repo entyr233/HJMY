@@ -210,9 +210,6 @@ private struct ReaderScreen: View {
     @State private var wallpaperActionTask: Task<Void, Never>?
     @State private var showsContentFilter = false
     @State private var showsTapZoneEditor = false
-    @State private var showsSelectionMenuEditor = false
-    @State private var swipeGestureHint: ReaderSwipeGestureHintState?
-    @State private var didFireSwipeThresholdHaptic = false
     private struct TypographyEditorSession: Identifiable {
         let id = UUID()
         let context: ReaderLivePreviewContext
@@ -220,8 +217,11 @@ private struct ReaderScreen: View {
         let anchorTextOffset: Int
     }
 
-    @State private var showsBookFanjianDialog = false
     @State private var typographyEditorSession: TypographyEditorSession?
+    @State private var showsSelectionMenuEditor = false
+    @State private var swipeGestureHint: ReaderSwipeGestureHintState?
+    @State private var didFireSwipeThresholdHaptic = false
+    @State private var showsBookFanjianDialog = false
     @AppStorage(ReaderLongPressSelectionPreference.storageKey) private var longPressSelectText = true
     /// 听书进度与当前阅读位置不在同一章时，让用户选从哪里听（参照 Kindle/Audible 的 Whispersync 做法）。
     @State private var readAloudPositionChoice: ReadAloudPositionChoice?
@@ -241,6 +241,7 @@ private struct ReaderScreen: View {
     @State private var cloudConsentApproved = false
     @State private var isShowingTTSConfigSheet = false
     @State private var listeningRequest: SpeechListeningRequest?
+    @State private var paibanSection: ReaderTypographySection = .body
     @State private var didRequestReaderExit = false
     @State private var bookshelfSaveError: String?
     @State private var currentPage = 0
@@ -896,7 +897,6 @@ private struct ReaderScreen: View {
                     }
                 )
             }
-            .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(item: $annotationController.activeNoteDraft) { draft in
             ReaderNoteEditorSheet(
@@ -954,13 +954,8 @@ private struct ReaderScreen: View {
             await updateConvertedPageWindowCandidates()
         }
         .onDisappear {
-            // 全屏排版编辑器弹出时会触发底层阅读页的 onDisappear，此时暂停计时但不终止阅读态或取消任务（自动阅读已在 openTypographyEditor 中暂停）。
-            guard typographyEditorSession == nil else {
-                if let handle = readingSessionHandle {
-                    ReadingSessionTracker.shared.pauseImmediately(handle)
-                }
-                return
-            }
+            // 全屏排版编辑器弹出时会触发底层阅读页的 onDisappear，此时不终止阅读态或取消任务（自动阅读已在 openTypographyEditor 中暂停）。
+            guard typographyEditorSession == nil else { return }
             autoReadSession.end()
             wallpaperActionTask?.cancel()
             exportTask?.cancel()
@@ -973,7 +968,7 @@ private struct ReaderScreen: View {
             progressCommitTask = nil
             if let handle = readingSessionHandle {
                 readingSessionHandle = nil
-                ReadingSessionTracker.shared.endImmediately(handle)
+                Task { await ReadingSessionTracker.shared.end(handle) }
             }
             pageWindowRecenterTask?.cancel()
             pageWindowRecenterTask = nil
@@ -1019,13 +1014,10 @@ private struct ReaderScreen: View {
             // 阅读统计 PR2：同一页面内换到另一本书（非换源），旧书的计时到此为止，新书重新计时。
             if let handle = readingSessionHandle {
                 readingSessionHandle = nil
-                ReadingSessionTracker.shared.endImmediately(handle)
+                Task { await ReadingSessionTracker.shared.end(handle) }
             }
             readingSessionHandle = ReadingSessionTracker.shared.begin(
-                bookID: newBookID,
-                bookTitle: viewModel.bookTitle,
-                mediaType: .text,
-                initiallyActive: scenePhase == .active && typographyEditorSession == nil
+                bookID: newBookID, bookTitle: viewModel.bookTitle, mediaType: .text
             )
         }
         .readerOnChange(of: viewModel.currentChapter.id) { _ in
@@ -1071,9 +1063,7 @@ private struct ReaderScreen: View {
             if phase != .active { autoReadSession.pause() }
             if phase == .active {
                 viewModel.resumeAutomaticChapterWork()
-                if typographyEditorSession == nil, let handle = readingSessionHandle {
-                    ReadingSessionTracker.shared.resume(handle)
-                }
+                if let handle = readingSessionHandle { ReadingSessionTracker.shared.resume(handle) }
                 return
             }
             if phase == .background {
@@ -1081,9 +1071,7 @@ private struct ReaderScreen: View {
                 sourceSwitchCancellationMessage = "已暂停换源，请返回后重新选择书源"
                 sourceSwitchTask?.cancel()
             }
-            if let handle = readingSessionHandle {
-                ReadingSessionTracker.shared.pauseImmediately(handle)
-            }
+            if let handle = readingSessionHandle { Task { await ReadingSessionTracker.shared.pause(handle) } }
             guard phase == .inactive || phase == .background else { return }
             logReaderEvent("scenePhase=\(phase.readerLogName) flushProgress+pausePrefetch page=\(currentPage + 1)/\(max(totalPages, 1))")
             viewModel.pauseAutomaticChapterWorkForBackground()
@@ -1132,16 +1120,9 @@ private struct ReaderScreen: View {
             brightnessController.activate(scenePhase: scenePhase)
             syncBookmarkState()
             viewModel.startAutoSave(intervalSeconds: 30)
-            if let handle = readingSessionHandle {
-                if scenePhase == .active {
-                    ReadingSessionTracker.shared.resume(handle)
-                }
-            } else {
+            if readingSessionHandle == nil {
                 readingSessionHandle = ReadingSessionTracker.shared.begin(
-                    bookID: viewModel.bookID,
-                    bookTitle: viewModel.bookTitle,
-                    mediaType: .text,
-                    initiallyActive: scenePhase == .active
+                    bookID: viewModel.bookID, bookTitle: viewModel.bookTitle, mediaType: .text
                 )
             }
             if readAloudTrackedBookID == nil { readAloudTrackedBookID = viewModel.bookID }
@@ -1255,9 +1236,6 @@ private struct ReaderScreen: View {
         }
         #if canImport(UIKit)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            if let handle = readingSessionHandle {
-                ReadingSessionTracker.shared.pauseImmediately(handle)
-            }
             flushReaderProgressForLifecycle(reason: "willResignActive")
         }
         #endif
@@ -1339,9 +1317,8 @@ private struct ReaderScreen: View {
                         alignment: readerAlignment,
                         typography: readerTypography,
                         typesetStyle: readerPreferences.typesetStyle,
-                        dialogueHighlight: typographyEditorSession?.context.dialogueHighlight
-                            ?? readerPreferences.effectiveDialogueHighlight(
-                                for: viewModel.bookID, allowed: allowsDialogueHighlight),
+                        dialogueHighlight: readerPreferences.effectiveDialogueHighlight(
+                            for: viewModel.bookID, allowed: allowsDialogueHighlight),
                         pageTurnAnimationEnabled: readerPreferences.pageTurnAnimationEnabled,
                         pageInfoVisibility: pageInfoVisibility,
                         pageInfoSnapshot: pageInfoSnapshot,

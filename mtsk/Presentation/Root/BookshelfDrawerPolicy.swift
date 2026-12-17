@@ -46,22 +46,6 @@ enum BookshelfDrawerPolicy {
         return .horizontal
     }
 
-    static func classifyRowSwipe(
-        isRevealed: Bool,
-        hasAnyRevealed: Bool,
-        translation: CGSize,
-        isDrawerActive: Bool
-    ) -> AxisDecision {
-        if isDrawerActive { return .vertical }
-        let dx = translation.width
-        let dy = translation.height
-        guard hypot(dx, dy) >= classificationMinimumDistance else { return .undecided }
-        guard abs(dx) > abs(dy) * horizontalDominanceRatio else { return .vertical }
-        // 没有任何行展开时，从左往右滑归抽屉，书籍行直接忽略。
-        if !isRevealed && !hasAnyRevealed && dx > 0 { return .vertical }
-        return .horizontal
-    }
-
     static func target(width: CGFloat, start: CGFloat, translation: CGFloat, predicted: CGFloat) -> CGFloat {
         guard width > 0 else { return 0 }
         let current = min(max(start + translation, 0), width)

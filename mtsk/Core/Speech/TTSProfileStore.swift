@@ -41,6 +41,7 @@ final class TTSProfileStore: ObservableObject {
     private let archiveInstaller: VoicePackArchiveInstaller
     private let premiumGateProvider: @MainActor () -> PremiumGate?
     private let secureStore: any SecureCredentialStoring
+    private let consentStore: CloudTTSConsentStore
     private let officialServiceConfiguredProvider: @Sendable () -> Bool
     /// 快捷朗读在官方服务不可用时的运行时覆盖配置（不覆盖持久化 activeProfileID）。
     private var quickStartRuntimeProfile: TTSProviderProfile?
@@ -95,7 +96,7 @@ final class TTSProfileStore: ObservableObject {
 
     func resolvedRuntimeProfile(
         for candidate: TTSProviderProfile,
-        isConsentGranted: (TTSProviderProfile) -> Bool = { _ in true }
+        isConsentGranted: ((TTSProviderProfile) -> Bool)? = nil
     ) -> TTSProviderProfile {
         Self.resolveRuntimeProfile(
             candidate,
@@ -103,7 +104,7 @@ final class TTSProfileStore: ObservableObject {
             officialServiceConfigured: officialServiceConfiguredProvider(),
             allowsCustomThirdParty: SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()),
             secureStore: secureStore,
-            isConsentGranted: isConsentGranted
+            isConsentGranted: isConsentGranted ?? { [consentStore] in consentStore.isGranted(for: $0) }
         )
     }
 
@@ -220,6 +221,7 @@ final class TTSProfileStore: ObservableObject {
         archiveInstaller: VoicePackArchiveInstaller = .shared,
         premiumGateProvider: @escaping @MainActor () -> PremiumGate? = { PremiumGate.current },
         secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared,
+        consentStore: CloudTTSConsentStore = .shared,
         officialServiceConfiguredProvider: @escaping @Sendable () -> Bool = { OfficialReaderSpeechWebsite.isConfigured() }
     ) {
         self.defaults = defaults
@@ -227,6 +229,7 @@ final class TTSProfileStore: ObservableObject {
         self.archiveInstaller = archiveInstaller
         self.premiumGateProvider = premiumGateProvider
         self.secureStore = secureStore
+        self.consentStore = consentStore
         self.officialServiceConfiguredProvider = officialServiceConfiguredProvider
 
         var loaded: [TTSProviderProfile] = []
@@ -277,7 +280,8 @@ final class TTSProfileStore: ObservableObject {
             let fallback = Self.fallbackProfileWhenOfficialUnavailable(
                 in: loaded,
                 allowsCustomThirdParty: SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()),
-                secureStore: secureStore
+                secureStore: secureStore,
+                isConsentGranted: { consentStore.isGranted(for: $0) }
             )
             self.activeProfileID = fallback.id
         }
@@ -322,7 +326,7 @@ final class TTSProfileStore: ObservableObject {
         let restored = Self.migrateLegacySpeechSettingsIfNeeded(
             into: &updated,
             defaults: defaults,
-            secureStore: secureStore,
+            secureStore: KeychainCredentialStore.shared,
             restoredKeys: keys
         )
         suppressSessionSync = true
@@ -813,7 +817,8 @@ final class TTSProfileStore: ObservableObject {
             let fallback = Self.fallbackProfileWhenOfficialUnavailable(
                 in: profiles,
                 allowsCustomThirdParty: SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()),
-                secureStore: secureStore
+                secureStore: secureStore,
+                isConsentGranted: { consentStore.isGranted(for: $0) }
             )
             activeProfileID = fallback.id
         }

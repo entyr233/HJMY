@@ -93,22 +93,18 @@ struct ReadingStatsPage: View {
                     .appFont(size: 22, weight: .bold)
                     .foregroundStyle(InkPaper.ink)
                 Spacer(minLength: 8)
-                AppSegmentedControl(
+                InkSegmentedControl(
                     options: ReadingStatsViewModel.Period.allCases.map { ($0, $0.title) },
                     selection: periodBinding,
-                    style: .surface,
-                    height: 32,
                     accessibilityIdentifier: "readingStats.periodPicker"
                 )
                 .frame(width: 152)
             }
             .padding(.bottom, 4)
         } else {
-            AppSegmentedControl(
+            InkSegmentedControl(
                 options: ReadingStatsViewModel.Period.allCases.map { ($0, $0.title) },
                 selection: periodBinding,
-                style: .surface,
-                height: 34,
                 accessibilityIdentifier: "readingStats.periodPicker"
             )
             .padding(.bottom, 2)
@@ -352,11 +348,9 @@ struct ReadingStatsPage: View {
                     .appFont(size: 16, weight: .semibold)
                     .foregroundStyle(InkPaper.ink)
                 Spacer(minLength: 8)
-                AppSegmentedControl(
+                InkSegmentedControl(
                     options: ReadingStatsViewModel.DistributionMode.allCases.map { ($0, $0.title) },
                     selection: distributionBinding,
-                    style: .surface,
-                    height: 30,
                     accessibilityIdentifier: "readingStats.distributionPicker"
                 )
                 .frame(width: 112)

@@ -717,6 +717,46 @@ final class WebDAVBackupClientTests: XCTestCase {
         XCTAssertEqual(recorder.snapshot().first?.hasAuth, true)
     }
 
+    @MainActor
+    func testRestoringWebDAVAccountCannotClaimPreviousAccountsLegacyCredential() throws {
+        let name = "webdav-legacy-scope-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let endpoint = "https://dav.example.invalid/backup/"
+        defaults.set(endpoint, forKey: "webdav.endpoint")
+        defaults.set("original", forKey: "webdav.username")
+
+        try MeViewModel.applyBackupSettings(
+            [BackupSettingRecord(key: "webdav.username", kind: .string, value: "restored")],
+            userDefaults: defaults
+        )
+
+        XCTAssertEqual(defaults.string(forKey: "webdav.username"), "restored")
+        XCTAssertFalse(WebDAVCredentialStore.canMigrateLegacyPassword(for: endpoint, username: "restored", defaults: defaults))
+        XCTAssertTrue(WebDAVCredentialStore.canMigrateLegacyPassword(for: endpoint, username: "original", defaults: defaults))
+    }
+
+    func testBasicAuthenticationChallengeMustMatchConfiguredServerAndDirectory() throws {
+        let endpoint = try XCTUnwrap(URL(string: "https://dav.example.invalid:8443/backup/"))
+        let policy = try XCTUnwrap(WebDAVURLTrustPolicy(endpoint: endpoint))
+        let authorization = NSURLAuthenticationMethodHTTPBasic
+        let server = URLProtectionSpace(host: "dav.example.invalid", port: 8443, protocol: "https",
+                                        realm: nil, authenticationMethod: authorization)
+        let otherServer = URLProtectionSpace(host: "other.example.invalid", port: 8443, protocol: "https",
+                                             realm: nil, authenticationMethod: authorization)
+        let otherPort = URLProtectionSpace(host: "dav.example.invalid", port: 443, protocol: "https",
+                                           realm: nil, authenticationMethod: authorization)
+        let proxy = URLProtectionSpace(proxyHost: "dav.example.invalid", port: 8443, type: NSURLProtectionSpaceHTTPSProxy,
+                                       realm: nil, authenticationMethod: authorization)
+        let outsideDirectory = try XCTUnwrap(URL(string: "https://dav.example.invalid:8443/other/"))
+
+        XCTAssertTrue(policy.allowsBasicAuthentication(in: server, requestURL: endpoint))
+        XCTAssertFalse(policy.allowsBasicAuthentication(in: otherServer, requestURL: endpoint))
+        XCTAssertFalse(policy.allowsBasicAuthentication(in: otherPort, requestURL: endpoint))
+        XCTAssertFalse(policy.allowsBasicAuthentication(in: proxy, requestURL: endpoint))
+        XCTAssertFalse(policy.allowsBasicAuthentication(in: server, requestURL: outsideDirectory))
+    }
+
     func testURLTrustPolicyAllowsCollectionForCreationOnlyWithinConfiguredPrefix() throws {
         let root = try XCTUnwrap(URL(string: "https://dav.jianguoyun.com/dav/ReaderBackups/mtsk/"))
         let policy = try XCTUnwrap(WebDAVURLTrustPolicy(endpoint: root))

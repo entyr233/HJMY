@@ -402,6 +402,7 @@ final class ReadAloudSessionStore: ObservableObject {
     private let officialServiceConfiguredProvider: @Sendable () -> Bool
     private let profilesProvider: @MainActor () -> [TTSProviderProfile]
     private let secureStore: any SecureCredentialStoring
+    private let consentStore: CloudTTSConsentStore
     private var roleSubscription: AnyCancellable?
     private var roleAccessSubscription: AnyCancellable?
     private var customTTSAccessSubscription: AnyCancellable?
@@ -523,7 +524,8 @@ final class ReadAloudSessionStore: ObservableObject {
             in: availableProfiles ?? profilesProvider(),
             officialServiceConfigured: false,
             allowsCustomThirdParty: SpeechAccessPolicy.allowsCustomThirdPartyTTS(gate: premiumGateProvider()),
-            secureStore: secureStore
+            secureStore: secureStore,
+            isConsentGranted: { consentStore.isGranted(for: $0) }
         )
     }
 
@@ -917,7 +919,8 @@ final class ReadAloudSessionStore: ObservableObject {
         providerFactory: @escaping (TTSProviderProfile) -> any TTSProvider = { TTSProviderFactory.makeProvider(for: $0) },
         officialServiceConfiguredProvider: (@Sendable () -> Bool)? = nil,
         profilesProvider: @escaping @MainActor () -> [TTSProviderProfile] = { TTSProfileStore.shared.profiles },
-        secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared
+        secureStore: any SecureCredentialStoring = KeychainCredentialStore.shared,
+        consentStore: CloudTTSConsentStore = .shared
     ) {
         let resolvedOfficialConfigured: @Sendable () -> Bool = officialServiceConfiguredProvider ?? {
             (officialGateway !== OfficialReaderSpeechGateway.shared) || OfficialReaderSpeechWebsite.isConfigured()
@@ -929,6 +932,7 @@ final class ReadAloudSessionStore: ObservableObject {
         self.officialServiceConfiguredProvider = resolvedOfficialConfigured
         self.profilesProvider = profilesProvider
         self.secureStore = secureStore
+        self.consentStore = consentStore
         self.coordinator = ReadAloudCoordinator(
             cache: audioCache,
             officialGateway: officialGateway,

@@ -14,8 +14,14 @@ extension ChapterContentManifestOptions {
     @TaskLocal static var preservesXBSConnectionErrors = false
 
     static func forComicReader<T>(_ operation: () async throws -> T) async rethrows -> T {
-        try await $preservesXBSConnectionErrors.withValue(true) {
-            try await $decodeInlineImages.withValue(false, operation: operation)
+        // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission.withPermit 注释）。
+        // 老系统跳过：漫画阅读默认 decodeInlineImages 行为，功能降级不崩。
+        if #available(iOS 17.0, *) {
+            return try await $preservesXBSConnectionErrors.withValue(true) {
+                try await $decodeInlineImages.withValue(false, operation: operation)
+            }
+        } else {
+            return try await operation()
         }
     }
 }

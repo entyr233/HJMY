@@ -10,7 +10,6 @@ import SwiftUI
 
 /// 新版列表的尺寸（经典保持 44 / 28 不变）。
 enum SiteManagerTableMetrics {
-    static let inkRowHeight: CGFloat = 50
     static let inkHeaderHeight: CGFloat = 34
 }
 
@@ -36,22 +35,13 @@ struct SiteManagerTableView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITableView {
-        let ink = AppSkinLayout.active.siteManager.isInk
         let tableView = UITableView(frame: .zero, style: .plain)
-        tableView.backgroundColor = ink ? InkPaper.uiCanvas : .systemGroupedBackground
+        context.coordinator.applySkin(to: tableView)
+        context.coordinator.appliedSkinID = Self.currentSkinID
         tableView.separatorStyle = .singleLine
-        if ink {
-            // 纸墨的分隔线比系统的淡得多，行也高一点，整页看起来是一张纸。
-            tableView.separatorColor = InkPaper.uiHairline
-        }
         tableView.separatorInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 0)
-        tableView.rowHeight = ink ? SiteManagerTableMetrics.inkRowHeight : 44
-        tableView.estimatedRowHeight = tableView.rowHeight
-        tableView.sectionHeaderHeight = ink ? SiteManagerTableMetrics.inkHeaderHeight : 28
-        tableView.estimatedSectionHeaderHeight = tableView.sectionHeaderHeight
         tableView.sectionFooterHeight = 0
         tableView.estimatedSectionFooterHeight = 0
-        tableView.sectionIndexColor = ink ? InkPaper.uiInkSecondary : .secondaryLabel
         tableView.sectionIndexBackgroundColor = .clear
         tableView.sectionIndexTrackingBackgroundColor = .clear
         tableView.showsVerticalScrollIndicator = true
@@ -73,8 +63,21 @@ struct SiteManagerTableView: UIViewRepresentable {
         return tableView
     }
 
+    /// 主题标识：id + base 决定表格取色（纸墨 / 系统）。主题切换时用它触发 UIKit 局部重取色。
+    fileprivate static var currentSkinID: String {
+        let theme = AppTheme.current
+        return "\(theme.id)#\(theme.base.rawValue)"
+    }
+
     func updateUIView(_ tableView: UITableView, context: Context) {
         context.coordinator.parent = self
+        // iOS 16 不再靠 .id 重建整树，UIKit 表格需在此检测主题变化后局部重取色。
+        let skinID = Self.currentSkinID
+        if context.coordinator.appliedSkinID != skinID {
+            context.coordinator.appliedSkinID = skinID
+            context.coordinator.applySkin(to: tableView)
+            tableView.reloadData()
+        }
         tableView.contentInset.bottom = bottomPadding
         tableView.verticalScrollIndicatorInsets.bottom = bottomPadding
         let snapshot = RenderSnapshot(self)
@@ -131,10 +134,23 @@ struct SiteManagerTableView: UIViewRepresentable {
     final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
         var parent: SiteManagerTableView
         fileprivate var renderSnapshot: RenderSnapshot?
+        fileprivate var appliedSkinID: String?
 
         init(_ parent: SiteManagerTableView) {
             self.parent = parent
             super.init()
+        }
+
+        /// 按当前主题重取表格色与尺寸。主题切换（iOS 16 不整树重建）时调用。
+        fileprivate func applySkin(to tableView: UITableView) {
+            let ink = AppSkinLayout.active.siteManager.isInk
+            tableView.backgroundColor = ink ? InkPaper.uiCanvas : .systemGroupedBackground
+            tableView.separatorColor = ink ? InkPaper.uiHairline : nil
+            tableView.rowHeight = AppRowSwipeActions.rowHeight
+            tableView.estimatedRowHeight = tableView.rowHeight
+            tableView.sectionHeaderHeight = ink ? SiteManagerTableMetrics.inkHeaderHeight : 28
+            tableView.estimatedSectionHeaderHeight = tableView.sectionHeaderHeight
+            tableView.sectionIndexColor = ink ? InkPaper.uiInkSecondary : .secondaryLabel
         }
 
         /// 索引字母与分组是按**位置**对应的：0=TOP，1=文本，2=图片，3=音频，4=视频。
@@ -271,37 +287,12 @@ struct SiteManagerTableView: UIViewRepresentable {
             let source = parent.sections[indexPath.section].sources[indexPath.row]
             let isTop = parent.pinnedTopIDs.contains(source.id)
 
-            let deleteAction = UIContextualAction(
-                style: .destructive,
-                title: "删除"
-            ) { [weak self] _, _, completion in
-                self?.parent.onDelete(source)
-                completion(true)
-            }
-            deleteAction.backgroundColor = AppRowActionColor.delete
-
-            let shareAction = UIContextualAction(
-                style: .normal,
-                title: "分享"
-            ) { [weak self] _, _, completion in
-                self?.parent.onShare(source)
-                completion(true)
-            }
-            shareAction.backgroundColor = AppRowActionColor.share
-
-            let topTitle = isTop ? "取消置顶" : "置顶"
-            let topAction = UIContextualAction(
-                style: .normal,
-                title: topTitle
-            ) { [weak self] _, _, completion in
-                self?.parent.onToggleTop(source)
-                completion(true)
-            }
-            topAction.backgroundColor = AppRowActionColor.pin
-
-            let config = UISwipeActionsConfiguration(actions: [deleteAction, shareAction, topAction])
-            config.performsFirstActionWithFullSwipe = false
-            return config
+            return AppRowSwipeActions.configuration(
+                isPinned: isTop, middleTitle: String(localized: "分享"),
+                onDelete: { [weak self] in self?.parent.onDelete(source) },
+                onMiddle: { [weak self] in self?.parent.onShare(source) },
+                onPin: { [weak self] in self?.parent.onToggleTop(source) }
+            )
         }
 
         // MARK: - Long Press to Select

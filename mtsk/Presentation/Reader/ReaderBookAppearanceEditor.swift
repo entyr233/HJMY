@@ -54,13 +54,13 @@ struct ReaderBookAppearanceEditor: View {
                 Form {
                     if draft.bookID != nil {
                         Section {
-                            AppSegmentedControl(
-                                options: ReaderBookAppearanceDraft.ScopeTab.allCases.map { ($0, $0.title) },
-                                selection: $scopeTab,
-                                style: .surface,
-                                height: 34,
-                                accessibilityIdentifier: "reader.bookAppearance.scope"
-                            )
+                            Picker("作用范围", selection: $scopeTab) {
+                                ForEach(ReaderBookAppearanceDraft.ScopeTab.allCases) { tab in
+                                    Text(tab.title).tag(tab)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .accessibilityIdentifier("reader.bookAppearance.scope")
                         }
                     }
 
@@ -90,16 +90,12 @@ struct ReaderBookAppearanceEditor: View {
 
                     if activeProfile.enabled {
                         Section {
-                            AppSegmentedControl(
-                                options: [
-                                    (false, String(localized: "白天")),
-                                    (true, String(localized: "夜间"))
-                                ],
-                                selection: $previewIsDark,
-                                style: .surface,
-                                height: 34,
-                                accessibilityIdentifier: "reader.bookAppearance.previewMode"
-                            )
+                            Picker("编辑模式", selection: $previewIsDark) {
+                                Text("白天").tag(false)
+                                Text("夜间").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            .accessibilityIdentifier("reader.bookAppearance.previewMode")
                             preview
                             variantControls
                         }

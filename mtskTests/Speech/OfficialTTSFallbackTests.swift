@@ -33,6 +33,7 @@ struct OfficialTTSFallbackTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let credentials = InMemoryCredentialStore()
+        let consentStore = CloudTTSConsentStore(defaults: defaults)
         var customProfile = TTSProviderProfile.defaultMiMo
         customProfile.name = "自定义 MiMo"
         customProfile.isEnabled = true
@@ -55,15 +56,24 @@ struct OfficialTTSFallbackTests {
         let session = ReadAloudSessionStore(
             officialServiceConfiguredProvider: { false },
             profilesProvider: { seededProfiles },
-            secureStore: credentials
+            secureStore: credentials,
+            consentStore: consentStore
         )
         let store = TTSProfileStore(
             defaults: defaults,
             session: session,
             premiumGateProvider: { nil },
             secureStore: credentials,
+            consentStore: consentStore,
             officialServiceConfiguredProvider: { false }
         )
+
+        #expect(store.activeProfile.kind == .system)
+        session.switchProfile(savedOfficial, availableProfiles: seededProfiles)
+        #expect(session.activeProfile.kind == .system)
+
+        consentStore.grant(for: customProfile)
+        store.syncActiveProfileToSession()
 
         // 运行时自动回退到可用的已启用自定义模型，不调用官方模型
         #expect(store.activeProfile.id == customProfile.id)

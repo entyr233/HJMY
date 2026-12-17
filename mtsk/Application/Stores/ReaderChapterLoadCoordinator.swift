@@ -130,8 +130,14 @@ final class ReaderChapterLoadCoordinator {
 
         let responseLoadMode = request.loadMode.responseLoadMode
         let loadTask = Task.detached(priority: request.loadMode.taskPriority) {
-            try await ResponseLoadContext.$mode.withValue(responseLoadMode) {
-                try await loader(request)
+            // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission.withPermit 注释）。
+            // 老系统跳过：loader 拿不到 mode 时读默认值，正文加载行为略有差异但不崩。
+            if #available(iOS 17.0, *) {
+                return try await ResponseLoadContext.$mode.withValue(responseLoadMode) {
+                    try await loader(request)
+                }
+            } else {
+                return try await loader(request)
             }
         }
         cache[request.cacheKey] = ReaderChapterContentCacheItem(

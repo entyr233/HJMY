@@ -677,6 +677,16 @@ struct WebDAVURLTrustPolicy: Sendable {
         return Array(candidateSegments.prefix(rootSegments.count)) == rootSegments
     }
 
+    func allowsBasicAuthentication(in space: URLProtectionSpace, requestURL: URL) -> Bool {
+        allowsCredentialTransport &&
+            !space.isProxy() &&
+            space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic &&
+            space.protocol?.lowercased() == scheme &&
+            space.host.lowercased() == host &&
+            space.port == port &&
+            allows(requestURL)
+    }
+
     func allowsCollectionForCreation(_ url: URL) -> Bool {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true),
               components.scheme?.lowercased() == scheme,
@@ -791,12 +801,10 @@ private final class WebDAVRedirectDelegate: NSObject, URLSessionTaskDelegate, @u
         didReceive challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodHTTPBasic,
-              challenge.previousFailureCount == 0,
+        guard challenge.previousFailureCount == 0,
               let credentials,
-              policy.allowsCredentialTransport,
-              let url = task.currentRequest?.url ?? task.originalRequest?.url,
-              policy.allows(url) else {
+              let url = task.currentRequest?.url,
+              policy.allowsBasicAuthentication(in: challenge.protectionSpace, requestURL: url) else {
             completionHandler(.performDefaultHandling, nil)
             return
         }
@@ -1031,12 +1039,18 @@ struct KeychainWebDAVSecretBackend: WebDAVSecretBackend {
 
     @discardableResult
     func write(_ password: String, accountKey: String) -> Bool {
-        let passwordData = Data(password.utf8)
-        SecItemDelete(baseQuery(account: accountKey) as CFDictionary)
-        guard !password.isEmpty else { return true }
+        let query = baseQuery(account: accountKey)
+        guard !password.isEmpty else {
+            let status = SecItemDelete(query as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
 
-        var item = baseQuery(account: accountKey)
-        item[kSecValueData as String] = passwordData
+        let value = [kSecValueData as String: Data(password.utf8)]
+        let status = SecItemUpdate(query as CFDictionary, value as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
+
+        var item = query
+        item[kSecValueData as String] = value[kSecValueData as String]
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
@@ -1168,6 +1182,28 @@ struct WebDAVCredentialVault: Sendable {
 }
 
 enum WebDAVCredentialStore {
+    private static let legacyScopeKey = "webdav.legacyCredentialScope.v1"
+    private static let legacyScopeLock = NSLock()
+
+    /// Capture the existing account before a restore can replace its endpoint or username.
+    /// An empty value also records a decision: the previous account could not be identified.
+    static func rememberLegacyScope(in defaults: UserDefaults) {
+        legacyScopeLock.withLock {
+            guard defaults.object(forKey: legacyScopeKey) == nil else { return }
+            let scope = WebDAVCredentialScope(
+                endpoint: defaults.string(forKey: "webdav.endpoint") ?? "",
+                username: defaults.string(forKey: "webdav.username") ?? ""
+            )
+            defaults.set(scope.map(WebDAVCredentialVault.scopedAccountKey(for:)) ?? "", forKey: legacyScopeKey)
+        }
+    }
+
+    static func canMigrateLegacyPassword(for endpoint: String, username: String, defaults: UserDefaults = .standard) -> Bool {
+        rememberLegacyScope(in: defaults)
+        guard let requested = WebDAVCredentialScope(endpoint: endpoint, username: username) else { return false }
+        return defaults.string(forKey: legacyScopeKey) == WebDAVCredentialVault.scopedAccountKey(for: requested)
+    }
+
     static func password(
         for endpoint: String,
         username: String,
@@ -1177,7 +1213,7 @@ enum WebDAVCredentialStore {
         WebDAVCredentialVault.keychain.password(
             for: endpoint,
             username: username,
-            allowLegacyFallback: allowLegacyFallback,
+            allowLegacyFallback: allowLegacyFallback && canMigrateLegacyPassword(for: endpoint, username: username),
             migrateLegacyIfFound: migrateLegacyIfFound
         )
     }
@@ -1202,7 +1238,8 @@ struct WebDAVCredentialFormState: Equatable, Sendable {
     mutating func loadInitial(
         endpoint: String,
         username: String,
-        vault: WebDAVCredentialVault = .keychain
+        vault: WebDAVCredentialVault = .keychain,
+        allowLegacyFallback: Bool = true
     ) {
         guard let targetScope = WebDAVCredentialScope(endpoint: endpoint, username: username) else {
             password = ""
@@ -1213,7 +1250,7 @@ struct WebDAVCredentialFormState: Equatable, Sendable {
         let saved = vault.password(
             for: endpoint,
             username: username,
-            allowLegacyFallback: true,
+            allowLegacyFallback: allowLegacyFallback,
             migrateLegacyIfFound: true
         )
         password = saved

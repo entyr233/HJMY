@@ -92,8 +92,16 @@ final class SourcePipelineAdmission: @unchecked Sendable {
         defer {
             if let held = token.close() { release(held) }
         }
-        return try await Self.$currentPermit.withValue(token) {
-            try await body()
+        // iOS 16.0–16.3 的 Swift Concurrency runtime 在 TaskLocal.withValue 的 pushValue 上
+        // 空指针崩溃（真机 iOS 16.1.1 与 16.5.1 均复现：EXC_BAD_ACCESS 0xfffffffffffffff8），iOS 17 起安全。
+        // 老系统跳过 TaskLocal：名额归还走上面的 defer，不依赖它，只是 yieldingPermit
+        // 读不到令牌、等待期间不再让出名额（限流仍生效，仅吞吐调度降级）。
+        if #available(iOS 17.0, *) {
+            return try await Self.$currentPermit.withValue(token) {
+                try await body()
+            }
+        } else {
+            return try await body()
         }
     }
 

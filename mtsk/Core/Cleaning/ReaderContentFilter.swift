@@ -200,9 +200,54 @@ struct ReaderContentFilter: Sendable {
     /// `<img …>` 是行内图片标记，里面的 URL 含 `.`、`/` 等字符，任何规则都不能碰。
     private static let imageTag = try! NSRegularExpression(pattern: #"<img\b[^>]*>"#, options: [.caseInsensitive])
 
+    fileprivate struct OffsetEdit: Equatable, Sendable {
+        let range: NSRange
+        let replacementLength: Int
+    }
+
     struct FilteredTextResult: Equatable, Sendable {
         let text: String
         let anchors: [String: Int]
+        fileprivate var edits: [[OffsetEdit]] = []
+
+        init(text: String, anchors: [String: Int]) {
+            self.text = text
+            self.anchors = anchors
+        }
+
+        var hasEdits: Bool { !edits.isEmpty }
+
+        func displayOffset(forSourceOffset offset: Int) -> Int {
+            let mapped = edits.reduce(offset) { position, change in
+                ReaderContentFilter.mapOffset(position, through: change)
+            }
+            return min(max(0, mapped), text.utf16.count)
+        }
+
+        func sourceOffset(forDisplayOffset offset: Int) -> Int {
+            edits.reversed().reduce(min(max(0, offset), text.utf16.count)) { position, change in
+                var delta = 0
+                for edit in change {
+                    let start = edit.range.location + delta
+                    if position < start { break }
+                    if position < start + edit.replacementLength { return edit.range.location }
+                    delta += edit.replacementLength - edit.range.length
+                }
+                return position - delta
+            }
+        }
+
+        func displayRange(forSourceRange range: NSRange) -> NSRange {
+            let start = displayOffset(forSourceOffset: range.location)
+            let end = displayOffset(forSourceOffset: NSMaxRange(range))
+            return NSRange(location: start, length: max(0, end - start))
+        }
+
+        func sourceRange(forDisplayRange range: NSRange) -> NSRange {
+            let start = sourceOffset(forDisplayOffset: range.location)
+            let end = sourceOffset(forDisplayOffset: NSMaxRange(range))
+            return NSRange(location: start, length: max(0, end - start))
+        }
     }
 
     func apply(to text: String) -> String {
@@ -216,8 +261,11 @@ struct ReaderContentFilter: Sendable {
         }
         let mutable = NSMutableAttributedString(string: text)
         var mapped = anchors
-        _ = applyInPlace(to: mutable, mappingAnchors: &mapped)
-        return FilteredTextResult(text: mutable.string, anchors: mapped)
+        var edits: [[OffsetEdit]] = []
+        _ = applyInPlace(to: mutable, mappingAnchors: &mapped) { edits.append($0) }
+        var result = FilteredTextResult(text: mutable.string, anchors: mapped)
+        result.edits = edits
+        return result
     }
 
     /// 同 `apply(to:)`，另外返回本次因超时被跳过的规则（规则编辑页的试一试用）。
@@ -246,38 +294,32 @@ struct ReaderContentFilter: Sendable {
     @discardableResult
     private func applyInPlace(
         to mutable: NSMutableAttributedString,
-        mappingAnchors anchors: inout [String: Int]
+        mappingAnchors anchors: inout [String: Int],
+        recordEdits: (([OffsetEdit]) -> Void)? = nil
     ) -> Set<UUID> {
-        let shouldMapAnchors = !anchors.isEmpty
         var timedOut: Set<UUID> = []
         for item in applicableRules where item.rule.scopeContent {
-            if shouldMapAnchors {
-                guard let appliedEdits = applyRuleRecordingEdits(item, to: mutable) else {
-                    timedOut.insert(item.rule.id)
-                    continue
-                }
-                Self.mapUTF16Offsets(&anchors, through: appliedEdits, resultingLength: mutable.length)
-            } else {
-                guard !applyRule(item, to: mutable) else { continue }
+            guard let edits = applyRuleRecordingEdits(item, to: mutable) else {
                 timedOut.insert(item.rule.id)
+                continue
+            }
+            if !edits.isEmpty {
+                recordEdits?(edits)
+                Self.mapUTF16Offsets(&anchors, through: edits, resultingLength: mutable.length)
             }
         }
         if !removableUnits.isEmpty {
             let removedRanges = removePunctuation(from: mutable)
-            if shouldMapAnchors && !removedRanges.isEmpty {
-                Self.mapUTF16Offsets(
-                    &anchors,
-                    through: removedRanges.map { ($0, 0) },
-                    resultingLength: mutable.length
-                )
+            if !removedRanges.isEmpty, recordEdits != nil || !anchors.isEmpty {
+                let edits = removedRanges.map { OffsetEdit(range: $0, replacementLength: 0) }
+                recordEdits?(edits)
+                Self.mapUTF16Offsets(&anchors, through: edits, resultingLength: mutable.length)
             }
         }
-        if shouldMapAnchors {
+        if !anchors.isEmpty {
             let maxValidOffset = max(0, mutable.length - 1)
-            for key in anchors.keys {
-                if let current = anchors[key] {
-                    anchors[key] = mutable.length > 0 ? min(max(0, current), maxValidOffset) : 0
-                }
+            for (key, offset) in anchors {
+                anchors[key] = min(max(0, offset), maxValidOffset)
             }
         }
         disableTimedOutRules(timedOut)
@@ -286,42 +328,24 @@ struct ReaderContentFilter: Sendable {
 
     private static func mapUTF16Offsets(
         _ anchors: inout [String: Int],
-        through rawEdits: [(range: NSRange, replacementLength: Int)],
+        through edits: [OffsetEdit],
         resultingLength: Int
     ) {
-        guard !rawEdits.isEmpty, !anchors.isEmpty else { return }
-        let edits = rawEdits.sorted {
-            if $0.range.location != $1.range.location {
-                return $0.range.location < $1.range.location
-            }
-            return $0.range.length < $1.range.length
+        for (key, offset) in anchors {
+            anchors[key] = min(max(0, mapOffset(offset, through: edits)), resultingLength)
         }
-        for (key, original) in anchors {
-            var delta = 0
-            var mapped = original
-            var matchedInsideEdit = false
-            for edit in edits {
-                if edit.range.length == 0 {
-                    if edit.range.location < original {
-                        delta += edit.replacementLength
-                    } else {
-                        break
-                    }
-                } else if NSMaxRange(edit.range) <= original {
-                    delta += edit.replacementLength - edit.range.length
-                } else if edit.range.location <= original {
-                    mapped = edit.range.location + delta
-                    matchedInsideEdit = true
-                    break
-                } else {
-                    break
-                }
-            }
-            if !matchedInsideEdit {
-                mapped = original + delta
-            }
-            anchors[key] = min(max(0, mapped), max(0, resultingLength))
+    }
+
+    /// Edits are in ascending order and their ranges refer to the text before that rule.
+    private static func mapOffset(_ offset: Int, through edits: [OffsetEdit]) -> Int {
+        var delta = 0
+        for edit in edits {
+            if offset < edit.range.location { break }
+            if edit.range.length == 0, offset == edit.range.location { break }
+            if offset < NSMaxRange(edit.range) { return edit.range.location + delta }
+            delta += edit.replacementLength - edit.range.length
         }
+        return offset + delta
     }
 
     /// One catalog pass skips a timed-out rule for the rest of the rows.
@@ -367,7 +391,7 @@ struct ReaderContentFilter: Sendable {
     private func applyRuleRecordingEdits(
         _ item: CompiledRule,
         to mutable: NSMutableAttributedString
-    ) -> [(range: NSRange, replacementLength: Int)]? {
+    ) -> [OffsetEdit]? {
         let string = mutable.string as NSString
         guard string.length > 0 else { return [] }
         let protected = protectedRanges(in: string)
@@ -411,7 +435,7 @@ struct ReaderContentFilter: Sendable {
         for edit in edits.reversed() {
             mutable.replaceCharacters(in: edit.range, with: edit.replacement)
         }
-        return edits.map { ($0.range, ($0.replacement as NSString).length) }
+        return edits.map { OffsetEdit(range: $0.range, replacementLength: $0.replacement.utf16.count) }
     }
 
     @discardableResult

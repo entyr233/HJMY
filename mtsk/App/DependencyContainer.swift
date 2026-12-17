@@ -586,6 +586,7 @@ final class DependencyContainer: ObservableObject {
     init(
         environment: AppEnvironment = .current,
         databaseFilename: String = "mtsk.sqlite",
+        coverStore: CoverStore = CoverStore(),
         cookieManager: CookieManager = .shared,
         readingWidgets: ReadingWidgetPublisher? = nil,
         onReadingDataChange: (@MainActor @Sendable () -> Void)? = nil
@@ -597,7 +598,7 @@ final class DependencyContainer: ObservableObject {
         PerfTrace.install { line in perfLogger.logRuntime(line, category: "diagnostic", level: .info) }
         PerfTrace.markOnce("coldStart.containerBegin")
         self.database = Database(filename: databaseFilename)
-        self.coverStore = CoverStore()
+        self.coverStore = coverStore
         let contentFileStore = ChapterContentFileStore()
         self.sourceRepository = SQLiteSourceRepository(database: database, fileStore: contentFileStore)
         // 全量解码过的书源会留着复用（见 `SQLiteSourceRepository.cachedAll`，SE 上约 70 MB），

@@ -140,9 +140,15 @@ extension View {
 
 extension View {
     /// 分组列表 / 表单页：宽屏上限制宽度并居中，两侧补上分组底色，手机上无变化。
+    /// iOS 16.0–16.3：不叠加 ignoresSafeArea 背景，避免与 inkScrollBackground 双重叠加
+    /// 触发 AttributeGraph 布局依赖环卡死；宽度约束照旧生效。
+    @ViewBuilder
     func appReadableListWidth(_ maxWidth: CGFloat = AppWideLayout.listWidth) -> some View {
-        frame(maxWidth: maxWidth)
-            .frame(maxWidth: .infinity)
-            .background(InkPaper.groupedCanvas.ignoresSafeArea())
+        let sized = frame(maxWidth: maxWidth).frame(maxWidth: .infinity)
+        if #available(iOS 17.0, *) {
+            sized.background(InkPaper.groupedCanvas.ignoresSafeArea())
+        } else {
+            sized
+        }
     }
 }

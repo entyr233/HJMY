@@ -18,17 +18,19 @@ struct MeTabView: View {
     let localLibrary: LocalBookLibrary?
     @State private var selectedDestination: MeDestination?
     @State private var showsDictionaryRules = false
+    @AppStorage(ReadingStatsHomePreference.key) private var showHomeReadingStats = ReadingStatsHomePreference.defaultValue
+    @AppStorage("bs_notifyOnUpdate") private var notifyOnUpdate = false
     @ObservedObject private var ttsProfiles = TTSProfileStore.shared
     @AppStorage("bs_autoAddOnRead") private var autoAddOnRead = false
     @AppStorage("bs_sortType") private var sortTypeRaw = BookshelfSortMode.mixed.rawValue
     @AppStorage("bs_updateType") private var updateTypeRaw = BookshelfUpdatePolicy.everyHalfHour.rawValue
-    @AppStorage("bs_notifyOnUpdate") private var notifyOnUpdate = false
+
     @AppStorage("autoRead") private var autoRead = false
     @AppStorage("bs_tapCoverOpensDetail") private var tapCoverOpensDetail = false
     @AppStorage("bs_showUpdateBadge") private var showsUpdateBadge = true
     @AppStorage("sourceCheck.showBanner") private var showSourceCheckBanner = false
     @AppStorage(BookOpenAnimationPreference.key) private var bookOpenAnimation = true
-    @AppStorage(ReadingStatsHomePreference.key) private var showHomeReadingStats = ReadingStatsHomePreference.defaultValue
+
 
     init(viewModel: MeViewModel, initialDestination: MeDestination? = nil, localLibrary: LocalBookLibrary? = nil) {
         _viewModel = StateObject(wrappedValue: viewModel)
@@ -62,10 +64,10 @@ struct MeTabView: View {
                     Toggle("新章节通知", isOn: $notifyOnUpdate)
                         .accessibilityIdentifier("settings.bookshelf.notifyOnUpdate")
                         .onChangeCompat(of: notifyOnUpdate) { enabled in
-                            if enabled {
-                                BookshelfUpdateNotificationService.shared.requestAuthorizationIfNeeded()
-                            }
+                            if enabled { BookshelfUpdateNotificationService.shared.requestAuthorizationIfNeeded() }
                         }
+                    Toggle(String(localized: "首页显示统计"), isOn: $showHomeReadingStats)
+                        .accessibilityIdentifier("settings.home.readingStatsTab")
                     Toggle("显示书架更新标记", isOn: $showsUpdateBadge)
                         .accessibilityIdentifier("settings.bookshelf.updateBadge")
                     Toggle("启动后继续上次阅读", isOn: $autoRead)
@@ -76,14 +78,12 @@ struct MeTabView: View {
                         .accessibilityIdentifier("settings.bookshelf.tapDetail")
                     Toggle("打开书籍时播放翻书动画", isOn: $bookOpenAnimation)
                         .accessibilityIdentifier("settings.bookshelf.openAnimation")
-                    Toggle(String(localized: "首页显示统计"), isOn: $showHomeReadingStats)
-                        .accessibilityIdentifier("settings.home.readingStatsTab")
                     Toggle("显示书源检测进度条", isOn: $showSourceCheckBanner)
                 }
             } header: {
                 Text("书架与首页")
             } footer: {
-                Text("「新章节通知」按更新策略检测到新章节时发送系统通知；关闭通知不影响书架内显示更新标记。关闭「显示书源检测进度条」时，书架顶部不显示“快速检测中”，检测完成后仅提示结果。")
+                Text("关闭「显示书源检测进度条」时，书架顶部不显示“快速检测中”，检测完成后仅提示结果。")
             }
 
             Section {
@@ -102,6 +102,9 @@ struct MeTabView: View {
                     }
                 }
                 .accessibilityIdentifier("settings.tts")
+                settingsRow(title: String(localized: "阅读统计"), destination: .readingStats)
+                settingsRow(title: String(localized: "RSS 订阅"), destination: .rssSubscriptions)
+                settingsRow(title: String(localized: "书源调试器"), destination: .sourceDebugger)
                 Button("词典规则") { showsDictionaryRules = true }
             } header: {
                 Text("阅读与听书")
@@ -238,10 +241,7 @@ private struct ReaderSettingsPage: View {
     @AppStorage("changLiang") private var keepScreenOn = false
     @AppStorage("tr_autoHomeIndicator") private var autoHideHomeIndicator = true
     @AppStorage("reader.page.turn.animation") private var pageTurnAnimationEnabled = true
-    @State private var showsTapZoneEditor = false
     @AppStorage(ReaderPrefetchPolicy.forwardCountKey) private var prefetchForwardCount = ReaderPrefetchPolicy.normalForwardCount
-    @AppStorage("tr_useLongPress") private var longPressSelectText = true
-    @AppStorage(ReaderPreferencesStore.readerTutorialNeverShowKey) private var hidesReaderTutorial = false
 
     private var currentWindowSafeAreaInsets: UIEdgeInsets {
         #if canImport(UIKit)
@@ -438,9 +438,6 @@ private struct ReaderSettingsPage: View {
         }
         .sheet(item: $globalAppearanceDraft) { draft in
             ReaderBookAppearanceEditor(draft: draft, preferences: appearancePreferences, appearance: appearance)
-        }
-        .sheet(isPresented: $showsTapZoneEditor) {
-            ReaderTapZoneEditor()
         }
         .premiumPaywallSheet(feature: $paywallFeature)
         .background(
@@ -1415,7 +1412,11 @@ struct CloudBackupPage: View {
             .premiumPaywallSheet(feature: $exportPaywallFeature)
             .tint(XiangseStyle.accent)
             .onAppear {
-                webDAVCredentialState.loadInitial(endpoint: webDAVEndpoint, username: webDAVUsername)
+                webDAVCredentialState.loadInitial(
+                    endpoint: webDAVEndpoint,
+                    username: webDAVUsername,
+                    allowLegacyFallback: WebDAVCredentialStore.canMigrateLegacyPassword(for: webDAVEndpoint, username: webDAVUsername)
+                )
                 let initialConfiguration = webDAVConfiguration
                 Task {
                     await viewModel.loadSummary()
@@ -2177,6 +2178,8 @@ private struct CloudBackupCategoryPage: View {
         .inkScrollBackground()
         .navigationTitle(category.title)
         .premiumPaywallSheet(feature: $exportPaywallFeature)
+        .onAppear { isActive = true }
+        .onDisappear { isActive = false }
         .background(
             Color.clear
                 .fileExporter(
@@ -2217,15 +2220,6 @@ private struct CloudBackupCategoryPage: View {
                     }
                 }
         )
-        .overlay {
-            if viewModel.isSyncingBackup {
-                ProgressView("处理中…")
-                    .padding(AppSpacing.standard)
-                    .appBlurBackground(in: RoundedRectangle(cornerRadius: 14))
-            }
-        }
-        .onAppear { isActive = true }
-        .onDisappear { isActive = false }
         .alert("提示", isPresented: Binding(
             get: { isActive && viewModel.actionMessage != nil },
             set: { newValue in
@@ -2239,6 +2233,13 @@ private struct CloudBackupCategoryPage: View {
             }
         } message: {
             Text(viewModel.actionMessage ?? "")
+        }
+        .overlay {
+            if viewModel.isSyncingBackup {
+                ProgressView("处理中…")
+                    .padding(AppSpacing.standard)
+                    .appBlurBackground(in: RoundedRectangle(cornerRadius: 14))
+            }
         }
     }
 

@@ -2044,13 +2044,13 @@ struct ReaderTypographySectionPicker: View {
     @Environment(\.colorScheme) private var inheritedScheme
 
     var body: some View {
-        AppSegmentedControl(
-            options: ReaderTypographySection.allCases.map { ($0, $0.title) },
-            selection: $selection,
-            style: .readerChrome,
-            height: 36,
-            accessibilityIdentifier: "reader.typography.sectionPicker"
-        )
+        Picker("排版分区", selection: $selection) {
+            ForEach(ReaderTypographySection.allCases) { section in
+                Text(section.title).tag(section)
+            }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("reader.typography.sectionPicker")
         .environment(\.colorScheme, AppSkinBehavior.active.readerFollowsThemeColorScheme ? inheritedScheme : .dark)
     }
 }
@@ -2347,19 +2347,15 @@ struct ReaderTypographyDraftControls: View {
         typesetStylePicker
 
         sectionHeader("正文对齐")
-        AppSegmentedControl(
-            options: [
-                (0, String(localized: "左对齐")),
-                (1, String(localized: "居中")),
-                (2, String(localized: "右对齐")),
-                (3, String(localized: "两端对齐"))
-            ],
-            selection: $draft.alignmentRaw,
-            style: .readerChrome,
-            height: 34,
-            accessibilityIdentifier: "reader.typography.bodyAlignment"
-        )
+        Picker("正文对齐", selection: $draft.alignmentRaw) {
+            Text("左对齐").tag(0)
+            Text("居中").tag(1)
+            Text("右对齐").tag(2)
+            Text("两端对齐").tag(3)
+        }
+        .pickerStyle(.segmented)
         .padding(.bottom, 10)
+        .accessibilityIdentifier("reader.typography.bodyAlignment")
 
         Group {
             draftRow("字号", value: draft.fontSize, range: ReaderTypographyLimits.fontSize, step: 1, id: "body.fontSize") {
@@ -2459,18 +2455,14 @@ struct ReaderTypographyDraftControls: View {
     @ViewBuilder
     private var titleSection: some View {
         sectionHeader("标题对齐")
-        AppSegmentedControl(
-            options: [
-                (0, String(localized: "靠左")),
-                (1, String(localized: "居中")),
-                (2, String(localized: "靠右"))
-            ],
-            selection: $draft.titleAlignmentRaw,
-            style: .readerChrome,
-            height: 34,
-            accessibilityIdentifier: "reader.typography.titleAlignment"
-        )
+        Picker("标题对齐", selection: $draft.titleAlignmentRaw) {
+            Text("靠左").tag(0)
+            Text("居中").tag(1)
+            Text("靠右").tag(2)
+        }
+        .pickerStyle(.segmented)
         .padding(.bottom, 10)
+        .accessibilityIdentifier("reader.typography.titleAlignment")
 
         draftRow(
             "相对正文字号",
@@ -2631,7 +2623,7 @@ struct ReaderTypographyDraftControls: View {
 
         sectionHeader("系统状态栏")
         VStack(alignment: .leading, spacing: 6) {
-            ReaderStatusBarSettings(segmentedStyle: .readerChrome)
+            ReaderStatusBarSettings()
             Text("全局系统设置，修改后立即生效，不受「取消」影响")
                 .appChromeFont(size: 11.5)
                 .foregroundStyle(ReadingChromeStyle.onChrome(0.54))
@@ -2822,18 +2814,40 @@ struct ReaderTypographyDraftControls: View {
     private var typesetStylePicker: some View {
         let current = draft.typesetStyle
         return VStack(alignment: .leading, spacing: 6) {
-            AppSegmentedControl(
-                options: ReaderTypesetStyle.allCases.map { ($0.rawValue, $0.title) },
-                selection: $draft.typesetStyleRaw,
-                style: .readerChrome,
-                height: 36,
-                segmentAccessibilityIdentifier: { "reader.typesetStyle.\($0)" }
-            )
+            HStack(spacing: 8) {
+                ForEach(ReaderTypesetStyle.allCases) { style in
+                    let selected = current == style
+                    Button {
+                        guard !selected else { return }
+                        AppHaptics.selection()
+                        draft.typesetStyleRaw = style.rawValue
+                    } label: {
+                        Text(style.title)
+                            .appChromeFont(size: 14, weight: selected ? .semibold : .regular)
+                            .foregroundStyle(selected ? ReadingChromeStyle.accent : ReadingChromeStyle.onChrome(0.75))
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 40)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(selected ? ReadingChromeStyle.accent.opacity(0.14) : ReadingChromeStyle.wellFill)
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .stroke(selected ? ReadingChromeStyle.accent.opacity(0.6) : Color.clear, lineWidth: 1)
+                            )
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? [.isSelected] : [])
+                    .accessibilityIdentifier("reader.typesetStyle.\(style.rawValue)")
+                }
+            }
             Text(current.detail)
                 .appChromeFont(size: 11.5)
                 .foregroundStyle(ReadingChromeStyle.onChrome(0.5))
         }
         .padding(.bottom, 4)
+        .animation(reduceMotion ? nil : AppMotion.fast, value: draft.typesetStyleRaw)
     }
 
     private var dialogueHighlightUpgrade: some View {

@@ -29,6 +29,8 @@ struct SearchView<Detail: View>: View {
     let currentSourceID: String?
     let initialQuery: String?
     let initialScope: SearchScope?
+    /// iOS 16.0–16.3 专用：栈根路由 push 详情（见 SearchDetailPush 注释）。
+    var pushDetailLegacy: ((SearchBookItem) -> Void)? = nil
     @State private var appliedInitialRoute = false
     @State private var currentSource: SourceSummary?
     @State private var hasNoEnabledSources = false
@@ -37,12 +39,14 @@ struct SearchView<Detail: View>: View {
     @State private var activeDetailItem: SearchBookItem?
 
     init(viewModel: SearchViewModel, currentSourceID: String? = nil, initialQuery: String? = nil, initialScope: SearchScope? = nil,
-         detailFactory: @escaping (SearchBookItem) -> Detail) {
+         detailFactory: @escaping (SearchBookItem) -> Detail,
+         pushDetailLegacy: ((SearchBookItem) -> Void)? = nil) {
         self.viewModel = viewModel
         self.currentSourceID = currentSourceID
         self.initialQuery = initialQuery
         self.initialScope = initialScope
         self.detailFactory = detailFactory
+        self.pushDetailLegacy = pushDetailLegacy
     }
 
     var body: some View {
@@ -117,7 +121,11 @@ struct SearchView<Detail: View>: View {
                 .padding(.bottom, AppSpacing.extraLarge)
             }
         }
-        .compatibleNavigationDestination(item: $activeDetailItem, destination: detailFactory)
+        .modifier(SearchDetailPush(
+            item: $activeDetailItem,
+            detailFactory: detailFactory,
+            pushDetailLegacy: pushDetailLegacy
+        ))
         .background((InkPaper.pageCanvas).ignoresSafeArea())
         .hidesNavigationBarCompat()
         .sheet(item: $selectedOriginsBook, onDismiss: {
@@ -965,7 +973,7 @@ private struct SearchOriginsSheet<Detail: View>: View {
                     Text("可选书源来源（共 \(candidates.count) 个）")
                 }
             }
-            .compatibleNavigationDestination(item: $selectedCandidate, destination: detailFactory)
+            .modifier(SearchDetailPush(item: $selectedCandidate, detailFactory: detailFactory))
             .listStyle(.insetGrouped)
             .navigationTitle("选择书源")
             .navigationBarTitleDisplayMode(.inline)
@@ -976,6 +984,63 @@ private struct SearchOriginsSheet<Detail: View>: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// iOS 16 的搜索结果页是「根页面 push 出来的页面」。在这个页面里再挂一个
+/// `navigationDestination(isPresented:)`，iOS 16 上会出现绑定已置位但详情不 push
+/// 的情况——表现就是搜索结果出来了，点书没反应。
+///
+/// 三条通路：
+/// - iOS 17+：`navigationDestination(item:)`，嵌套 push 可靠。
+/// - iOS 16.0–16.x：嵌套 `navigationDestination(isPresented:)` 在 16.0–16.3 不 push（原 bug），
+///   而在 `NavigationStack` 内挂 `NavigationLink(isActive:)` 会在进入详情约 1 秒后闪退
+///   （NavigationStack 官方不支持与遗留 NavigationLink 混用）。这两个都不能用，
+///   改走栈根路由 `pushDetailLegacy`（与书架/发现页开书同一通路，`NavigationStack(path:)`
+///   数组驱动在 iOS 16 上可靠）。
+/// - iOS 15：UINavigationController 环境，仓库 iOS 15 分支一直用的
+///   `NavigationLink(isActive:)` 隐藏链接是可靠路径，保持不变。
+private struct SearchDetailPush<Detail: View>: ViewModifier {
+    @Binding var item: SearchBookItem?
+    let detailFactory: (SearchBookItem) -> Detail
+    var pushDetailLegacy: ((SearchBookItem) -> Void)? = nil
+
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content.navigationDestination(item: $item) { value in
+                detailFactory(value)
+            }
+        } else if let pushDetailLegacy, #available(iOS 16.0, *) {
+            content.onChange(of: item) { newValue in
+                guard let value = newValue else { return }
+                // 清掉本地状态，避免返回搜索页时重复触发；push 由栈根路由完成。
+                item = nil
+                pushDetailLegacy(value)
+            }
+        } else {
+            content.background(
+                NavigationLink(
+                    destination: Group {
+                        if let value = item {
+                            detailFactory(value)
+                        } else {
+                            EmptyView()
+                        }
+                    },
+                    isActive: Binding(
+                        get: { item != nil },
+                        set: { active in
+                            if !active { item = nil }
+                        }
+                    )
+                ) {
+                    EmptyView()
+                }
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .allowsHitTesting(false)
+            )
         }
     }
 }

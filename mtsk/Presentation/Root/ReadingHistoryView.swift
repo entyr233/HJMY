@@ -47,7 +47,7 @@ struct ReadingHistoryView: View {
                             height: 34,
                             accessibilityIdentifier: "readingHistory.filter"
                         )
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                         .listRowBackground(Color.clear)
                     }
 

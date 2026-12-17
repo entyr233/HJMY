@@ -28,6 +28,25 @@ final class RootNavigationCoordinator<Route: Hashable & Codable>: ObservableObje
 
     func present(_ route: Route) {
         resetRevision &+= 1
+        if #available(iOS 16.4, *) {
+            // 16.4+ 走 navigationDestination(isPresented:) 兼容包装，机制正常。
+            self.path = [route]
+            self.route = route
+            return
+        }
+        // iOS 16.0–16.3：根栈用 NavigationStack(path:) 驱动。若上一次路由被系统手势
+        // 回退而 path 绑定未同步（或用户在栈异常状态下重复点击入口），同值赋值是
+        // no-op，表现为"点搜索/设置没反应，大退 App 才能进"。
+        // 先清空再在下一轮 runloop 重新置位，强制栈重新走一次 push。
+        if path.last == route {
+            path = []
+            self.route = nil
+            Task { @MainActor [weak self] in
+                self?.path = [route]
+                self?.route = route
+            }
+            return
+        }
         self.path = [route]
         self.route = route
     }
