@@ -1800,19 +1800,91 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         let emptyName = jsonString.replacingOccurrences(of: "\"name\" : \"分享精排\"", with: "\"name\" : \"   \"")
         XCTAssertThrowsError(try ReaderLayoutPresetTransferFile.decode(from: Data(emptyName.utf8)))
 
-        // Legacy transfer file containing titleParagraphSpacing decodes into titleBottomSpacing (top defaults to 0)
+        // Legacy transfer file containing only titleParagraphSpacing decodes into titleBottomSpacing (top defaults to 0)
         // and still enforces validateStrict() bounds on the legacy value.
-        let legacyTransferJSON = jsonString
-            .replacingOccurrences(of: "\"titleTopSpacing\" : 0,\n", with: "")
-            .replacingOccurrences(of: "\"titleBottomSpacing\" : 14", with: "\"titleParagraphSpacing\" : 28")
-        let decodedLegacyTransfer = try ReaderLayoutPresetTransferFile.decode(from: Data(legacyTransferJSON.utf8))
+        var legacyObject = try XCTUnwrap(JSONSerialization.jsonObject(with: encodedCustom) as? [String: Any])
+        var legacyParameters = try XCTUnwrap(legacyObject["parameters"] as? [String: Any])
+        legacyParameters.removeValue(forKey: "titleTopSpacing")
+        legacyParameters.removeValue(forKey: "titleBottomSpacing")
+        legacyParameters["titleParagraphSpacing"] = 28
+        legacyObject["parameters"] = legacyParameters
+        let legacyTransferData = try JSONSerialization.data(withJSONObject: legacyObject)
+        let decodedLegacyTransfer = try ReaderLayoutPresetTransferFile.decode(from: legacyTransferData)
         XCTAssertEqual(decodedLegacyTransfer.parameters.titleTopSpacing, 0)
         XCTAssertEqual(decodedLegacyTransfer.parameters.titleBottomSpacing, 28)
 
-        let outOfRangeLegacyJSON = legacyTransferJSON.replacingOccurrences(of: "\"titleParagraphSpacing\" : 28", with: "\"titleParagraphSpacing\" : 350")
-        XCTAssertThrowsError(try ReaderLayoutPresetTransferFile.decode(from: Data(outOfRangeLegacyJSON.utf8)))
+        legacyParameters["titleParagraphSpacing"] = 350
+        legacyObject["parameters"] = legacyParameters
+        let outOfRangeLegacyData = try JSONSerialization.data(withJSONObject: legacyObject)
+        XCTAssertThrowsError(try ReaderLayoutPresetTransferFile.decode(from: outOfRangeLegacyData))
 
         XCTAssertEqual(presetStore.customPresets.count, countBeforeRejects)
+    }
+
+    func testExportedV2LayoutSnapshotRemainsDecodableByLegacyV2Decoder() throws {
+        struct LegacyV2Snapshot: Decodable {
+            let fontSize: Double
+            let fontWeight: Double
+            let lineSpacing: Double
+            let paragraphSpacing: Double
+            let wordSpacing: Double
+            let headIndentCharacters: Double
+            let alignmentRaw: Int
+            let horizontalPadding: Double
+            let topMargin: Double
+            let bottomMargin: Double
+            let typesetStyleRaw: Int
+            let titleFontSizeOffset: Double
+            let titleFontWeight: Double
+            let titleLineSpacing: Double
+            let titleParagraphSpacing: Double
+            let titleWordSpacing: Double
+            let titleAlignmentRaw: Int
+            let showChapterTitle: Bool
+            let headerFontSize: Double
+            let headerFontWeight: Double
+            let widgetTitleTop: Double
+            let widgetTitleLeft: Double
+            let headerHorizontalFollowsBody: Bool
+            let showChapterProgress: Bool
+            let showBookProgress: Bool
+            let showTime: Bool
+            let showBatteryView: Bool
+            let showBatteryLabel: Bool
+            let footerFontSize: Double
+            let footerFontWeight: Double
+            let widgetBottom: Double
+            let widgetLeft: Double
+            let widgetRight: Double
+            let footerHorizontalFollowsBody: Bool
+        }
+
+        struct LegacyV2TransferFile: Decodable {
+            let format: String
+            let version: Int
+            let name: String
+            let parameters: LegacyV2Snapshot
+            let font: ReaderLayoutFontSpec?
+        }
+
+        var snapshot = ReaderLayoutSnapshot()
+        snapshot.titleTopSpacing = -24
+        snapshot.titleBottomSpacing = 28
+        let custom = try presetStore.create(name: "跨版本兼容方案", snapshot: snapshot, font: .system)
+        let transfer = ReaderLayoutPresetTransferFile.make(from: .custom(custom))
+        let encoded = try transfer.encodeData()
+
+        // 1. 旧版 v2 解码器（必需 titleParagraphSpacing: Double，不含新键）可无损解码导出文件，不报损坏。
+        let legacyDecoded = try JSONDecoder().decode(LegacyV2TransferFile.self, from: encoded)
+        XCTAssertEqual(legacyDecoded.format, ReaderLayoutPresetTransferFile.formatIdentifier)
+        XCTAssertEqual(legacyDecoded.version, 2)
+        XCTAssertEqual(legacyDecoded.name, "跨版本兼容方案")
+        XCTAssertEqual(legacyDecoded.parameters.titleParagraphSpacing, 28)
+
+        // 2. 新版解码器仍完整恢复上下间距原值。
+        let modernDecoded = try ReaderLayoutPresetTransferFile.decode(from: encoded)
+        XCTAssertEqual(modernDecoded.parameters.titleTopSpacing, -24)
+        XCTAssertEqual(modernDecoded.parameters.titleBottomSpacing, 28)
     }
 
     func testFullBackupRoundTripLegacyPreservationAndCorruptRejection() throws {

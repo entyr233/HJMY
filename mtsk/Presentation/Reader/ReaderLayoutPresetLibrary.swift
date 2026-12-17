@@ -364,7 +364,7 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
-        case titleParagraphSpacing // 仅用于读取旧版排版方案
+        case titleParagraphSpacing // 兼容旧版 v2 排版方案读写（写入下间距以保证旧端正常导入）
     }
 
     init(from decoder: Decoder) throws {
@@ -412,6 +412,47 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         widgetLeft = try container.decode(Double.self, forKey: .widgetLeft)
         widgetRight = try container.decode(Double.self, forKey: .widgetRight)
         footerHorizontalFollowsBody = try container.decode(Bool.self, forKey: .footerHorizontalFollowsBody)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        var legacyContainer = encoder.container(keyedBy: LegacyCodingKeys.self)
+        try container.encode(fontSize, forKey: .fontSize)
+        try container.encode(fontWeight, forKey: .fontWeight)
+        try container.encode(lineSpacing, forKey: .lineSpacing)
+        try container.encode(paragraphSpacing, forKey: .paragraphSpacing)
+        try container.encode(wordSpacing, forKey: .wordSpacing)
+        try container.encode(headIndentCharacters, forKey: .headIndentCharacters)
+        try container.encode(alignmentRaw, forKey: .alignmentRaw)
+        try container.encode(horizontalPadding, forKey: .horizontalPadding)
+        try container.encode(topMargin, forKey: .topMargin)
+        try container.encode(bottomMargin, forKey: .bottomMargin)
+        try container.encode(typesetStyleRaw, forKey: .typesetStyleRaw)
+        try container.encode(titleFontSizeOffset, forKey: .titleFontSizeOffset)
+        try container.encode(titleFontWeight, forKey: .titleFontWeight)
+        try container.encode(titleLineSpacing, forKey: .titleLineSpacing)
+        try container.encode(titleTopSpacing, forKey: .titleTopSpacing)
+        try container.encode(titleBottomSpacing, forKey: .titleBottomSpacing)
+        try legacyContainer.encode(titleBottomSpacing, forKey: .titleParagraphSpacing)
+        try container.encode(titleWordSpacing, forKey: .titleWordSpacing)
+        try container.encode(titleAlignmentRaw, forKey: .titleAlignmentRaw)
+        try container.encode(showChapterTitle, forKey: .showChapterTitle)
+        try container.encode(headerFontSize, forKey: .headerFontSize)
+        try container.encode(headerFontWeight, forKey: .headerFontWeight)
+        try container.encode(widgetTitleTop, forKey: .widgetTitleTop)
+        try container.encode(widgetTitleLeft, forKey: .widgetTitleLeft)
+        try container.encode(headerHorizontalFollowsBody, forKey: .headerHorizontalFollowsBody)
+        try container.encode(showChapterProgress, forKey: .showChapterProgress)
+        try container.encode(showBookProgress, forKey: .showBookProgress)
+        try container.encode(showTime, forKey: .showTime)
+        try container.encode(showBatteryView, forKey: .showBatteryView)
+        try container.encode(showBatteryLabel, forKey: .showBatteryLabel)
+        try container.encode(footerFontSize, forKey: .footerFontSize)
+        try container.encode(footerFontWeight, forKey: .footerFontWeight)
+        try container.encode(widgetBottom, forKey: .widgetBottom)
+        try container.encode(widgetLeft, forKey: .widgetLeft)
+        try container.encode(widgetRight, forKey: .widgetRight)
+        try container.encode(footerHorizontalFollowsBody, forKey: .footerHorizontalFollowsBody)
     }
 
     init(from layout: ReaderLayoutPreferences) {
