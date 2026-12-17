@@ -88,6 +88,7 @@ final class AuthorSearchTests: XCTestCase {
           "searchBook": {
             "actionID": "searchBook",
             "parserID": "DOM",
+            "validConfig": "",
             "requestInfo": "https://xbs-author.example/search?kw=%@keyWord&page=%@pageIndex",
             "responseFormatType": "json",
             "list": "items",
