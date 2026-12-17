@@ -170,6 +170,83 @@ final class SourceSwitchMinimalTests: XCTestCase {
         XCTAssertEqual(unmatchedBox.value.map(\.sourceID), ["agg-2"])
     }
 
+    @MainActor
+    func testFullRefreshSupersedingPausedSingleSourceRetryClearsSpinnerAndDiscardsLateResult() async throws {
+        let agg = Self.makeSource(alias: "agg-1", name: "📚书山聚合", sourceURL: "书山聚合")
+        let other = Self.makeSource(alias: "plain-1", name: "常规站", sourceURL: "https://plain.example")
+        let repo = MinimalSourceRepo(sources: [agg, other])
+        let gate = MinimalSearchGate()
+        let defaultsSuite = "minimal-supersede-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuite))
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+        let cache = SourceCandidatesCache(ttl: 300, defaults: defaults)
+        let useCase = Self.makeSwitchUseCase(repo: repo, gate: gate, cache: cache)
+
+        let runner = AlternativeSourceSearchRunner()
+        let candidatesBox = LockedBox<[AlternativeSource]>([])
+        let unmatchedBox = LockedBox<[UnmatchedSwitchSource]>([
+            UnmatchedSwitchSource(sourceID: "agg-1", sourceName: "📚书山聚合", failed: true, message: "超时")
+        ])
+        let retryingHistory = LockedBox<[String?]>([])
+        let currentRetrying = LockedBox<String?>(nil)
+
+        // 1. 启动单源重试并停在门口，确认加载状态已点亮
+        await gate.configure("agg-1", behavior: .gatedSuccess(title: "测试书名", author: "作者甲"))
+        let retryTask = Task {
+            await runner.retrySingleSource(
+                sourceID: "agg-1",
+                useCase: useCase,
+                title: "测试书名",
+                author: "作者甲",
+                currentSourceID: "origin",
+                expectedSourceType: "text",
+                expectedBookKey: "book-1",
+                currentBookKey: { "book-1" },
+                disabledSourceIDs: { [] },
+                readCurrentState: { (candidatesBox.value, unmatchedBox.value) },
+                applyMergedState: { candidates, unmatched in
+                    candidatesBox.value = candidates
+                    unmatchedBox.value = unmatched
+                },
+                onRetryingChanged: { retrying in
+                    currentRetrying.value = retrying
+                    retryingHistory.value.append(retrying)
+                }
+            )
+        }
+        try await gate.waitUntilStarted("agg-1")
+        XCTAssertEqual(currentRetrying.value, "agg-1")
+
+        // 2. 全量刷新取代暂停的单源重试，且该源在全量刷新中仍未命中：转圈必须立即消失
+        await gate.configure("agg-1", behavior: .failure(SearchSourceTimeoutError(seconds: 10)))
+        await gate.configure("plain-1", behavior: .success(title: "测试书名", author: "作者甲"))
+        let refreshedCandidates = try await runner.run(
+            useCase: useCase,
+            title: "测试书名",
+            author: "作者甲",
+            currentSourceID: "origin",
+            expectedSourceType: "text",
+            forceRefresh: true
+        ) { progress in
+            candidatesBox.value = progress.candidates
+            unmatchedBox.value = progress.unmatchedSources
+        }
+
+        XCTAssertEqual(refreshedCandidates.map(\.sourceID), ["plain-1"])
+        XCTAssertNil(currentRetrying.value)
+        XCTAssertEqual(retryingHistory.value, ["agg-1", nil])
+        XCTAssertEqual(unmatchedBox.value.map(\.sourceID), ["agg-1"])
+
+        // 3. 放行被取代的迟到重试，结果不得写回、转圈保持 nil
+        await gate.resume("agg-1")
+        let lateMatched = await retryTask.value
+        XCTAssertFalse(lateMatched)
+        XCTAssertNil(currentRetrying.value)
+        XCTAssertEqual(retryingHistory.value, ["agg-1", nil])
+        XCTAssertEqual(candidatesBox.value.map(\.sourceID), ["plain-1"])
+        XCTAssertEqual(unmatchedBox.value.map(\.sourceID), ["agg-1"])
+    }
+
     func testPartialCatalogTimeoutDoesNotTriggerFullCatalogFallback() async throws {
         let sourceID = "target-timeout-\(UUID().uuidString)"
         let target = Self.makeSource(alias: sourceID, name: "目标源", sourceURL: "https://\(sourceID).example")

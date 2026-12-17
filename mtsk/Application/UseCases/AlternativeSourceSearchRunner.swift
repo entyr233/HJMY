@@ -15,6 +15,7 @@ final class AlternativeSourceSearchRunner {
     private var sessionID = UUID()
     private var activeRetryID: UUID?
     private var retryTask: Task<Bool, Never>?
+    private var activeRetryStateHandler: (@MainActor (String?) -> Void)?
 
     var isRunning: Bool { task != nil }
 
@@ -88,15 +89,18 @@ final class AlternativeSourceSearchRunner {
         let expectedSessionID = sessionID
         let retryID = UUID()
         activeRetryID = retryID
+        activeRetryStateHandler = onRetryingChanged
         onRetryingChanged(sourceID)
 
         let innerTask = Task<Bool, Never> { @MainActor [weak self] in
             guard let self else { return false }
             defer {
                 if self.activeRetryID == retryID {
+                    let handler = self.activeRetryStateHandler
                     self.activeRetryID = nil
                     self.retryTask = nil
-                    onRetryingChanged(nil)
+                    self.activeRetryStateHandler = nil
+                    handler?(nil)
                 }
             }
 
@@ -172,8 +176,14 @@ final class AlternativeSourceSearchRunner {
         task?.cancel()
         task = nil
         activeID = nil
+        let hadActiveRetry = activeRetryID != nil
+        let retryHandler = activeRetryStateHandler
         retryTask?.cancel()
         retryTask = nil
         activeRetryID = nil
+        activeRetryStateHandler = nil
+        if hadActiveRetry {
+            retryHandler?(nil)
+        }
     }
 }
