@@ -15,6 +15,12 @@ struct ReaderViewportLayout: Equatable {
     let footer: CGRect
     let isDoubleColumn: Bool
     let maxTitleUpwardShift: CGFloat
+    let chapterHeadingBaselineY: CGFloat
+    let titleSpacingReferenceHeight: CGFloat
+
+    var chapterHeadingAnchorOffset: CGFloat {
+        chapterHeadingBaselineY - body.minY
+    }
 
     /// Layout equality that ignores floating-point noise. The safe-area insets are derived by
     /// converting window coordinates, which yields values like 39.99999999999994 vs 40.0 and
@@ -27,6 +33,8 @@ struct ReaderViewportLayout: Equatable {
         }
         return isDoubleColumn == other.isDoubleColumn
             && abs(maxTitleUpwardShift - other.maxTitleUpwardShift) <= tolerance
+            && abs(chapterHeadingBaselineY - other.chapterHeadingBaselineY) <= tolerance
+            && abs(titleSpacingReferenceHeight - other.titleSpacingReferenceHeight) <= tolerance
             && close(body, other.body) && close(title, other.title) && close(footer, other.footer)
     }
 
@@ -42,6 +50,11 @@ struct ReaderViewportLayout: Equatable {
 
     static func titleTopBaseline(safeAreaTop: CGFloat) -> CGFloat {
         verticalWidgetBaseline(safeArea: safeAreaTop, spacing: titleTopSafeSpacing)
+    }
+
+    static func chapterHeadingTopBaseline(safeAreaTop: CGFloat) -> CGFloat {
+        let safe = safeAreaTop.isFinite ? max(0, safeAreaTop) : 0
+        return safe + titleTopSafeSpacing
     }
 
     static func footerBottomBaseline(safeAreaBottom: CGFloat) -> CGFloat {
@@ -353,7 +366,22 @@ struct ReaderViewportLayout: Equatable {
         bottom = min(bottom, max(0, bounds.height - top))
         body = CGRect(x: safe.minX + horizontal, y: bounds.minY + top,
                       width: max(0, safe.width - horizontal * 2), height: max(0, bounds.height - top - bottom))
-        maxTitleUpwardShift = isScroll ? 0 : top
+        let resolvedHeadingBaseline = bounds.minY + min(
+            max(0, bounds.height),
+            Self.chapterHeadingTopBaseline(safeAreaTop: safeAreaInsets.top)
+        )
+        if isScroll {
+            chapterHeadingBaselineY = body.minY
+            maxTitleUpwardShift = 0
+            titleSpacingReferenceHeight = body.height
+        } else {
+            chapterHeadingBaselineY = resolvedHeadingBaseline
+            maxTitleUpwardShift = max(0, resolvedHeadingBaseline - bounds.minY)
+            titleSpacingReferenceHeight = max(
+                0,
+                bounds.height - (resolvedHeadingBaseline - bounds.minY) - max(0, safeAreaInsets.bottom)
+            )
+        }
         // A user-enabled wide layout applies to the current window, regardless of idiom/orientation.
         let minimumColumnWidth = max(280, fontSize * 14)
         isDoubleColumn = !isScroll && allowsDoubleColumn && body.width >= minimumColumnWidth * 2 + Self.columnSpacing

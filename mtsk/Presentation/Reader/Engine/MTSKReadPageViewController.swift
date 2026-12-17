@@ -425,7 +425,7 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
             chapterHeadingLabel.isHidden = false
             chapterHeadingLabel.frame = CGRect(
                 x: layout.body.minX,
-                y: layout.body.minY + headingMetrics.topSpacing,
+                y: layout.chapterHeadingBaselineY + headingMetrics.topSpacing,
                 width: columnSize.width,
                 height: headingMetrics.textHeight
             )

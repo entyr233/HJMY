@@ -1008,11 +1008,12 @@ struct LocalBookReaderView: View {
         autoReadSession.pause()
         closePanel()
         let viewportSize = windowMetrics.size
+        let physicalInsets = ReaderViewportLayout.currentWindowSafeAreaInsets()
         let safeInsets = UIEdgeInsets(
-            top: viewportSafeAreaInsets.top,
-            left: viewportSafeAreaInsets.leading,
-            bottom: viewportSafeAreaInsets.bottom,
-            right: viewportSafeAreaInsets.trailing
+            top: max(viewportSafeAreaInsets.top, physicalInsets.top),
+            left: max(viewportSafeAreaInsets.leading, physicalInsets.left),
+            bottom: max(viewportSafeAreaInsets.bottom, physicalInsets.bottom),
+            right: max(viewportSafeAreaInsets.trailing, physicalInsets.right)
         )
         let dialogueHighlight = preferences.effectiveDialogueHighlight(
             for: annotationBookID,

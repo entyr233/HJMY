@@ -364,19 +364,27 @@ struct ReaderLivePreviewInvalidationPlanner {
         let nextCol = nextLayout.columnSize
         let columnWidthChanged = abs(prevCol.width - nextCol.width) > 0.01
         let columnHeightChanged = abs(prevCol.height - nextCol.height) > 0.01
-        let prevEffectiveTop = ReaderTypographyLimits.safeTitleSpacings(
+        let prevSafe = ReaderTypographyLimits.safeTitleSpacings(
             top: draft.titleTopSpacing,
             bottom: draft.titleBottomSpacing,
-            availableHeight: prevCol.height,
+            availableHeight: previous.viewportLayout.titleSpacingReferenceHeight,
             maxNegativeTopSpacing: previous.geometryKey.isScrollMode ? 0 : previous.viewportLayout.maxTitleUpwardShift
-        ).top
-        let nextEffectiveTop = ReaderTypographyLimits.safeTitleSpacings(
+        )
+        let nextSafe = ReaderTypographyLimits.safeTitleSpacings(
             top: draft.titleTopSpacing,
             bottom: draft.titleBottomSpacing,
-            availableHeight: nextCol.height,
+            availableHeight: nextLayout.titleSpacingReferenceHeight,
             maxNegativeTopSpacing: nextGeometryKey.isScrollMode ? 0 : nextLayout.maxTitleUpwardShift
-        ).top
-        let effectiveTopSpacingChanged = abs(prevEffectiveTop - nextEffectiveTop) > 0.01
+        )
+        let effectiveTitleSpacingsChanged = abs(prevSafe.top - nextSafe.top) > 0.01
+            || abs(prevSafe.bottom - nextSafe.bottom) > 0.01
+        let hasChapterTitle = !ReaderInlineMedia.displayTitle(
+            contentTitle: context.contentTitle ?? "",
+            chapterTitle: context.chapterTitle
+        ).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let headingAnchorOffsetChanged = hasChapterTitle
+            && !nextGeometryKey.isScrollMode
+            && abs(previous.viewportLayout.chapterHeadingAnchorOffset - nextLayout.chapterHeadingAnchorOffset) > 0.01
         let doubleColumnChanged = previous.viewportLayout.isDoubleColumn != nextLayout.isDoubleColumn
         let scrollModeChanged = previous.geometryKey.isScrollMode != nextGeometryKey.isScrollMode
         let totalUTF16 = context.bodyText.utf16.count
@@ -388,7 +396,8 @@ struct ReaderLivePreviewInvalidationPlanner {
 
         let needsReslice = columnWidthChanged
             || columnHeightChanged
-            || effectiveTopSpacingChanged
+            || effectiveTitleSpacingsChanged
+            || headingAnchorOffsetChanged
             || doubleColumnChanged
             || scrollModeChanged
             || needsFurtherSlicing
@@ -498,7 +507,7 @@ struct ReaderLivePreviewView: View {
 
         let headingRect = CGRect(
             x: viewportLayout.body.minX,
-            y: viewportLayout.body.minY + headingMetrics.topSpacing,
+            y: viewportLayout.chapterHeadingBaselineY + headingMetrics.topSpacing,
             width: viewportLayout.columnSize.width,
             height: headingMetrics.textHeight
         )
@@ -515,7 +524,7 @@ struct ReaderLivePreviewView: View {
     }
 
     static func actualSizeTitleDefaultTopY(layout: ReaderViewportLayout, topSpacing: CGFloat?) -> CGFloat {
-        let headingTopY = layout.body.minY + min(0, topSpacing ?? 0)
+        let headingTopY = layout.chapterHeadingBaselineY + min(0, topSpacing ?? 0)
         return max(0, headingTopY - 14)
     }
 
@@ -534,10 +543,31 @@ struct ReaderLivePreviewView: View {
         let spacings = ReaderTypographyLimits.safeTitleSpacings(
             top: draft.titleTopSpacing,
             bottom: draft.titleBottomSpacing,
-            availableHeight: layout.columnSize.height,
+            availableHeight: layout.titleSpacingReferenceHeight,
             maxNegativeTopSpacing: isScrollMode ? 0 : layout.maxTitleUpwardShift
         )
-        return (spacings.top, 0, spacings.bottom, max(0, spacings.top + spacings.bottom))
+        return (spacings.top, 0, spacings.bottom, 0)
+    }
+
+    static func canvasPresentation(
+        isFullscreen: Bool,
+        mode: ReaderLivePreviewMode,
+        containerSize: CGSize,
+        referenceSize: CGSize
+    ) -> (scale: CGFloat, padding: CGFloat, cornerRadius: CGFloat, usesAutoFocusPan: Bool) {
+        if isFullscreen {
+            return (scale: 1, padding: 0, cornerRadius: 0, usesAutoFocusPan: false)
+        }
+        switch mode {
+        case .fitPage:
+            let pad: CGFloat = 12
+            let availW = max(1, containerSize.width - pad * 2)
+            let availH = max(1, containerSize.height - pad * 2)
+            let scale = min(availW / max(1, referenceSize.width), availH / max(1, referenceSize.height))
+            return (scale: scale, padding: pad, cornerRadius: 10, usesAutoFocusPan: false)
+        case .actualSize:
+            return (scale: 1, padding: 0, cornerRadius: 0, usesAutoFocusPan: true)
+        }
     }
 
     private var referenceSize: CGSize {
@@ -588,20 +618,25 @@ struct ReaderLivePreviewView: View {
                     )
                     .frame(width: referenceSize.width, height: referenceSize.height)
 
-                    if mode == .fitPage {
-                        let pad: CGFloat = 12
-                        let availW = max(1, containerSize.width - pad * 2)
-                        let availH = max(1, containerSize.height - pad * 2)
-                        let scale = min(availW / referenceSize.width, availH / referenceSize.height)
+                    let presentation = Self.canvasPresentation(
+                        isFullscreen: isFullscreen,
+                        mode: mode,
+                        containerSize: containerSize,
+                        referenceSize: referenceSize
+                    )
+                    if isFullscreen {
                         canvas
-                            .scaleEffect(scale, anchor: .center)
+                            .frame(width: containerSize.width, height: containerSize.height, alignment: .topLeading)
+                    } else if mode == .fitPage {
+                        canvas
+                            .scaleEffect(presentation.scale, anchor: .center)
                             .frame(
-                                width: referenceSize.width * scale,
-                                height: referenceSize.height * scale
+                                width: referenceSize.width * presentation.scale,
+                                height: referenceSize.height * presentation.scale
                             )
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: presentation.cornerRadius, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                RoundedRectangle(cornerRadius: presentation.cornerRadius, style: .continuous)
                                     .stroke(Color.primary.opacity(0.14), lineWidth: 1)
                             )
                             .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
@@ -645,7 +680,7 @@ struct ReaderLivePreviewView: View {
                     context.theme.fallbackBackgroundColor
                 }
 
-                if context.isSampleContent {
+                if !isFullscreen && context.isSampleContent {
                     VStack {
                         HStack {
                             Spacer()
@@ -700,7 +735,7 @@ struct ReaderLivePreviewView: View {
 
     private var previewBackdrop: some View {
         Group {
-            if mode == .fitPage {
+            if !isFullscreen && mode == .fitPage {
                 Color.black.opacity(context.theme.isDark ? 0.35 : 0.10)
             } else {
                 context.theme.fallbackBackgroundColor
@@ -725,6 +760,7 @@ struct ReaderLivePreviewView: View {
                 if let current = renderedOutput,
                    abs(current.viewportLayout.columnSize.width - nextLayout.columnSize.width) <= 0.01,
                    abs(current.viewportLayout.columnSize.height - nextLayout.columnSize.height) <= 0.01,
+                   abs(current.viewportLayout.chapterHeadingAnchorOffset - nextLayout.chapterHeadingAnchorOffset) <= 0.01,
                    current.viewportLayout.isDoubleColumn == nextLayout.isDoubleColumn {
                     renderedOutput = current.updatingViewportLayout(nextLayout)
                 }
@@ -950,7 +986,7 @@ struct ReaderLivePreviewView: View {
                     : block.resolvedMetrics(maxHeight: max(layout.columnSize.height, 0))
             }
             if activeGuide == .titleTopSpacing, let metrics, metrics.textHeight > 0 {
-                let junctionY = layout.body.minY + metrics.topSpacing
+                let junctionY = layout.chapterHeadingBaselineY + metrics.topSpacing
                 targetTopY = junctionY - containerSize.height * 0.35
             } else if activeGuide == .titleBottomSpacing, let metrics, metrics.textHeight > 0 {
                 // Keep heading last line + first paragraph start centered in the preview viewport.
@@ -1029,23 +1065,22 @@ struct ReaderFullscreenPreviewOverlay: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            context.theme.fallbackBackgroundColor
-                .ignoresSafeArea()
-
             ReaderLivePreviewView(
                 context: context,
                 draft: draft,
                 activeSection: activeSection,
-                mode: .fitPage,
+                mode: .actualSize,
                 activeGuide: nil,
                 appearanceLibrary: appearanceLibrary,
                 isFullscreen: true
             )
-            .ignoresSafeArea()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(context.theme.fallbackBackgroundColor)
             .contentShape(Rectangle())
             .onTapGesture {
                 onDismiss()
             }
+            .ignoresSafeArea(.all)
 
             Button {
                 AppHaptics.light()
@@ -1267,7 +1302,7 @@ private struct MTSKPreviewTextLayerView: UIViewRepresentable {
                 headingLabel.isHidden = false
                 headingLabel.frame = CGRect(
                     x: layout.body.minX,
-                    y: layout.body.minY + headingMetrics.topSpacing,
+                    y: layout.chapterHeadingBaselineY + headingMetrics.topSpacing,
                     width: columnSize.width,
                     height: headingMetrics.textHeight
                 )
@@ -1402,7 +1437,7 @@ private struct ReaderPreviewGuideOverlay: View {
                     layout: layout,
                     isScrollMode: isScrollMode
                 )
-                let baselineY = layout.body.minY
+                let baselineY = layout.chapterHeadingBaselineY
                 let headingTopY = baselineY + metrics.topSpacing
                 let bandTop = min(baselineY, headingTopY)
                 let bandHeight = abs(metrics.topSpacing)
@@ -1413,6 +1448,11 @@ private struct ReaderPreviewGuideOverlay: View {
                         .offset(x: layout.body.minX, y: bandTop)
                 }
                 baselineHorizontalLine(y: baselineY)
+                baselineTag(isScrollMode ? "默认 0" : "标题基准 0")
+                    .position(
+                        x: max(54, referenceSize.width - 48),
+                        y: baselineY <= 16 ? baselineY + 11 : max(12, baselineY - 11)
+                    )
                 dashedHorizontalLine(y: headingTopY)
                 guidePill("标题上间距 \(signedOffsetText(Double(metrics.topSpacing)))")
                     .position(
@@ -1427,7 +1467,7 @@ private struct ReaderPreviewGuideOverlay: View {
                     layout: layout,
                     isScrollMode: isScrollMode
                 )
-                let gapTop = layout.body.minY + metrics.topSpacing + metrics.textHeight
+                let gapTop = layout.chapterHeadingBaselineY + metrics.topSpacing + metrics.textHeight
                 let bodyStartY = layout.body.minY + metrics.totalHeight
                 let gapHeight = max(0, bodyStartY - gapTop)
                 if gapHeight > 0.5 {
@@ -1438,7 +1478,12 @@ private struct ReaderPreviewGuideOverlay: View {
                 }
                 dashedHorizontalLine(y: gapTop)
                 dashedHorizontalLine(y: bodyStartY)
-                guidePill("标题下间距 \(Int(metrics.bottomSpacing.rounded()))")
+                let minGapText = "\(Int(metrics.bottomSpacing.rounded()))"
+                let actualGapText = "\(Int(gapHeight.rounded()))"
+                let bottomGuideLabel = !isScrollMode && metrics.textHeight > 0 && gapHeight > metrics.bottomSpacing + 0.5
+                    ? "标题下间距 ≥\(minGapText)（实际 \(actualGapText)）"
+                    : "标题下间距 \(minGapText)"
+                guidePill(bottomGuideLabel)
                     .position(x: referenceSize.width / 2, y: max(20, min(referenceSize.height - 20, gapTop + max(gapHeight / 2, 14))))
 
             case .headerMargins:

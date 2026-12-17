@@ -2284,8 +2284,13 @@ struct ReaderTypographyDraftControls: View {
     private var titleSpacingConstraintHints: (top: String?, bottom: String?) {
         let referenceLayout = referenceViewportLayout
         let titleTopRanges = titleTopSpacingRanges
-        let effectiveAvailableHeight = (availableBodyHeight.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
-            ?? referenceLayout.columnSize.height
+        let effectiveAvailableHeight: CGFloat
+        if isScrollMode {
+            effectiveAvailableHeight = (availableBodyHeight.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
+                ?? referenceLayout.titleSpacingReferenceHeight
+        } else {
+            effectiveAvailableHeight = referenceLayout.titleSpacingReferenceHeight
+        }
         let maxNegativeTop = isScrollMode ? 0 : referenceLayout.maxTitleUpwardShift
         let maxTotal = effectiveAvailableHeight > 0 ? Int(max(0, (effectiveAvailableHeight * 0.45).rounded(.down))) : 0
         let safeSpacings = ReaderTypographyLimits.safeTitleSpacings(

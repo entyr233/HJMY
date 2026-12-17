@@ -361,6 +361,7 @@ enum MTSKReaderTypesettingPipeline {
         width: CGFloat,
         availableHeight: CGFloat? = nil,
         maxNegativeTopSpacing: CGFloat = 0,
+        anchorOffset: CGFloat = 0,
         config: MTSKReaderTypesettingConfig
     ) -> MTSKChapterTitleBlock? {
         MTSKChapterTitleBlock.make(
@@ -371,8 +372,40 @@ enum MTSKReaderTypesettingPipeline {
             style: config.titleStyle,
             width: width,
             availableHeight: availableHeight,
-            maxNegativeTopSpacing: maxNegativeTopSpacing
+            maxNegativeTopSpacing: maxNegativeTopSpacing,
+            anchorOffset: anchorOffset
         )
+    }
+
+    private static func resolvedTitleBlock(
+        chapterTitle: String,
+        contentTitle: String,
+        attrString: NSAttributedString,
+        layout: ReaderViewportLayout,
+        config: MTSKReaderTypesettingConfig
+    ) -> MTSKChapterTitleBlock? {
+        let columnSize = layout.columnSize
+        let columnCount = layout.isDoubleColumn ? 2 : 1
+        let maxNegativeTop = config.isScrollMode ? 0 : layout.maxTitleUpwardShift
+        let anchorOffset = config.isScrollMode ? 0 : layout.chapterHeadingAnchorOffset
+        let rawTitleBlock = chapterTitleBlock(
+            chapterTitle: chapterTitle,
+            contentTitle: contentTitle,
+            width: columnSize.width,
+            availableHeight: layout.titleSpacingReferenceHeight,
+            maxNegativeTopSpacing: maxNegativeTop,
+            anchorOffset: anchorOffset,
+            config: config
+        )
+        return config.isScrollMode
+            ? rawTitleBlock
+            : rawTitleBlock?.fitting(
+                body: attrString,
+                columnSize: columnSize,
+                columnCount: columnCount,
+                maxNegativeTopSpacing: maxNegativeTop,
+                spacingReferenceHeight: layout.titleSpacingReferenceHeight
+            )
     }
 
     /// 判断在文字排版参数未变、仅容器尺寸变化时，是否可直接复用先前构造的 `NSAttributedString`。
@@ -672,23 +705,13 @@ enum MTSKReaderTypesettingPipeline {
         }
         let attrString = makeAttributedString(from: text, html: mediaHTML, columnSize: columnSize, config: config)
         let columnCount = layout.isDoubleColumn ? 2 : 1
-        let maxNegativeTop = config.isScrollMode ? 0 : layout.maxTitleUpwardShift
-        let rawTitleBlock = chapterTitleBlock(
+        let titleBlock = resolvedTitleBlock(
             chapterTitle: chapterTitle,
             contentTitle: contentTitle,
-            width: columnSize.width,
-            availableHeight: columnSize.height,
-            maxNegativeTopSpacing: maxNegativeTop,
+            attrString: attrString,
+            layout: layout,
             config: config
         )
-        let titleBlock = config.isScrollMode
-            ? rawTitleBlock
-            : rawTitleBlock?.fitting(
-                body: attrString,
-                columnSize: columnSize,
-                columnCount: columnCount,
-                maxNegativeTopSpacing: maxNegativeTop
-            )
         let reserved = config.isScrollMode ? 0 : (titleBlock?.height ?? 0)
         let (slices, heights) = slicePages(
             attrString,
@@ -765,23 +788,13 @@ enum MTSKReaderTypesettingPipeline {
         guard !shouldCancel() else { return nil }
 
         let columnCount = layout.isDoubleColumn ? 2 : 1
-        let maxNegativeTop = config.isScrollMode ? 0 : layout.maxTitleUpwardShift
-        let rawTitleBlock = chapterTitleBlock(
+        let titleBlock = resolvedTitleBlock(
             chapterTitle: chapterTitle,
             contentTitle: contentTitle,
-            width: columnSize.width,
-            availableHeight: columnSize.height,
-            maxNegativeTopSpacing: maxNegativeTop,
+            attrString: attrString,
+            layout: layout,
             config: config
         )
-        let titleBlock = config.isScrollMode
-            ? rawTitleBlock
-            : rawTitleBlock?.fitting(
-                body: attrString,
-                columnSize: columnSize,
-                columnCount: columnCount,
-                maxNegativeTopSpacing: maxNegativeTop
-            )
         guard !shouldCancel() else { return nil }
 
         let reserved = config.isScrollMode ? 0 : (titleBlock?.height ?? 0)

@@ -1,6 +1,7 @@
 import Combine
 import CoreText
 import Foundation
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import XCTest
@@ -379,10 +380,20 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
             safeAreaInsets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0),
             isScroll: false
         )
-        XCTAssertGreaterThan(dynamicIslandRanges.step.lowerBound, -121)
-        XCTAssertLessThan(dynamicIslandRanges.step.lowerBound, -60)
-        XCTAssertEqual(dynamicIslandRanges.step.upperBound, 100)
-        XCTAssertEqual(dynamicIslandRanges.input.upperBound, 300)
+        XCTAssertEqual(dynamicIslandRanges.step, -67...100)
+        XCTAssertEqual(dynamicIslandRanges.input, -67...300)
+
+        var decoupledPrefs = zeroSafePrefs
+        decoupledPrefs.topMargin = 55
+        decoupledPrefs.showChapterTitle = false
+        let decoupledRanges = ReaderViewportLayout.effectiveTitleTopSpacingRanges(
+            for: decoupledPrefs,
+            viewportSize: CGSize(width: 393, height: 852),
+            safeAreaInsets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0),
+            isScroll: false
+        )
+        XCTAssertEqual(decoupledRanges.step, -67...100)
+        XCTAssertEqual(decoupledRanges.input, -67...300)
 
         var flatPrefs = zeroSafePrefs
         flatPrefs.showChapterTitle = false
@@ -1028,19 +1039,20 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         let baseBody = Array(repeating: "暮色沿着青石长街缓缓漫开，檐下灯笼逐一亮起，暖黄的光晕落在微湿的石板路上。", count: 35)
             .joined(separator: "\n\n")
 
-        // 1. Paginated upward shift allows entering safe area up to physical top (maxTitleUpwardShift == body.minY).
+        // 1. Paginated chapter heading uses an independent baseline (safeAreaTop + 8), allowing upward shift
+        //    into safe area down to physical screen top (y = 0) regardless of body topMargin.
         let clampedOut = MTSKReaderTypesettingPipeline.renderChapter(
             text: baseBody,
             chapterTitle: "第一章",
             config: baseConfig
         )
-        let maxShift = clampedOut.viewportLayout.body.minY
-        XCTAssertGreaterThan(maxShift, safeArea.top)
-        XCTAssertEqual(clampedOut.viewportLayout.maxTitleUpwardShift, maxShift, accuracy: 0.01)
-        XCTAssertEqual(clampedOut.titleBlock?.topSpacing ?? 0, -min(120, maxShift), accuracy: 0.01)
+        let expectedBaseline = safeArea.top + ReaderViewportLayout.titleTopSafeSpacing
+        XCTAssertEqual(clampedOut.viewportLayout.chapterHeadingBaselineY, expectedBaseline, accuracy: 0.01)
+        XCTAssertEqual(clampedOut.viewportLayout.maxTitleUpwardShift, expectedBaseline, accuracy: 0.01)
+        XCTAssertEqual(clampedOut.titleBlock?.topSpacing ?? 0, -expectedBaseline, accuracy: 0.01)
 
-        // When topMargin pulls body inside safe area (e.g. body.minY < safeAreaTop) without hitting 0,
-        // title can still shift up to body.minY; when body.minY == 0, upward shift stops at 0 without mutating body.
+        // When topMargin pulls body inside safe area (body.minY < safeAreaTop) or to 0,
+        // heading baseline and upward shift remain decoupled and body is not mutated.
         var intrudingConfig = baseConfig
         intrudingConfig.topMargin = -80
         let intrudingOut = MTSKReaderTypesettingPipeline.renderChapter(
@@ -1051,8 +1063,9 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         let expectedIntrudingLayout = MTSKReaderTypesettingPipeline.viewportLayout(for: intrudingConfig)
         XCTAssertEqual(intrudingOut.viewportLayout.body, expectedIntrudingLayout.body)
         XCTAssertLessThan(intrudingOut.viewportLayout.body.minY, safeArea.top)
-        XCTAssertEqual(intrudingOut.viewportLayout.maxTitleUpwardShift, intrudingOut.viewportLayout.body.minY, accuracy: 0.01)
-        XCTAssertEqual(intrudingOut.titleBlock?.topSpacing ?? 0, -intrudingOut.viewportLayout.body.minY, accuracy: 0.01)
+        XCTAssertEqual(intrudingOut.viewportLayout.chapterHeadingBaselineY, expectedBaseline, accuracy: 0.01)
+        XCTAssertEqual(intrudingOut.viewportLayout.maxTitleUpwardShift, expectedBaseline, accuracy: 0.01)
+        XCTAssertEqual(intrudingOut.titleBlock?.topSpacing ?? 0, -expectedBaseline, accuracy: 0.01)
 
         var edgeConfig = baseConfig
         edgeConfig.topMargin = -100
@@ -1062,20 +1075,20 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
             config: edgeConfig
         )
         XCTAssertEqual(edgeOut.viewportLayout.body.minY, 0, accuracy: 0.01)
-        XCTAssertEqual(edgeOut.viewportLayout.maxTitleUpwardShift, 0, accuracy: 0.01)
-        XCTAssertEqual(edgeOut.titleBlock?.topSpacing ?? -1, 0, accuracy: 0.01)
+        XCTAssertEqual(edgeOut.viewportLayout.maxTitleUpwardShift, expectedBaseline, accuracy: 0.01)
+        XCTAssertEqual(edgeOut.titleBlock?.topSpacing ?? 0, -expectedBaseline, accuracy: 0.01)
 
-        // Actual-size default .title focus shifts up when topSpacing is negative so heading top stays unclipped.
+        // Actual-size default .title focus uses chapterHeadingBaselineY so negative topSpacing stays unclipped.
         let focusTopY = ReaderLivePreviewView.actualSizeTitleDefaultTopY(
             layout: clampedOut.viewportLayout,
             topSpacing: clampedOut.titleBlock?.topSpacing
         )
-        XCTAssertLessThan(focusTopY, clampedOut.viewportLayout.body.minY - 14)
-        XCTAssertEqual(
-            focusTopY,
-            max(0, clampedOut.viewportLayout.body.minY + (clampedOut.titleBlock?.topSpacing ?? 0) - 14),
-            accuracy: 0.01
+        XCTAssertEqual(focusTopY, 0, accuracy: 0.01)
+        let midFocusY = ReaderLivePreviewView.actualSizeTitleDefaultTopY(
+            layout: clampedOut.viewportLayout,
+            topSpacing: -20
         )
+        XCTAssertEqual(midFocusY, max(0, expectedBaseline - 20 - 14), accuracy: 0.01)
 
         // 2. Scroll mode clamps negative topSpacing to 0 while keeping raw setting intact.
         var scrollConfig = baseConfig
@@ -1138,9 +1151,41 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
             vc.view.subviews.compactMap { $0 as? UILabel }.first { $0.accessibilityIdentifier == "reader.page.heading" }
         )
         XCTAssertFalse(headingLabel.isHidden)
-        XCTAssertEqual(headingLabel.frame.minY, zeroOut.viewportLayout.body.minY + zeroTitleBlock.topSpacing, accuracy: 0.5)
+        XCTAssertEqual(headingLabel.frame.minY, zeroOut.viewportLayout.chapterHeadingBaselineY + zeroTitleBlock.topSpacing, accuracy: 0.5)
         XCTAssertEqual(headingLabel.frame.height, zeroTitleBlock.textHeight, accuracy: 0.5)
         XCTAssertEqual(vc.textViewL.frame.minY, zeroOut.viewportLayout.body.minY, accuracy: 0.5)
+
+        // Zero reservation also holds when a large body topMargin places body.minY below heading + bottomSpacing:
+        // heading stays anchored at chapterHeadingBaselineY while body begins cleanly at body.minY.
+        var largeBodyTopConfig = zeroConfig
+        largeBodyTopConfig.topMargin = 70
+        largeBodyTopConfig.typography = ReaderTypographySettings(
+            headIndentCharacters: 2,
+            fontWeight: 0,
+            wordSpacing: 0,
+            paragraphSpacing: 14,
+            titleWordSpacing: 0,
+            titleLineSpacing: 10,
+            titleTopSpacing: 0,
+            titleBottomSpacing: 14,
+            titleFontWeight: 3,
+            titleFontSizeOffset: 1
+        )
+        let largeBodyTopOut = MTSKReaderTypesettingPipeline.renderChapter(
+            text: baseBody,
+            chapterTitle: "第一章",
+            config: largeBodyTopConfig
+        )
+        let largeBodyTitle = try XCTUnwrap(largeBodyTopOut.titleBlock)
+        XCTAssertGreaterThan(largeBodyTitle.textHeight, 0)
+        XCTAssertEqual(largeBodyTitle.height, 0, accuracy: 0.01)
+        vc.viewportLayout = largeBodyTopOut.viewportLayout
+        vc.pageModel = largeBodyTopOut.pageModels.first
+        vc.view.layoutIfNeeded()
+        XCTAssertFalse(headingLabel.isHidden)
+        XCTAssertEqual(headingLabel.frame.minY, largeBodyTopOut.viewportLayout.chapterHeadingBaselineY, accuracy: 0.5)
+        XCTAssertEqual(vc.textViewL.frame.minY, largeBodyTopOut.viewportLayout.body.minY, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(vc.textViewL.frame.minY - headingLabel.frame.maxY, largeBodyTitle.bottomSpacing - 0.5)
 
         // Editor collision visibility priority without changing body reservation:
         // - Overlapped + editing .header -> shows header, temporarily hides heading.
@@ -1212,6 +1257,7 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
             config: aboveHeaderConfig
         )
         let abovePage0 = try XCTUnwrap(aboveHeaderOut.pageModels.first)
+        XCTAssertEqual(abovePage0.titleBlock?.topSpacing ?? 0, -8, accuracy: 0.01)
         let aboveVisibility = ReaderLivePreviewView.effectiveTopElementVisibility(
             for: abovePage0,
             visibility: showHeader,
@@ -1247,7 +1293,10 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertTrue(extremeDouble.viewportLayout.isDoubleColumn)
         let doublePage0 = try XCTUnwrap(extremeDouble.pageModels.first)
         let doubleTitle = try XCTUnwrap(doublePage0.titleBlock)
-        XCTAssertLessThanOrEqual(doubleTitle.bottomSpacing, floor(extremeDouble.viewportLayout.columnSize.height * 0.45))
+        XCTAssertLessThanOrEqual(
+            doubleTitle.bottomSpacing,
+            floor(extremeDouble.viewportLayout.titleSpacingReferenceHeight * 0.45)
+        )
 
         vc.isDoubleColumn = true
         vc.view.frame = doubleColConfig.viewportBounds
@@ -1264,9 +1313,26 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
             XCTAssertEqual(CTFrameGetVisibleStringRange(ctFrame).length, ct.text.length)
         }
 
-        // 5. Same columnSize.height with different maxTitleUpwardShift:
-        //    - When effective titleTopSpacing is unchanged (-20), planner must return .overlayOnly.
-        //    - When effective titleTopSpacing changes (-110 clamped at -103 vs -110), planner must return .resliceOnly.
+        // Extreme short body viewport with positive anchorOffset: spanBudget <= 0 hides heading cleanly with 0 reservation.
+        let impossibleHeadingBlock = try XCTUnwrap(
+            MTSKChapterTitleBlock.make(
+                title: "第一章",
+                bodyFontSize: 20,
+                style: MTSKChapterTitleStyle(topSpacing: 0, bottomSpacing: 14),
+                width: 353,
+                availableHeight: 400,
+                maxNegativeTopSpacing: 67,
+                anchorOffset: 67
+            )
+        )
+        let hiddenMetrics = impossibleHeadingBlock.resolvedMetrics(maxHeight: 40)
+        XCTAssertEqual(hiddenMetrics.textHeight, 0)
+        XCTAssertEqual(hiddenMetrics.totalHeight, 0)
+
+        // 5. Same columnSize.height with inverse topMargin / bottomMargin (10,20 -> 20,10):
+        //    - When chapter heading is present, decoupled anchorOffset changes so planner must return .resliceOnly
+        //      and first-page reservation adjusts accordingly.
+        //    - When a pure overlay toggle changes under identical columnSize & anchorOffset, planner returns .overlayOnly.
         let theme = ReaderAppearanceLibrary.shared.theme(for: 0)
         let context = ReaderLivePreviewContext(
             chapterTitle: "第一章",
@@ -1286,7 +1352,8 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
             bookProgress: 0.1
         )
         var draftA = ReaderLayoutPreferences(snapshot: ReaderLayoutSnapshot(), fontName: "", layoutPresetID: "default1")
-        draftA.titleTopSpacing = -20
+        draftA.titleTopSpacing = 0
+        draftA.titleBottomSpacing = 60
         draftA.topMargin = 10
         draftA.bottomMargin = 20
         var draftB = draftA
@@ -1308,38 +1375,162 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
             focusMode: .chapterStart
         )
         XCTAssertEqual(planA.nextState.viewportLayout.columnSize.height, planB.nextState.viewportLayout.columnSize.height, accuracy: 0.01)
-        XCTAssertNotEqual(planA.nextState.viewportLayout.maxTitleUpwardShift, planB.nextState.viewportLayout.maxTitleUpwardShift)
+        XCTAssertEqual(planA.nextState.viewportLayout.maxTitleUpwardShift, planB.nextState.viewportLayout.maxTitleUpwardShift, accuracy: 0.01)
+        XCTAssertNotEqual(planA.nextState.viewportLayout.chapterHeadingAnchorOffset, planB.nextState.viewportLayout.chapterHeadingAnchorOffset)
         XCTAssertFalse(planA.nextState.viewportLayout.isApproximatelyEqual(to: planB.nextState.viewportLayout))
-        if case .overlayOnly = planB.action {
-            // Expected: effective titleTopSpacing (-20) stayed unchanged across topMargin 10->20.
+        if case .resliceOnly = planB.action {
+            // Expected: body.minY moved down 10pt while decoupled heading baseline stayed fixed.
         } else {
-            XCTFail("Expected .overlayOnly when effective upward shift is unchanged under identical columnSize, got \(planB.action)")
+            XCTFail("Expected .resliceOnly when chapterHeadingAnchorOffset changes under identical columnSize, got \(planB.action)")
         }
 
-        var clampedDraftA = draftA
-        clampedDraftA.titleTopSpacing = -110 // planC maxShift=103 -> effective -103
-        var clampedDraftB = draftB
-        clampedDraftB.titleTopSpacing = -110 // planD maxShift=113 -> effective -110
-        let planC = ReaderLivePreviewInvalidationPlanner.plan(
-            previous: nil,
-            draft: clampedDraftA,
+        var overlayDraft = draftB
+        overlayDraft.showBookProgress.toggle()
+        let planOverlay = ReaderLivePreviewInvalidationPlanner.plan(
+            previous: planB.nextState,
+            draft: overlayDraft,
             context: context,
             referenceSize: CGSize(width: 393, height: 852),
             focusMode: .chapterStart
         )
-        let planD = ReaderLivePreviewInvalidationPlanner.plan(
-            previous: planC.nextState,
-            draft: clampedDraftB,
-            context: context,
-            referenceSize: CGSize(width: 393, height: 852),
-            focusMode: .chapterStart
-        )
-        XCTAssertEqual(planC.nextState.viewportLayout.columnSize.height, planD.nextState.viewportLayout.columnSize.height, accuracy: 0.01)
-        if case .resliceOnly = planD.action {
-            // Expected: effective titleTopSpacing changed from -103 to -110 under identical columnSize.
+        if case .overlayOnly = planOverlay.action {
+            // Expected: non-geometry chrome toggle keeps columnSize and anchorOffset identical.
         } else {
-            XCTFail("Expected .resliceOnly when effective upward shift changes under identical columnSize, got \(planD.action)")
+            XCTFail("Expected .overlayOnly when columnSize and anchorOffset stay unchanged, got \(planOverlay.action)")
         }
+
+        // 6. MTSKReaderEngineHostViewController adjacent pagination cache must invalidate when inverse topMargin/bottomMargin
+        //    keep columnSize.height identical while changing chapterHeadingAnchorOffset.
+        let host = MTSKReaderEngineHostViewController()
+        host.requiresAttachedWindow = false
+        host.viewportInsets = safeArea
+        host.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        host.fontSize = 20
+        host.lineSpacing = 10
+        host.paragraphSpacing = 14
+        host.horizontalPadding = 20
+        host.topMargin = 10
+        host.bottomMargin = 20
+        host.titleStyle = MTSKChapterTitleStyle(topSpacing: 0, bottomSpacing: 60)
+
+        let nextChapterItem = ChapterItem(sourceID: "test", title: "第二章 远山", url: "https://example.com/2", index: 1)
+        let candidate1 = ReaderAdjacentChapterPageCandidate(
+            id: "c1",
+            bookID: "book-1",
+            chapter: nextChapterItem,
+            chapterIndex: 1,
+            contentRevision: "rev-1",
+            sourceID: "test",
+            finalURL: "https://example.com/2",
+            cleanContent: "",
+            contentTitle: "",
+            nativeDisplayText: baseBody,
+            nativeChapterID: "ch-1"
+        )
+        host.updateContent(
+            text: baseBody,
+            contentRevision: "rev-0",
+            chapterTitle: "第一章",
+            chapterIndex: 0,
+            chapterID: "ch-0",
+            sourceID: "test",
+            adjacentCandidates: [candidate1]
+        )
+        host.view.layoutIfNeeded()
+        let adjBefore = try XCTUnwrap(host.adjacentPages(chapterIndex: 1).first)
+        let adjHeightBefore = try XCTUnwrap(adjBefore.titleBlock?.height)
+        XCTAssertGreaterThan(adjHeightBefore, 20)
+
+        host.updateTypography(
+            fontSize: 20,
+            lineSpacing: 10,
+            paragraphSpacing: 14,
+            wordSpacing: 0,
+            fontName: "",
+            headIndentCharacters: 2,
+            horizontalPadding: 20,
+            topMargin: 20,
+            bottomMargin: 10,
+            textColor: .label,
+            backgroundColor: .systemBackground,
+            titleStyle: MTSKChapterTitleStyle(topSpacing: 0, bottomSpacing: 60)
+        )
+        let adjAfter = try XCTUnwrap(host.adjacentPages(chapterIndex: 1).first)
+        let adjHeightAfter = try XCTUnwrap(adjAfter.titleBlock?.height)
+        XCTAssertEqual(adjHeightBefore - adjHeightAfter, 10, accuracy: 0.5)
+
+        // 7. Fullscreen preview uses true 1:1 presentation (scale=1, padding=0, cornerRadius=0, no auto-focus pan)
+        //    and shares ReaderSystemStatusBarPolicy with the real reader.
+        let fullscreenFit = ReaderLivePreviewView.canvasPresentation(
+            isFullscreen: true,
+            mode: .fitPage,
+            containerSize: CGSize(width: 393, height: 852),
+            referenceSize: CGSize(width: 393, height: 852)
+        )
+        XCTAssertEqual(fullscreenFit.scale, 1)
+        XCTAssertEqual(fullscreenFit.padding, 0)
+        XCTAssertEqual(fullscreenFit.cornerRadius, 0)
+        XCTAssertFalse(fullscreenFit.usesAutoFocusPan)
+
+        let fullscreenActual = ReaderLivePreviewView.canvasPresentation(
+            isFullscreen: true,
+            mode: .actualSize,
+            containerSize: CGSize(width: 393, height: 852),
+            referenceSize: CGSize(width: 393, height: 852)
+        )
+        XCTAssertEqual(fullscreenActual.scale, 1)
+        XCTAssertEqual(fullscreenActual.padding, 0)
+        XCTAssertEqual(fullscreenActual.cornerRadius, 0)
+        XCTAssertFalse(fullscreenActual.usesAutoFocusPan)
+
+        let editorFit = ReaderLivePreviewView.canvasPresentation(
+            isFullscreen: false,
+            mode: .fitPage,
+            containerSize: CGSize(width: 393, height: 420),
+            referenceSize: CGSize(width: 393, height: 852)
+        )
+        XCTAssertEqual(editorFit.padding, 12)
+        XCTAssertEqual(editorFit.cornerRadius, 10)
+        XCTAssertLessThan(editorFit.scale, 1)
+        XCTAssertFalse(editorFit.usesAutoFocusPan)
+
+        XCTAssertTrue(
+            ReaderSystemStatusBarPolicy.resolved(
+                storedMode: ReaderStatusBarMode.automatic.rawValue,
+                storedVisibility: ReaderStatusBarVisibility.hidden.rawValue,
+                menuVisible: false,
+                backgroundColor: .white,
+                inheritedScheme: .light
+            ).hidden
+        )
+        XCTAssertTrue(
+            ReaderSystemStatusBarPolicy.resolved(
+                storedMode: ReaderStatusBarMode.automatic.rawValue,
+                storedVisibility: ReaderStatusBarVisibility.menu.rawValue,
+                menuVisible: false,
+                backgroundColor: .white,
+                inheritedScheme: .light
+            ).hidden
+        )
+        let alwaysLightBg = ReaderSystemStatusBarPolicy.resolved(
+            storedMode: ReaderStatusBarMode.automatic.rawValue,
+            storedVisibility: ReaderStatusBarVisibility.always.rawValue,
+            menuVisible: false,
+            backgroundColor: .white,
+            inheritedScheme: .dark
+        )
+        XCTAssertFalse(alwaysLightBg.hidden)
+        XCTAssertEqual(alwaysLightBg.colorScheme, .light)
+
+        let whiteGlyphStatusBar = ReaderSystemStatusBarPolicy.resolved(
+            storedMode: ReaderStatusBarMode.light.rawValue,
+            storedVisibility: ReaderStatusBarVisibility.always.rawValue,
+            menuVisible: false,
+            backgroundColor: .white,
+            inheritedScheme: .light
+        )
+        XCTAssertFalse(whiteGlyphStatusBar.hidden)
+        XCTAssertEqual(whiteGlyphStatusBar.colorScheme, .dark)
     }
 
     func testFontImportValidationMetadataAndWiFiLimit() async throws {

@@ -494,6 +494,8 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         let headIndent: CGFloat
         let titleStyle: MTSKChapterTitleStyle
         let maxTitleUpwardShift: CGFloat
+        let chapterHeadingAnchorOffset: CGFloat
+        let titleSpacingReferenceHeight: CGFloat
         let textColor: UIColor
         let turnPageType: Int
         let alignment: NSTextAlignment
@@ -512,6 +514,8 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
                              lineSpacing: lineSpacing, paragraphSpacing: paragraphSpacing, headIndent: headIndentCharacters,
                              titleStyle: titleStyle,
                              maxTitleUpwardShift: layout.maxTitleUpwardShift,
+                             chapterHeadingAnchorOffset: layout.chapterHeadingAnchorOffset,
+                             titleSpacingReferenceHeight: layout.titleSpacingReferenceHeight,
                              textColor: themeTextColor, turnPageType: turnPageType, alignment: alignment,
                              typesetStyle: typesetStyle, dialogueHighlight: dialogueHighlight,
                              pageInfoVisibility: pageInfoVisibility, widgetInsets: widgetInsets)
@@ -1177,14 +1181,16 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             chapterTitle: currentChapterTitle,
             contentTitle: currentContentTitle,
             width: tvSize.width,
-            availableHeight: tvSize.height,
-            maxNegativeTopSpacing: layout.maxTitleUpwardShift
+            availableHeight: layout.titleSpacingReferenceHeight,
+            maxNegativeTopSpacing: layout.maxTitleUpwardShift,
+            anchorOffset: layout.chapterHeadingAnchorOffset
         )?
             .fitting(
                 body: attrString,
                 columnSize: tvSize,
                 columnCount: doubleCol ? 2 : 1,
-                maxNegativeTopSpacing: layout.maxTitleUpwardShift
+                maxNegativeTopSpacing: layout.maxTitleUpwardShift,
+                spacingReferenceHeight: layout.titleSpacingReferenceHeight
             )
         let (slices, heights) = sliceAttributedStringWithHeights(
             attrString,
@@ -1249,9 +1255,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
                 chapterID: currentChapterID,
                 chapterURL: currentChapterURL,
                 sourceID: currentSourceID,
-                tvSize: tvSize,
-                doubleCol: doubleCol,
-                maxNegativeTopSpacing: layout.maxTitleUpwardShift,
+                viewportLayout: layout,
                 precomputedSlices: slices,
                 precomputedTitleBlock: titleBlock
             )
@@ -1294,12 +1298,12 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         chapterID: String = "",
         chapterURL: String = "",
         sourceID: String = "",
-        tvSize: CGSize,
-        doubleCol: Bool,
-        maxNegativeTopSpacing: CGFloat = 0,
+        viewportLayout: ReaderViewportLayout,
         precomputedSlices: [MTSKTextSlice]? = nil,
         precomputedTitleBlock: MTSKChapterTitleBlock? = nil
     ) -> [MTSKPageViewModel] {
+        let tvSize = viewportLayout.columnSize
+        let doubleCol = viewportLayout.isDoubleColumn
         let titleBlockForPaging: MTSKChapterTitleBlock?
         let slices: [MTSKTextSlice]
         if let precomputedSlices {
@@ -1311,14 +1315,16 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
                 chapterTitle: chapterTitle,
                 contentTitle: contentTitle,
                 width: tvSize.width,
-                availableHeight: tvSize.height,
-                maxNegativeTopSpacing: maxNegativeTopSpacing
+                availableHeight: viewportLayout.titleSpacingReferenceHeight,
+                maxNegativeTopSpacing: viewportLayout.maxTitleUpwardShift,
+                anchorOffset: viewportLayout.chapterHeadingAnchorOffset
             )?
                 .fitting(
                     body: attrString,
                     columnSize: tvSize,
                     columnCount: doubleCol ? 2 : 1,
-                    maxNegativeTopSpacing: maxNegativeTopSpacing
+                    maxNegativeTopSpacing: viewportLayout.maxTitleUpwardShift,
+                    spacingReferenceHeight: viewportLayout.titleSpacingReferenceHeight
                 )
             slices = sliceAttributedString(
                 attrString, in: tvSize,
@@ -1484,9 +1490,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
                 chapterID: candidate.nativeChapterID ?? candidate.chapter.id,
                 chapterURL: candidate.finalURL ?? candidate.chapter.url,
                 sourceID: candidate.sourceID,
-                tvSize: tvSize,
-                doubleCol: doubleCol,
-                maxNegativeTopSpacing: viewport.maxTitleUpwardShift
+                viewportLayout: viewport
             )
             if !models.isEmpty {
                 pagesByChapter[candidate.chapterIndex] = models
@@ -1518,7 +1522,8 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         contentTitle: String,
         width: CGFloat,
         availableHeight: CGFloat? = nil,
-        maxNegativeTopSpacing: CGFloat = 0
+        maxNegativeTopSpacing: CGFloat = 0,
+        anchorOffset: CGFloat = 0
     ) -> MTSKChapterTitleBlock? {
         MTSKReaderTypesettingPipeline.chapterTitleBlock(
             chapterTitle: chapterTitle,
@@ -1526,6 +1531,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             width: width,
             availableHeight: availableHeight,
             maxNegativeTopSpacing: maxNegativeTopSpacing,
+            anchorOffset: anchorOffset,
             config: typesettingConfig(for: view.bounds.size)
         )
     }

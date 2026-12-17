@@ -40,6 +40,9 @@ struct ReaderUnifiedTypographyEditorView: View {
     @State private var previewHeightRatio: CGFloat = 0.45
     @State private var dragStartRatio: CGFloat?
     @State private var keyboardHeight: CGFloat = 0
+    @AppStorage("r_statusBarStatus") private var storedStatusBarMode = 0
+    @AppStorage(ReaderStatusBarVisibility.defaultsKey) private var storedStatusBarVisibility = -1
+    @State private var hasObservedOwnWindow = false
     @State private var liveReferenceViewportSize: CGSize
     @State private var liveReferenceSafeAreaInsets: UIEdgeInsets
 
@@ -209,6 +212,16 @@ struct ReaderUnifiedTypographyEditorView: View {
         return .dark
     }
 
+    private var fullscreenStatusBar: (hidden: Bool, colorScheme: ColorScheme?) {
+        ReaderSystemStatusBarPolicy.resolved(
+            storedMode: storedStatusBarMode,
+            storedVisibility: storedStatusBarVisibility,
+            menuVisible: false,
+            backgroundColor: activeTheme.fallbackBackgroundColor,
+            inheritedScheme: inheritedScheme
+        )
+    }
+
     private var effectivePreviewContext: ReaderLivePreviewContext {
         var context = previewContext
         context.referenceViewportSize = liveReferenceViewportSize
@@ -248,7 +261,10 @@ struct ReaderUnifiedTypographyEditorView: View {
         )
     }
 
-    private func updateLiveReferenceViewport(size: CGSize, safeAreaInsets: UIEdgeInsets) {
+    private func updateLiveReferenceViewport(size: CGSize, safeAreaInsets: UIEdgeInsets, fromOwnWindow: Bool = false) {
+        if fromOwnWindow {
+            hasObservedOwnWindow = true
+        }
         let resolvedSize = ReaderLivePreviewContext.resolvedReferenceSize(
             size,
             fallback: previewContext.referenceViewportSize
@@ -321,15 +337,20 @@ struct ReaderUnifiedTypographyEditorView: View {
             }
         }
         .environment(\.colorScheme, effectiveColorScheme)
+        .statusBar(hidden: isFullscreenPreview && fullscreenStatusBar.hidden)
+        .preferredColorScheme(isFullscreenPreview ? (fullscreenStatusBar.colorScheme ?? effectiveColorScheme) : effectiveColorScheme)
+        .readerPersistentOverlaysHidden(preferences.autoHideHomeIndicator && isFullscreenPreview)
         #if canImport(UIKit)
         .background(
             ReaderWindowBoundsObserver { size, safeArea in
-                updateLiveReferenceViewport(size: size, safeAreaInsets: safeArea)
+                updateLiveReferenceViewport(size: size, safeAreaInsets: safeArea, fromOwnWindow: true)
             }
+            .ignoresSafeArea(.all)
             .allowsHitTesting(false)
         )
         #endif
         .onChangeCompat(of: windowMetrics.size) { _ in
+            guard !hasObservedOwnWindow else { return }
             syncLiveReferenceViewportFromWindow()
         }
         // Keep .fileExporter isolated on a dedicated background child view to avoid iOS 15 sheet/exporter collisions.
@@ -1091,8 +1112,8 @@ private struct ReaderWindowBoundsObserver: UIViewRepresentable {
 
         func reportWindowMetricsIfNeeded() {
             guard let window else { return }
-            let size = window.bounds.size
-            let insets = window.safeAreaInsets
+            let size = (bounds.width > 0 && bounds.height > 0) ? bounds.size : window.bounds.size
+            let insets = ReaderViewportLayout.windowSafeAreaInsets(in: self)
             guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
                 return
             }

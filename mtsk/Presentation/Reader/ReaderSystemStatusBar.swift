@@ -77,6 +77,39 @@ struct ReaderStatusBarSettings: View {
     }
 }
 
+enum ReaderSystemStatusBarPolicy {
+    static func resolved(
+        storedMode: Int,
+        storedVisibility: Int,
+        menuVisible: Bool,
+        backgroundColor: Color?,
+        inheritedScheme: ColorScheme
+    ) -> (hidden: Bool, colorScheme: ColorScheme?) {
+        let mode = ReaderStatusBarMode.stored(storedMode)
+        let visibility = ReaderStatusBarVisibility.stored(storedVisibility, legacyMode: mode)
+        let hidden = visibility.isHidden(menuVisible: menuVisible)
+        let colorScheme: ColorScheme?
+        if hidden {
+            colorScheme = nil
+        } else {
+            colorScheme = mode.colorScheme ?? automaticColorScheme(
+                backgroundColor: backgroundColor,
+                inheritedScheme: inheritedScheme
+            )
+        }
+        return (hidden: hidden, colorScheme: colorScheme)
+    }
+
+    static func automaticColorScheme(backgroundColor: Color?, inheritedScheme: ColorScheme) -> ColorScheme {
+        guard let backgroundColor else { return inheritedScheme }
+        let traits = UITraitCollection(userInterfaceStyle: inheritedScheme == .dark ? .dark : .light)
+        guard let luminance = MTSKLightWipeTransitionSpec.relativeLuminance(
+            of: UIColor(backgroundColor), traitCollection: traits
+        ) else { return inheritedScheme }
+        return luminance < 0.5 ? .dark : .light
+    }
+}
+
 /// All readers share the device preference independently of their page widgets.
 private struct ReaderSystemStatusBarModifier: ViewModifier {
     var isExiting = false
@@ -89,22 +122,17 @@ private struct ReaderSystemStatusBarModifier: ViewModifier {
     @AppStorage(ReaderStatusBarVisibility.defaultsKey) private var storedVisibility = -1
 
     func body(content: Content) -> some View {
-        let mode = ReaderStatusBarMode.stored(storedMode)
-        let visibility = ReaderStatusBarVisibility.stored(storedVisibility, legacyMode: mode)
-        let hidden = visibility.isHidden(menuVisible: menuVisible)
+        let resolved = ReaderSystemStatusBarPolicy.resolved(
+            storedMode: storedMode,
+            storedVisibility: storedVisibility,
+            menuVisible: menuVisible,
+            backgroundColor: backgroundColor,
+            inheritedScheme: inheritedScheme
+        )
         content.preference(key: ReaderSystemStatusBarPreference.self, value: isExiting ? nil : .init(
-            hidden: hidden, colorScheme: hidden ? nil : mode.colorScheme ?? automaticColorScheme,
+            hidden: resolved.hidden, colorScheme: resolved.colorScheme,
             followsSystemAppearance: followsSystemAppearance, isFullPlayerPresented: isFullPlayerPresented
         ))
-    }
-
-    private var automaticColorScheme: ColorScheme {
-        guard let backgroundColor else { return inheritedScheme }
-        let traits = UITraitCollection(userInterfaceStyle: inheritedScheme == .dark ? .dark : .light)
-        guard let luminance = MTSKLightWipeTransitionSpec.relativeLuminance(
-            of: UIColor(backgroundColor), traitCollection: traits
-        ) else { return inheritedScheme }
-        return luminance < 0.5 ? .dark : .light
     }
 }
 

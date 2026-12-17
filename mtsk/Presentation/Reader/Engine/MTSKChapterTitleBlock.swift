@@ -50,14 +50,19 @@ public struct MTSKChapterTitleBlock: Equatable {
     public let text: String
     public let font: UIFont
     let syntheticStrokeWidth: CGFloat?
-    /// 标题上方偏移/留白（pt；负值表示向正文保护区上方移动）。
+    /// 标题基准线相对正文顶边 `body.minY` 的偏移（pt；分页模式下通常为负值，即在正文保护区上方）。
+    public let anchorOffset: CGFloat
+    /// 标题相对自身基准线的偏移/留白（pt；负值表示进入安全区上移）。
     public let topSpacing: CGFloat
     /// 标题文字实际占用高度（pt）。
     public let textHeight: CGFloat
-    /// 标题下方到正文首行之间的留白（pt）。
+    /// 标题下方到正文首行之间的最小留白（pt）。
     public let bottomSpacing: CGFloat
-    /// 标题块在正文画布内占用的预留高度（`max(0, topSpacing + textHeight + bottomSpacing)`）。
-    public var height: CGFloat { max(0, topSpacing + textHeight + bottomSpacing) }
+    /// 标题块在正文画布内占用的预留高度（`max(0, anchorOffset + topSpacing + textHeight + bottomSpacing)`；文字高度为 0 时返回 0）。
+    public var height: CGFloat {
+        guard textHeight > 0 else { return 0 }
+        return max(0, anchorOffset + topSpacing + textHeight + bottomSpacing)
+    }
     public let kern: CGFloat
     public let lineSpacing: CGFloat
     public let alignment: NSTextAlignment
@@ -85,14 +90,18 @@ public struct MTSKChapterTitleBlock: Equatable {
     /// 在给定正文预留高度上限内解析上间距、文字高度与下间距，保证返回预留总高度不超过 `maxHeight`。
     public func resolvedMetrics(maxHeight: CGFloat) -> (topSpacing: CGFloat, textHeight: CGFloat, bottomSpacing: CGFloat, totalHeight: CGFloat) {
         let limit = max(0, maxHeight)
+        let fittedBaseTop = topSpacing < 0 ? topSpacing : 0
+        guard textHeight > 0 else {
+            return (fittedBaseTop, 0, 0, 0)
+        }
         let upwardShift = max(0, -topSpacing)
         let positiveTop = max(0, topSpacing)
         let bottom = max(0, bottomSpacing)
-        let currentReserved = max(0, topSpacing + textHeight + bottom)
+        let currentReserved = max(0, anchorOffset + topSpacing + textHeight + bottom)
         if currentReserved <= limit {
             return (topSpacing, textHeight, bottom, currentReserved)
         }
-        let spanBudget = limit + upwardShift
+        let spanBudget = (limit - anchorOffset) + upwardShift
         if spanBudget >= textHeight {
             let remainingPositive = spanBudget - textHeight
             let positiveSpacingSum = positiveTop + bottom
@@ -102,13 +111,15 @@ public struct MTSKChapterTitleBlock: Equatable {
             let fittedPositiveTop = positiveTop > 0 ? ((positiveTop * remainingPositive) / positiveSpacingSum).rounded(.down) : 0
             let fittedBottom = bottom > 0 ? ((bottom * remainingPositive) / positiveSpacingSum).rounded(.down) : 0
             let fittedTop = topSpacing < 0 ? topSpacing : fittedPositiveTop
-            let fittedReserved = max(0, fittedTop + textHeight + fittedBottom)
+            let fittedReserved = max(0, anchorOffset + fittedTop + textHeight + fittedBottom)
             return (fittedTop, textHeight, fittedBottom, fittedReserved)
         }
-        let fittedTop = topSpacing < 0 ? topSpacing : 0
-        let fittedTextHeight = max(0, spanBudget)
-        let fittedReserved = max(0, fittedTop + fittedTextHeight)
-        return (fittedTop, fittedTextHeight, 0, fittedReserved)
+        guard spanBudget > 0 else {
+            return (fittedBaseTop, 0, 0, 0)
+        }
+        let fittedTextHeight = spanBudget
+        let fittedReserved = max(0, anchorOffset + fittedBaseTop + fittedTextHeight)
+        return (fittedBaseTop, fittedTextHeight, 0, fittedReserved)
     }
 
     /// Resolve the reservation once, against the same text and columns used by pagination.
@@ -117,19 +128,21 @@ public struct MTSKChapterTitleBlock: Equatable {
         body: NSAttributedString,
         columnSize: CGSize,
         columnCount: Int,
-        maxNegativeTopSpacing: CGFloat? = nil
+        maxNegativeTopSpacing: CGFloat? = nil,
+        spacingReferenceHeight: CGFloat? = nil
     ) -> Self {
         let allowedNegative = maxNegativeTopSpacing ?? max(0, -topSpacing)
         let capped = ReaderTypographyLimits.safeTitleSpacings(
             top: Double(topSpacing),
             bottom: Double(bottomSpacing),
-            availableHeight: columnSize.height,
+            availableHeight: spacingReferenceHeight ?? columnSize.height,
             maxNegativeTopSpacing: allowedNegative
         )
         let cappedBlock = MTSKChapterTitleBlock(
             text: text,
             font: font,
             syntheticStrokeWidth: syntheticStrokeWidth,
+            anchorOffset: anchorOffset,
             topSpacing: capped.top,
             textHeight: textHeight,
             bottomSpacing: capped.bottom,
@@ -170,6 +183,7 @@ public struct MTSKChapterTitleBlock: Equatable {
             text: text,
             font: font,
             syntheticStrokeWidth: syntheticStrokeWidth,
+            anchorOffset: anchorOffset,
             topSpacing: metrics.topSpacing,
             textHeight: metrics.textHeight,
             bottomSpacing: metrics.bottomSpacing,
@@ -188,7 +202,8 @@ public struct MTSKChapterTitleBlock: Equatable {
         style: MTSKChapterTitleStyle = .standard,
         width: CGFloat,
         availableHeight: CGFloat? = nil,
-        maxNegativeTopSpacing: CGFloat = 0
+        maxNegativeTopSpacing: CGFloat = 0,
+        anchorOffset: CGFloat = 0
     ) -> MTSKChapterTitleBlock? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, width > 1, bodyFontSize > 0 else { return nil }
@@ -215,6 +230,7 @@ public struct MTSKChapterTitleBlock: Equatable {
             text: trimmed,
             font: resolved.font,
             syntheticStrokeWidth: resolved.syntheticStrokeWidth,
+            anchorOffset: anchorOffset,
             topSpacing: 0,
             textHeight: 0,
             bottomSpacing: 0,
@@ -239,6 +255,7 @@ public struct MTSKChapterTitleBlock: Equatable {
             text: trimmed,
             font: resolved.font,
             syntheticStrokeWidth: resolved.syntheticStrokeWidth,
+            anchorOffset: anchorOffset,
             topSpacing: spacings.top,
             textHeight: textHeight,
             bottomSpacing: spacings.bottom,

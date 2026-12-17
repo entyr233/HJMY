@@ -1018,14 +1018,14 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             safeAreaInsets: safeAreaInsets,
             isScroll: false
         )
-        XCTAssertEqual(reference.maxTitleUpwardShift, reference.body.minY, accuracy: 0.001)
+        XCTAssertEqual(reference.chapterHeadingBaselineY, safeAreaInsets.top + ReaderViewportLayout.titleTopSafeSpacing, accuracy: 0.001)
+        XCTAssertEqual(reference.maxTitleUpwardShift, reference.chapterHeadingBaselineY, accuracy: 0.001)
         XCTAssertLessThan(reference.body.minY, safeAreaInsets.top)
         let expectedLower = max(
             ReaderTypographyLimits.titleTopSpacingInput.lowerBound,
             -Double(reference.maxTitleUpwardShift.rounded(.down))
         )
-        XCTAssertLessThan(expectedLower, 0)
-        XCTAssertGreaterThan(expectedLower, ReaderTypographyLimits.titleTopSpacingInput.lowerBound)
+        XCTAssertEqual(expectedLower, -67)
 
         let dynamicRanges = ReaderViewportLayout.effectiveTitleTopSpacingRanges(
             for: prefs,
@@ -1035,6 +1035,18 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         )
         XCTAssertEqual(dynamicRanges.step, expectedLower...100)
         XCTAssertEqual(dynamicRanges.input, expectedLower...300)
+
+        // Decoupled baseline: changing body topMargin does not alter dynamic titleTopSpacing range.
+        var raisedTopPrefs = prefs
+        raisedTopPrefs.topMargin = 40
+        let raisedTopRanges = ReaderViewportLayout.effectiveTitleTopSpacingRanges(
+            for: raisedTopPrefs,
+            viewportSize: viewportSize,
+            safeAreaInsets: safeAreaInsets,
+            isScroll: false
+        )
+        XCTAssertEqual(raisedTopRanges.step, dynamicRanges.step)
+        XCTAssertEqual(raisedTopRanges.input, dynamicRanges.input)
 
         // Bottom spacing valid inputs: 100, 101, 180, 300; rejected: 301
         for valid in [100.0, 101.0, 180.0, 300.0] {
