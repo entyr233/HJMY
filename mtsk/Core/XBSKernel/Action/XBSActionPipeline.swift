@@ -89,9 +89,17 @@ struct XBSActionPipeline {
         source: XBSSource,
         params: XBSParserParams,
         js: XBSJSRunning,
-        pageLimit: Int? = nil
+        pageLimit: Int? = nil,
+        usesKeywordPrefilter: Bool = true
     ) async throws -> XBSActionOutput {
-        let outcome = try await runOutcome(config: config, source: source, params: params, js: js, pageLimit: pageLimit)
+        let outcome = try await runOutcome(
+            config: config,
+            source: source,
+            params: params,
+            js: js,
+            pageLimit: pageLimit,
+            usesKeywordPrefilter: usesKeywordPrefilter
+        )
         if let output = outcome.output {
             return output
         }
@@ -104,7 +112,8 @@ struct XBSActionPipeline {
         source: XBSSource,
         params: XBSParserParams,
         js: XBSJSRunning,
-        pageLimit: Int? = nil
+        pageLimit: Int? = nil,
+        usesKeywordPrefilter: Bool = true
     ) async throws -> XBSActionOutcome {
         let outcome = try await fetchPagesWithAttempt(config: config, source: source, params: params, js: js, pageLimit: pageLimit)
         let snapshot = XBSActionDiagnosticSnapshot(
@@ -117,7 +126,7 @@ struct XBSActionPipeline {
             stoppedAtPageLimit: outcome.stoppedAtPageLimit
         )
         do {
-            let matchKeyword = XBSSearchKeywordFilter.isEnabled ? params.keyWord : nil
+            let matchKeyword = (usesKeywordPrefilter && XBSSearchKeywordFilter.isEnabled) ? params.keyWord : nil
             let value = try XBSActionFormatter.finish(outcome.value, config: config, source: source, keyWord: matchKeyword)
             let output = XBSActionOutput(
                 value: value,

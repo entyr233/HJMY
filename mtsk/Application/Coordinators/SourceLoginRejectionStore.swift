@@ -55,13 +55,29 @@ enum SourceLoginRejection {
 
 /// 给用户触发的书源请求记“登录失效”信号的运行器包装。规则引擎本身是冻结内核，
 /// 这里只在外面观察结果，原样返回或抛出。
-struct SourceLoginRejectionObservingRunner: SourceActionRunning, LegadoChapterRuleVariableCarrying, BatchContentSourceActionRunning {
+struct SourceLoginRejectionObservingRunner: SourceActionRunning, SearchKeywordPrefilterConfigurable, LegadoChapterRuleVariableCarrying, BatchContentSourceActionRunning {
     let base: SourceActionRunning
     let rejections: SourceLoginRejectionStore
 
     func runSearch(source: NormalizedBookSource, keyword: String, page: Int) async throws -> ([SearchBookItem], SourceRunReport) {
         try await observing(source) {
             try await base.runSearch(source: source, keyword: keyword, page: page)
+        }
+    }
+
+    func runSearch(
+        source: NormalizedBookSource,
+        keyword: String,
+        page: Int,
+        usesXBSKeywordPrefilter: Bool
+    ) async throws -> ([SearchBookItem], SourceRunReport) {
+        try await observing(source) {
+            try await base.runSearch(
+                source: source,
+                keyword: keyword,
+                page: page,
+                usesXBSKeywordPrefilter: usesXBSKeywordPrefilter
+            )
         }
     }
 

@@ -390,6 +390,17 @@ protocol SourceActionRunning {
     ) async throws -> ([LegadoChapterReviewItem], SourceRunReport)
 }
 
+/// Optional capability for runners that accept an explicit XBS keyword prefilter toggle
+/// via normal parameters (needed on iOS 16 where TaskLocal.withValue is avoided).
+protocol SearchKeywordPrefilterConfigurable {
+    func runSearch(
+        source: NormalizedBookSource,
+        keyword: String,
+        page: Int,
+        usesXBSKeywordPrefilter: Bool
+    ) async throws -> ([SearchBookItem], SourceRunReport)
+}
+
 /// Optional capability for runners that carry Android BookChapter variables
 /// from TOC parsing into the subsequent Content evaluation. Keeping this as a
 /// secondary protocol preserves existing test doubles and legacy runners.
@@ -444,6 +455,23 @@ extension SourceActionRunning {
             chapterTitle: chapterTitle,
             book: book
         )
+    }
+
+    func runSearch(
+        source: NormalizedBookSource,
+        keyword: String,
+        page: Int,
+        usesXBSKeywordPrefilter: Bool
+    ) async throws -> ([SearchBookItem], SourceRunReport) {
+        if let configurable = self as? SearchKeywordPrefilterConfigurable {
+            return try await configurable.runSearch(
+                source: source,
+                keyword: keyword,
+                page: page,
+                usesXBSKeywordPrefilter: usesXBSKeywordPrefilter
+            )
+        }
+        return try await runSearch(source: source, keyword: keyword, page: page)
     }
 
     func runSearch(source: NormalizedBookSource, keyword: String) async throws -> ([SearchBookItem], SourceRunReport) {

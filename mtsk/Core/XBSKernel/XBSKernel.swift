@@ -53,7 +53,8 @@ protocol XBSKernelExecuting: Sendable {
         source: XBSSource,
         normalized: NormalizedBookSource,
         keyword: String,
-        page: Int
+        page: Int,
+        usesKeywordPrefilter: Bool
     ) async throws -> ([SearchBookItem], SourceRunReport)
 
     /// `filterValue`：`moreKeys.requestFilters` 里选中项的值，填进 `%@filter`（白皮书 §4.2）；
@@ -90,4 +91,21 @@ protocol XBSKernelExecuting: Sendable {
         book: [String: String],
         chapterVariables: [String: String]
     ) async throws -> (ChapterContentModel, SourceRunReport)
+}
+
+extension XBSKernelExecuting {
+    func search(
+        source: XBSSource,
+        normalized: NormalizedBookSource,
+        keyword: String,
+        page: Int
+    ) async throws -> ([SearchBookItem], SourceRunReport) {
+        try await search(
+            source: source,
+            normalized: normalized,
+            keyword: keyword,
+            page: page,
+            usesKeywordPrefilter: true
+        )
+    }
 }

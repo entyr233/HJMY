@@ -73,6 +73,106 @@ final class AuthorSearchTests: XCTestCase {
         XCTAssertEqual(batchExactFlag, true)
     }
 
+    func testXBSActionPipelinePrefilterParameterPreservesAuthorMatchWithoutTaskLocal() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("xbs-author-prefilter-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let rawJSON = """
+        {
+          "sourceName": "XBS作者站",
+          "sourceUrl": "https://xbs-author.example",
+          "sourceType": "text",
+          "enable": 1,
+          "searchBook": {
+            "actionID": "searchBook",
+            "parserID": "DOM",
+            "requestInfo": "https://xbs-author.example/search?kw=%@keyWord&page=%@pageIndex",
+            "responseFormatType": "json",
+            "list": "items",
+            "bookName": "title",
+            "author": "writer",
+            "detailUrl": "link"
+          }
+        }
+        """
+        let xbsSource = Self.makeSource(
+            alias: "xbs-author",
+            name: "XBS作者站",
+            sourceURL: "https://xbs-author.example",
+            ruleEngine: "xiangse-adapter",
+            rawJSON: rawJSON
+        )
+        let repo = AuthorSearchSourceRepo(sources: [xbsSource])
+
+        let payload: [String: Any] = [
+            "items": [
+                ["title": "哈利波特", "writer": "J.K. Rowling", "link": "/hp"],
+                ["title": "神秘书", "writer": "J·K·Rowling / Co-Author", "link": "/mystery"],
+                ["title": "J.K. Rowling传记", "writer": "Other Writer", "link": "/bio"],
+                ["title": "无关作品", "writer": "Other Writer", "link": "/other"]
+            ]
+        ]
+        let payloadData = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+        let httpLoader = StubXBSAuthorHTTPLoader(
+            responseData: payloadData,
+            responseURL: "https://xbs-author.example/search"
+        )
+        let transport = XBSTransport(loader: httpLoader, cache: XBSResponseCache(directory: tempDir))
+        let kernel = XBSKernelService(transport: transport, fileRoot: tempDir)
+        let registry = XBSSourceRegistry(lookup: XBSRepositorySourceLookup(repository: repo))
+        let unusedBase = AuthorSearchRunner(gate: AuthorSearchGate())
+        let rejections = await SourceLoginRejectionStore()
+        let runner: SourceActionRunning = SourceLoginRejectionObservingRunner(
+            base: AdmissionControlledSourceActionRunner(
+                base: XBSSourceActionRunner(
+                    base: unusedBase,
+                    rollout: .current,
+                    registry: registry,
+                    kernel: kernel
+                )
+            ),
+            rejections: rejections
+        )
+
+        // 1. Simulate iOS 16 path: TaskLocal remains default (true), explicit parameter controls XBS prefilter.
+        let (prefiltered, _) = try await runner.runSearch(
+            source: xbsSource.normalized,
+            keyword: "J.K. Rowling",
+            page: 1,
+            usesXBSKeywordPrefilter: true
+        )
+        XCTAssertEqual(prefiltered.map(\.bookName), ["哈利波特", "J.K. Rowling传记"])
+
+        let (unprefiltered, _) = try await runner.runSearch(
+            source: xbsSource.normalized,
+            keyword: "J.K. Rowling",
+            page: 1,
+            usesXBSKeywordPrefilter: false
+        )
+        XCTAssertEqual(unprefiltered.map(\.bookName), ["哈利波特", "神秘书", "J.K. Rowling传记", "无关作品"])
+
+        // 2. End-to-end UseCase batch + single-source retry with .authorContains: keeps books whose title omits keyword and author differs only by punctuation.
+        let useCase = SearchBooksUseCase(
+            environment: .current,
+            sourceRepository: repo,
+            runner: runner,
+            deduplicator: SearchResultDeduplicator()
+        )
+        let batch = try await useCase.execute(keyword: "J.K. Rowling", scope: .all, resultFilter: .authorContains)
+        XCTAssertEqual(batch.items.map(\.bookName), ["哈利波特", "神秘书"])
+        XCTAssertEqual(batch.items.map(\.author), ["J.K. Rowling", "J·K·Rowling / Co-Author"])
+
+        let (singleItems, singleReport) = try await useCase.executeSingleSource(
+            sourceID: "xbs-author",
+            keyword: "J.K. Rowling",
+            resultFilter: .authorContains
+        )
+        XCTAssertTrue(singleReport.success)
+        XCTAssertEqual(singleItems.map(\.bookName), ["哈利波特", "神秘书", "J.K. Rowling传记", "无关作品"])
+    }
+
     @MainActor
     func testTemporaryAuthorSearchSessionIsolatesPreferencesAndPreservesHistoryAndBookshelfKeys() async throws {
         let suite = "author-search-isolation-\(UUID().uuidString)"
@@ -180,6 +280,22 @@ final class AuthorSearchTests: XCTestCase {
     }
 }
 
+private struct StubXBSAuthorHTTPLoader: XBSHTTPLoading, Sendable {
+    let responseData: Data
+    let responseURL: String
+
+    func load(_ request: RequestDescriptor) async throws -> LoadedResponse {
+        LoadedResponse(
+            finalURL: responseURL,
+            statusCode: 200,
+            headers: ["Content-Type": "application/json"],
+            rawData: responseData,
+            text: String(decoding: responseData, as: UTF8.self),
+            runtimeEngine: .http
+        )
+    }
+}
+
 private actor AuthorSearchGate {
     private var behaviors: [String: [(title: String, author: String?, detailPath: String)]] = [:]
     private var filterFlags: [String: Bool] = [:]
@@ -197,8 +313,8 @@ private actor AuthorSearchGate {
         keywords[sourceID]
     }
 
-    func execute(source: NormalizedBookSource, keyword: String) -> ([SearchBookItem], SourceRunReport) {
-        filterFlags[source.alias] = XBSSearchKeywordFilter.isEnabled
+    func execute(source: NormalizedBookSource, keyword: String, usesXBSKeywordPrefilter: Bool) -> ([SearchBookItem], SourceRunReport) {
+        filterFlags[source.alias] = usesXBSKeywordPrefilter && XBSSearchKeywordFilter.isEnabled
         keywords[source.alias] = keyword
         let rawItems = behaviors[source.alias] ?? []
         let items = rawItems.map { entry in
@@ -233,11 +349,15 @@ private actor AuthorSearchGate {
     }
 }
 
-private struct AuthorSearchRunner: SourceActionRunning {
+private struct AuthorSearchRunner: SourceActionRunning, SearchKeywordPrefilterConfigurable {
     let gate: AuthorSearchGate
 
     func runSearch(source: NormalizedBookSource, keyword: String, page: Int) async throws -> ([SearchBookItem], SourceRunReport) {
-        await gate.execute(source: source, keyword: keyword)
+        try await runSearch(source: source, keyword: keyword, page: page, usesXBSKeywordPrefilter: true)
+    }
+
+    func runSearch(source: NormalizedBookSource, keyword: String, page: Int, usesXBSKeywordPrefilter: Bool) async throws -> ([SearchBookItem], SourceRunReport) {
+        await gate.execute(source: source, keyword: keyword, usesXBSKeywordPrefilter: usesXBSKeywordPrefilter)
     }
 
     func runBookWorld(source: NormalizedBookSource, category: String, filterKey: String?, filterValue: String?, extraFilters: [String: String], actionOverride: NormalizedSourceAction?, pageIndex: Int) async throws -> ([SearchBookItem], SourceRunReport) {
@@ -275,7 +395,13 @@ private actor AuthorSearchSourceRepo: SourceRepositoryProtocol {
 }
 
 private extension AuthorSearchTests {
-    static func makeSource(alias: String, name: String, sourceURL: String) -> StoredSource {
+    static func makeSource(
+        alias: String,
+        name: String,
+        sourceURL: String,
+        ruleEngine: String = "legado",
+        rawJSON: String = "{}"
+    ) -> StoredSource {
         let searchAction = SourceAction(
             actionID: "searchBook", parserID: "Legado", host: nil, httpHeaders: nil, validConfig: nil,
             responseFormatType: "json", responseDecryptType: nil, jsParser: nil, requestInfo: "",
@@ -300,10 +426,10 @@ private extension AuthorSearchTests {
             alias: alias, sourceName: name, sourceUrl: sourceURL, sourceType: "text",
             isEnabled: true, weight: 0, miniAppVersion: nil, lastModifyTime: nil, httpHeaders: [:],
             searchBook: normSearch, bookDetail: normSearch, chapterList: normSearch,
-            chapterContent: normSearch, bookWorld: [:], ruleEngine: "legado", legadoSource: nil
+            chapterContent: normSearch, bookWorld: [:], ruleEngine: ruleEngine, legadoSource: nil
         )
         return StoredSource(
-            alias: alias, rawJSON: "{}", importedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            alias: alias, rawJSON: rawJSON, importedAt: Date(timeIntervalSince1970: 1_700_000_000),
             updatedAt: Date(timeIntervalSince1970: 1_700_000_000), source: bookSource, normalized: normalized
         )
     }

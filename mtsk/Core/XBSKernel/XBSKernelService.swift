@@ -112,11 +112,19 @@ struct XBSKernelService: XBSKernelExecuting {
         source: XBSSource,
         normalized: NormalizedBookSource,
         keyword: String,
-        page: Int
+        page: Int,
+        usesKeywordPrefilter: Bool
     ) async throws -> ([SearchBookItem], SourceRunReport) {
         guard let config = source.action(.searchBook) else { throw XBSKernelError.actionMissing("搜索") }
         let params = XBSParserParams(actionID: .searchBook, keyWord: keyword, pageIndex: page)
-        let (output, report) = try await perform(config, source: source, normalized: normalized, params: params, requestURL: nil)
+        let (output, report) = try await perform(
+            config,
+            source: source,
+            normalized: normalized,
+            params: params,
+            requestURL: nil,
+            usesKeywordPrefilter: usesKeywordPrefilter
+        )
         return (books(from: output.value, source: source, normalized: normalized), report)
     }
 
@@ -325,7 +333,8 @@ struct XBSKernelService: XBSKernelExecuting {
         normalized: NormalizedBookSource,
         params: XBSParserParams,
         requestURL: String?,
-        pageLimit: Int? = nil
+        pageLimit: Int? = nil,
+        usesKeywordPrefilter: Bool = true
     ) async throws -> (XBSActionOutput, SourceRunReport) {
         let (outcome, report) = try await performOutcome(
             config,
@@ -333,7 +342,8 @@ struct XBSKernelService: XBSKernelExecuting {
             normalized: normalized,
             params: params,
             requestURL: requestURL,
-            pageLimit: pageLimit
+            pageLimit: pageLimit,
+            usesKeywordPrefilter: usesKeywordPrefilter
         )
         guard let output = outcome.output else {
             throw XBSActionError.invalidResponse(outcome.invalidResponseReason ?? "没有返回数据")
@@ -347,7 +357,8 @@ struct XBSKernelService: XBSKernelExecuting {
         normalized: NormalizedBookSource,
         params: XBSParserParams,
         requestURL: String?,
-        pageLimit: Int? = nil
+        pageLimit: Int? = nil,
+        usesKeywordPrefilter: Bool = true
     ) async throws -> (XBSActionOutcome, SourceRunReport) {
         let started = Date()
         let owner = XBSSourcePartition.cookieKey(sourceUrl: normalized.sourceUrl, alias: normalized.alias)
@@ -377,7 +388,14 @@ struct XBSKernelService: XBSKernelExecuting {
         sourceTransport.anonymousCopy = copy
         let pipeline = XBSActionPipeline(transport: sourceTransport, cookieOwnerKey: owner, fileRoot: sourceRoot,
                                          anonymousSession: anonymousSession)
-        let outcome = try await pipeline.runOutcome(config: config, source: source, params: params, js: session, pageLimit: pageLimit)
+        let outcome = try await pipeline.runOutcome(
+            config: config,
+            source: source,
+            params: params,
+            js: session,
+            pageLimit: pageLimit,
+            usesKeywordPrefilter: usesKeywordPrefilter
+        )
         var messageParts = ["pages=\(outcome.diagnostics.pages)"]
         if config.actionID == .chapterList, outcome.diagnostics.stoppedAtPageLimit {
             messageParts.append("partial=page-cap")

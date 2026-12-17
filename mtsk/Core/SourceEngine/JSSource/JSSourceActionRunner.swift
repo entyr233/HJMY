@@ -12,7 +12,7 @@
 
 import Foundation
 
-struct JSSourceActionRunner: SourceActionRunning, LegadoChapterRuleVariableCarrying, BatchContentSourceActionRunning {
+struct JSSourceActionRunner: SourceActionRunning, SearchKeywordPrefilterConfigurable, LegadoChapterRuleVariableCarrying, BatchContentSourceActionRunning {
     static let runtimeEngine = "legado-js"
 
     let base: SourceActionRunning
@@ -32,8 +32,22 @@ struct JSSourceActionRunner: SourceActionRunning, LegadoChapterRuleVariableCarry
         keyword: String,
         page: Int
     ) async throws -> ([SearchBookItem], SourceRunReport) {
+        try await runSearch(source: source, keyword: keyword, page: page, usesXBSKeywordPrefilter: true)
+    }
+
+    func runSearch(
+        source: NormalizedBookSource,
+        keyword: String,
+        page: Int,
+        usesXBSKeywordPrefilter: Bool
+    ) async throws -> ([SearchBookItem], SourceRunReport) {
         guard let legado = jsSource(source) else {
-            return try await base.runSearch(source: source, keyword: keyword, page: page)
+            return try await base.runSearch(
+                source: source,
+                keyword: keyword,
+                page: page,
+                usesXBSKeywordPrefilter: usesXBSKeywordPrefilter
+            )
         }
         let started = Date()
         let result = try await engine.call(

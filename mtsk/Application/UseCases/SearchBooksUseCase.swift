@@ -319,14 +319,25 @@ struct SearchBooksUseCase {
         )
         do {
             let (items, report) = try await withSearchSourceTimeout(seconds: perSourceTimeout) {
-                // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission.withPermit 注释）。
-                // 老系统跳过：搜索结果不做关键字过滤（isEnabled 默认 true），功能降级不崩。
+                let usesPrefilter = resultFilter.usesXBSKeywordPrefilter
+                // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission.withPermit 注释），
+                // 旧系统通过普通参数传递过滤策略，避免触发 TaskLocal 写操作。
                 if #available(iOS 17.0, *) {
-                    return try await XBSSearchKeywordFilter.$isEnabled.withValue(resultFilter.usesXBSKeywordPrefilter) {
-                        try await runner.runSearch(source: storedSource.normalized, keyword: trimmed, page: max(page, 1))
+                    return try await XBSSearchKeywordFilter.$isEnabled.withValue(usesPrefilter) {
+                        try await runner.runSearch(
+                            source: storedSource.normalized,
+                            keyword: trimmed,
+                            page: max(page, 1),
+                            usesXBSKeywordPrefilter: usesPrefilter
+                        )
                     }
                 } else {
-                    return try await runner.runSearch(source: storedSource.normalized, keyword: trimmed, page: max(page, 1))
+                    return try await runner.runSearch(
+                        source: storedSource.normalized,
+                        keyword: trimmed,
+                        page: max(page, 1),
+                        usesXBSKeywordPrefilter: usesPrefilter
+                    )
                 }
             }
             return (items, report)
@@ -493,13 +504,25 @@ struct SearchBooksUseCase {
                         }
                         try Task.checkCancellation()
                         let success = try await withSearchSourceTimeout(seconds: timeout) {
-                            // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission 注释）。
+                            let usesPrefilter = resultFilter.usesXBSKeywordPrefilter
+                            // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission 注释），
+                            // 旧系统通过普通参数传递过滤策略，避免触发 TaskLocal 写操作。
                             if #available(iOS 17.0, *) {
-                                return try await XBSSearchKeywordFilter.$isEnabled.withValue(resultFilter.usesXBSKeywordPrefilter) {
-                                    try await runner.runSearch(source: stored.normalized, keyword: trimmed, page: searchPage)
+                                return try await XBSSearchKeywordFilter.$isEnabled.withValue(usesPrefilter) {
+                                    try await runner.runSearch(
+                                        source: stored.normalized,
+                                        keyword: trimmed,
+                                        page: searchPage,
+                                        usesXBSKeywordPrefilter: usesPrefilter
+                                    )
                                 }
                             } else {
-                                return try await runner.runSearch(source: stored.normalized, keyword: trimmed, page: searchPage)
+                                return try await runner.runSearch(
+                                    source: stored.normalized,
+                                    keyword: trimmed,
+                                    page: searchPage,
+                                    usesXBSKeywordPrefilter: usesPrefilter
+                                )
                             }
                         }
                         try Task.checkCancellation()

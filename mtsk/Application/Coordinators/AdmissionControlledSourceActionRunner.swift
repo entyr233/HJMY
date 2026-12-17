@@ -12,6 +12,7 @@
 import Foundation
 
 struct AdmissionControlledSourceActionRunner: SourceActionRunning,
+                                              SearchKeywordPrefilterConfigurable,
                                               LegadoChapterRuleVariableCarrying,
                                               BatchContentSourceActionRunning {
     let base: SourceActionRunning
@@ -29,6 +30,22 @@ struct AdmissionControlledSourceActionRunner: SourceActionRunning,
     ) async throws -> ([SearchBookItem], SourceRunReport) {
         try await admission.withPermit(alias: source.alias, stage: "search") {
             try await base.runSearch(source: source, keyword: keyword, page: page)
+        }
+    }
+
+    func runSearch(
+        source: NormalizedBookSource,
+        keyword: String,
+        page: Int,
+        usesXBSKeywordPrefilter: Bool
+    ) async throws -> ([SearchBookItem], SourceRunReport) {
+        try await admission.withPermit(alias: source.alias, stage: "search") {
+            try await base.runSearch(
+                source: source,
+                keyword: keyword,
+                page: page,
+                usesXBSKeywordPrefilter: usesXBSKeywordPrefilter
+            )
         }
     }
 

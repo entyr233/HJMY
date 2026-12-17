@@ -13,7 +13,7 @@
 
 import Foundation
 
-struct XBSSourceActionRunner: SourceActionRunning, LegadoChapterRuleVariableCarrying, BatchContentSourceActionRunning {
+struct XBSSourceActionRunner: SourceActionRunning, SearchKeywordPrefilterConfigurable, LegadoChapterRuleVariableCarrying, BatchContentSourceActionRunning {
     let base: SourceActionRunning
     let rollout: XBSKernelRollout
     let registry: any XBSSourceProviding
@@ -63,6 +63,15 @@ struct XBSSourceActionRunner: SourceActionRunning, LegadoChapterRuleVariableCarr
         keyword: String,
         page: Int
     ) async throws -> ([SearchBookItem], SourceRunReport) {
+        try await runSearch(source: source, keyword: keyword, page: page, usesXBSKeywordPrefilter: true)
+    }
+
+    func runSearch(
+        source: NormalizedBookSource,
+        keyword: String,
+        page: Int,
+        usesXBSKeywordPrefilter: Bool
+    ) async throws -> ([SearchBookItem], SourceRunReport) {
         if let (kernel, xbs) = await route(.searchBook, source) {
             return try await logged(.searchBook, source, summary: { items, report in
                 if items.isEmpty, let detail = report.message, detail.contains("fieldError=") {
@@ -70,10 +79,21 @@ struct XBSSourceActionRunner: SourceActionRunning, LegadoChapterRuleVariableCarr
                 }
                 return "items=\(items.count)"
             }) {
-                try await kernel.search(source: xbs, normalized: source, keyword: keyword, page: page)
+                try await kernel.search(
+                    source: xbs,
+                    normalized: source,
+                    keyword: keyword,
+                    page: page,
+                    usesKeywordPrefilter: usesXBSKeywordPrefilter
+                )
             }
         }
-        return try await base.runSearch(source: source, keyword: keyword, page: page)
+        return try await base.runSearch(
+            source: source,
+            keyword: keyword,
+            page: page,
+            usesXBSKeywordPrefilter: usesXBSKeywordPrefilter
+        )
     }
 
     /// 香色的分类按名字取（`bookWorld` 的二级键）；`filterValue` 是 `requestFilters` 里选中的值，
