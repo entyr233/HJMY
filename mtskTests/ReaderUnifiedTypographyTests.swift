@@ -1010,14 +1010,31 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         let inputRange = ReaderTypographyLimits.titleSpacingInput
         var prefs = ReaderLayoutPreferences(snapshot: ReaderLayoutSnapshot(), fontName: "", layoutPresetID: "default1")
         prefs.topMargin = -53
-        let dynamicRanges = ReaderViewportLayout.effectiveTitleTopSpacingRanges(
+        let viewportSize = CGSize(width: 393, height: 852)
+        let safeAreaInsets = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+        let reference = ReaderViewportLayout.make(
             for: prefs,
-            viewportSize: CGSize(width: 393, height: 852),
-            safeAreaInsets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0),
+            bounds: CGRect(origin: .zero, size: viewportSize),
+            safeAreaInsets: safeAreaInsets,
             isScroll: false
         )
-        XCTAssertEqual(dynamicRanges.step, -40...100)
-        XCTAssertEqual(dynamicRanges.input, -40...300)
+        XCTAssertEqual(reference.maxTitleUpwardShift, reference.body.minY, accuracy: 0.001)
+        XCTAssertLessThan(reference.body.minY, safeAreaInsets.top)
+        let expectedLower = max(
+            ReaderTypographyLimits.titleTopSpacingInput.lowerBound,
+            -Double(reference.maxTitleUpwardShift.rounded(.down))
+        )
+        XCTAssertLessThan(expectedLower, 0)
+        XCTAssertGreaterThan(expectedLower, ReaderTypographyLimits.titleTopSpacingInput.lowerBound)
+
+        let dynamicRanges = ReaderViewportLayout.effectiveTitleTopSpacingRanges(
+            for: prefs,
+            viewportSize: viewportSize,
+            safeAreaInsets: safeAreaInsets,
+            isScroll: false
+        )
+        XCTAssertEqual(dynamicRanges.step, expectedLower...100)
+        XCTAssertEqual(dynamicRanges.input, expectedLower...300)
 
         // Bottom spacing valid inputs: 100, 101, 180, 300; rejected: 301
         for valid in [100.0, 101.0, 180.0, 300.0] {
@@ -1031,7 +1048,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             .failure(.outOfRange(min: 0, max: 300, allowsDecimal: false))
         )
 
-        // Stored cross-device range stays -120...300 while device-dynamic range caps input below -40.
+        // Stored cross-device range stays -120...300 while device-dynamic range caps input below expectedLower.
         XCTAssertEqual(
             ReaderNumericInputValidator.parseAndValidate("-120", inputRange: ReaderTypographyLimits.titleTopSpacingInput, allowsDecimal: false),
             .success(-120)
@@ -1041,12 +1058,12 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             .failure(.outOfRange(min: -120, max: 300, allowsDecimal: false))
         )
         XCTAssertEqual(
-            ReaderNumericInputValidator.parseAndValidate("-41", inputRange: dynamicRanges.input, allowsDecimal: false),
-            .failure(.outOfRange(min: -40, max: 300, allowsDecimal: false))
+            ReaderNumericInputValidator.parseAndValidate("\(Int(expectedLower - 1))", inputRange: dynamicRanges.input, allowsDecimal: false),
+            .failure(.outOfRange(min: expectedLower, max: 300, allowsDecimal: false))
         )
 
-        // Stepping -1 from 180 yields 179 (NOT 100!), and first +1 step from displayed effective -40
-        // (with preserved raw -95) lands on -39 with zero wasted step; scroll effective 0 steps to 1.
+        // Stepping -1 from 180 yields 179 (NOT 100!), and first +1 step from displayed effective expectedLower
+        // (with preserved raw -95) lands on expectedLower + 1 with zero wasted step; scroll effective 0 steps to 1.
         let steppedDown = ReaderNumericInputValidator.stepValue(
             180,
             delta: -1,
@@ -1058,8 +1075,9 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         XCTAssertEqual(steppedDown, 179)
 
         let rawCrossDeviceTop = -95.0
+        XCTAssertLessThan(rawCrossDeviceTop, expectedLower)
         let displayedEffectiveTop = max(rawCrossDeviceTop, dynamicRanges.step.lowerBound)
-        XCTAssertEqual(displayedEffectiveTop, -40)
+        XCTAssertEqual(displayedEffectiveTop, expectedLower)
         XCTAssertEqual(
             ReaderNumericInputValidator.stepValue(
                 displayedEffectiveTop,
@@ -1069,7 +1087,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
                 step: 1,
                 allowsDecimal: false
             ),
-            -39
+            expectedLower + 1
         )
         XCTAssertEqual(
             ReaderNumericInputValidator.stepValue(
@@ -1080,7 +1098,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
                 step: 1,
                 allowsDecimal: false
             ),
-            -40
+            expectedLower
         )
 
         let scrollRanges = ReaderViewportLayout.effectiveTitleTopSpacingRanges(
