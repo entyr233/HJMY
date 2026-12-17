@@ -1231,7 +1231,7 @@ struct ReaderLayoutPresetImportSheet: View {
                         )
                         LabeledContentRow(
                             title: "标题",
-                            value: "相对字号 \(signedInt(snapshot.titleFontSizeOffset)) · 行距 \(Int(snapshot.titleLineSpacing.rounded())) · 段距 \(Int(snapshot.titleParagraphSpacing.rounded()))"
+                            value: "相对字号 \(signedInt(snapshot.titleFontSizeOffset)) · 行距 \(Int(snapshot.titleLineSpacing.rounded())) · 上间距 \(Int(snapshot.titleTopSpacing.rounded())) · 下间距 \(Int(snapshot.titleBottomSpacing.rounded()))"
                         )
                         LabeledContentRow(
                             title: "页眉",

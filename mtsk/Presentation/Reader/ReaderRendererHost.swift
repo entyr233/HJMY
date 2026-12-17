@@ -122,7 +122,8 @@ struct ReaderRendererHost: View {
                 weight: typography.titleFontWeight,
                 wordSpacing: typography.titleWordSpacing,
                 lineSpacing: typography.titleLineSpacing,
-                paragraphSpacing: typography.titleParagraphSpacing,
+                topSpacing: typography.titleTopSpacing,
+                bottomSpacing: typography.titleBottomSpacing,
                 alignment: typography.titleAlignmentRaw == 1 ? .center : (typography.titleAlignmentRaw == 2 ? .right : .left)
             ),
             alignment: alignment,

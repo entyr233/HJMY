@@ -76,6 +76,8 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         XCTAssertEqual(decodedMatching.headerFontSize, 12)
         XCTAssertEqual(decodedMatching.headerFontWeight, 0)
         XCTAssertEqual(decodedMatching.titleAlignmentRaw, 0)
+        XCTAssertEqual(decodedMatching.titleTopSpacing, 0)
+        XCTAssertEqual(decodedMatching.titleBottomSpacing, 16)
         XCTAssertEqual(decodedMatching.typesetStyleRaw, ReaderTypesetStyle.classic.rawValue)
         XCTAssertTrue(decodedMatching.showChapterTitle)
         XCTAssertTrue(decodedMatching.showChapterProgress)
@@ -126,6 +128,8 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         XCTAssertEqual(decodedDistinct.widgetTitleLeft, 36)
         XCTAssertEqual(decodedDistinct.widgetLeft, 12)
         XCTAssertEqual(decodedDistinct.widgetRight, 28)
+        XCTAssertEqual(decodedDistinct.titleTopSpacing, 0)
+        XCTAssertEqual(decodedDistinct.titleBottomSpacing, 14)
 
         // Legacy ReaderBookAppearanceProfile JSON (day + night variants with 23-field layouts only).
         let legacyProfileJSON = """
@@ -885,7 +889,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         XCTAssertEqual(updatedUnspecified.font, .unspecified)
     }
 
-    // MARK: - 5. Numeric Input Validation & Special titleParagraphSpacing Rules
+    // MARK: - 5. Numeric Input Validation & Special Title Spacing Rules
 
     func testNumericInputErrorConformsToErrorAndSupportsResultGet() throws {
         let errorValue: Error = ReaderNumericInputError.empty
@@ -996,16 +1000,26 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             .failure(.outOfRange(min: -100, max: 200, allowsDecimal: false))
         )
         XCTAssertEqual(
-            ReaderNumericInputValidator.parseAndValidate("301", inputRange: ReaderTypographyLimits.titleParagraphSpacingInput, allowsDecimal: false),
+            ReaderNumericInputValidator.parseAndValidate("301", inputRange: ReaderTypographyLimits.titleSpacingInput, allowsDecimal: false),
             .failure(.outOfRange(min: 0, max: 300, allowsDecimal: false))
         )
     }
 
-    func testTitleParagraphSpacingInputSteppingAndHeightCap() {
-        let stepRange = ReaderTypographyLimits.titleParagraphSpacingSlider
-        let inputRange = ReaderTypographyLimits.titleParagraphSpacingInput
+    func testTitleSpacingInputSteppingAndHeightCap() {
+        let stepRange = ReaderTypographyLimits.titleSpacingSlider
+        let inputRange = ReaderTypographyLimits.titleSpacingInput
+        var prefs = ReaderLayoutPreferences(snapshot: ReaderLayoutSnapshot(), fontName: "", layoutPresetID: "default1")
+        prefs.topMargin = -53
+        let dynamicRanges = ReaderViewportLayout.effectiveTitleTopSpacingRanges(
+            for: prefs,
+            viewportSize: CGSize(width: 393, height: 852),
+            safeAreaInsets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0),
+            isScroll: false
+        )
+        XCTAssertEqual(dynamicRanges.step, -40...100)
+        XCTAssertEqual(dynamicRanges.input, -40...300)
 
-        // Valid inputs: 100, 101, 180, 300; rejected: 301
+        // Bottom spacing valid inputs: 100, 101, 180, 300; rejected: 301
         for valid in [100.0, 101.0, 180.0, 300.0] {
             XCTAssertEqual(
                 ReaderNumericInputValidator.parseAndValidate("\(Int(valid))", inputRange: inputRange, allowsDecimal: false),
@@ -1017,7 +1031,22 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             .failure(.outOfRange(min: 0, max: 300, allowsDecimal: false))
         )
 
-        // Stepping -1 from 180 yields 179 (NOT 100!)
+        // Stored cross-device range stays -120...300 while device-dynamic range caps input below -40.
+        XCTAssertEqual(
+            ReaderNumericInputValidator.parseAndValidate("-120", inputRange: ReaderTypographyLimits.titleTopSpacingInput, allowsDecimal: false),
+            .success(-120)
+        )
+        XCTAssertEqual(
+            ReaderNumericInputValidator.parseAndValidate("-121", inputRange: ReaderTypographyLimits.titleTopSpacingInput, allowsDecimal: false),
+            .failure(.outOfRange(min: -120, max: 300, allowsDecimal: false))
+        )
+        XCTAssertEqual(
+            ReaderNumericInputValidator.parseAndValidate("-41", inputRange: dynamicRanges.input, allowsDecimal: false),
+            .failure(.outOfRange(min: -40, max: 300, allowsDecimal: false))
+        )
+
+        // Stepping -1 from 180 yields 179 (NOT 100!), and first +1 step from displayed effective -40
+        // (with preserved raw -95) lands on -39 with zero wasted step; scroll effective 0 steps to 1.
         let steppedDown = ReaderNumericInputValidator.stepValue(
             180,
             delta: -1,
@@ -1027,6 +1056,51 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             allowsDecimal: false
         )
         XCTAssertEqual(steppedDown, 179)
+
+        let rawCrossDeviceTop = -95.0
+        let displayedEffectiveTop = max(rawCrossDeviceTop, dynamicRanges.step.lowerBound)
+        XCTAssertEqual(displayedEffectiveTop, -40)
+        XCTAssertEqual(
+            ReaderNumericInputValidator.stepValue(
+                displayedEffectiveTop,
+                delta: 1,
+                stepRange: dynamicRanges.step,
+                inputRange: dynamicRanges.input,
+                step: 1,
+                allowsDecimal: false
+            ),
+            -39
+        )
+        XCTAssertEqual(
+            ReaderNumericInputValidator.stepValue(
+                displayedEffectiveTop,
+                delta: -1,
+                stepRange: dynamicRanges.step,
+                inputRange: dynamicRanges.input,
+                step: 1,
+                allowsDecimal: false
+            ),
+            -40
+        )
+
+        let scrollRanges = ReaderViewportLayout.effectiveTitleTopSpacingRanges(
+            for: prefs,
+            viewportSize: CGSize(width: 393, height: 852),
+            safeAreaInsets: .zero,
+            isScroll: true
+        )
+        XCTAssertEqual(scrollRanges.step, 0...100)
+        XCTAssertEqual(
+            ReaderNumericInputValidator.stepValue(
+                max(rawCrossDeviceTop, scrollRanges.step.lowerBound),
+                delta: 1,
+                stepRange: scrollRanges.step,
+                inputRange: scrollRanges.input,
+                step: 1,
+                allowsDecimal: false
+            ),
+            1
+        )
 
         // Stepping +1 at 100 or 180 stays capped (no increase)
         XCTAssertEqual(
@@ -1038,8 +1112,13 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             180
         )
 
-        // Safe height cap: floor(400 * 0.45) = 180
-        XCTAssertEqual(ReaderTypographyLimits.safeTitleParagraphSpacing(300, availableHeight: 400), 180)
+        // Safe combined height cap: floor(400 * 0.45) = 180, proportional shrink when both exceed cap
+        let singleCap = ReaderTypographyLimits.safeTitleSpacings(top: 0, bottom: 300, availableHeight: 400)
+        XCTAssertEqual(singleCap.top, 0)
+        XCTAssertEqual(singleCap.bottom, 180)
+        let proportionalCap = ReaderTypographyLimits.safeTitleSpacings(top: 150, bottom: 300, availableHeight: 400)
+        XCTAssertEqual(proportionalCap.top, 60)
+        XCTAssertEqual(proportionalCap.bottom, 120)
     }
 
     // MARK: - 6. Header/Footer Horizontal Follow & Adaptive Footer Layout
@@ -1264,7 +1343,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             draft: draft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .body
+            focusMode: .readingAnchor
         )
         if case .fullRebuild = initialPlan.action {
             // Expected
@@ -1280,7 +1359,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             draft: presetIDDraft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .body
+            focusMode: .readingAnchor
         )
         if case .overlayOnly = presetIDPlan.action {
             // Expected
@@ -1295,7 +1374,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             draft: headerWeightDraft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .header
+            focusMode: .chapterStart
         )
         if case .overlayOnly = headerWeightPlan.action {
             // Expected
@@ -1310,7 +1389,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             draft: footerWeightDraft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .footer
+            focusMode: .chapterStart
         )
         if case .overlayOnly = footerWeightPlan.action {
             // Expected
@@ -1326,7 +1405,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             draft: topMarginDraft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .body
+            focusMode: .chapterStart
         )
         if case .resliceOnly = topMarginPlan.action {
             // Expected
@@ -1341,7 +1420,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             draft: bottomMarginDraft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .body
+            focusMode: .chapterStart
         )
         if case .resliceOnly = bottomMarginPlan.action {
             // Expected
@@ -1357,7 +1436,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             draft: fontSizeDraft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .body
+            focusMode: .chapterStart
         ).action {
             // Expected
         } else {
@@ -1371,7 +1450,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             draft: lineSpacingDraft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .body
+            focusMode: .chapterStart
         ).action {
             // Expected
         } else {
@@ -1385,11 +1464,39 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             draft: wordSpacingDraft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .body
+            focusMode: .chapterStart
         ).action {
             // Expected
         } else {
             XCTFail("Expected .fullRebuild when wordSpacing changes")
+        }
+
+        var titleTopDraft = bottomMarginDraft
+        titleTopDraft.titleTopSpacing = 32
+        if case .fullRebuild = ReaderLivePreviewInvalidationPlanner.plan(
+            previous: bottomMarginPlan.nextState,
+            draft: titleTopDraft,
+            context: context,
+            referenceSize: referenceSize,
+            focusMode: .chapterStart
+        ).action {
+            // Expected
+        } else {
+            XCTFail("Expected .fullRebuild when titleTopSpacing changes")
+        }
+
+        var titleBottomDraft = bottomMarginDraft
+        titleBottomDraft.titleBottomSpacing = 44
+        if case .fullRebuild = ReaderLivePreviewInvalidationPlanner.plan(
+            previous: bottomMarginPlan.nextState,
+            draft: titleBottomDraft,
+            context: context,
+            referenceSize: referenceSize,
+            focusMode: .chapterStart
+        ).action {
+            // Expected
+        } else {
+            XCTFail("Expected .fullRebuild when titleBottomSpacing changes")
         }
 
         // 5. MTSKReaderTypesettingPipeline.renderPreview early-exit & cancellation
@@ -1663,6 +1770,18 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         let emptyName = jsonString.replacingOccurrences(of: "\"name\" : \"分享精排\"", with: "\"name\" : \"   \"")
         XCTAssertThrowsError(try ReaderLayoutPresetTransferFile.decode(from: Data(emptyName.utf8)))
 
+        // Legacy transfer file containing titleParagraphSpacing decodes into titleBottomSpacing (top defaults to 0)
+        // and still enforces validateStrict() bounds on the legacy value.
+        let legacyTransferJSON = jsonString
+            .replacingOccurrences(of: "\"titleTopSpacing\" : 0,\n", with: "")
+            .replacingOccurrences(of: "\"titleBottomSpacing\" : 14", with: "\"titleParagraphSpacing\" : 28")
+        let decodedLegacyTransfer = try ReaderLayoutPresetTransferFile.decode(from: Data(legacyTransferJSON.utf8))
+        XCTAssertEqual(decodedLegacyTransfer.parameters.titleTopSpacing, 0)
+        XCTAssertEqual(decodedLegacyTransfer.parameters.titleBottomSpacing, 28)
+
+        let outOfRangeLegacyJSON = legacyTransferJSON.replacingOccurrences(of: "\"titleParagraphSpacing\" : 28", with: "\"titleParagraphSpacing\" : 350")
+        XCTAssertThrowsError(try ReaderLayoutPresetTransferFile.decode(from: Data(outOfRangeLegacyJSON.utf8)))
+
         XCTAssertEqual(presetStore.customPresets.count, countBeforeRejects)
     }
 
@@ -1899,13 +2018,13 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             bookProgress: 0.42
         )
 
-        // 1. Settled reading-anchor preview covering page 3+
+        // 1. Settled reading-anchor preview (fullscreen) covering page 3+
         let initialBodyPlan = ReaderLivePreviewInvalidationPlanner.plan(
             previous: nil,
             draft: draft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .body
+            focusMode: .readingAnchor
         )
         let settledBodyState = ReaderLivePreviewRenderState(
             textKey: initialBodyPlan.nextState.textKey,
@@ -1915,21 +2034,21 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             maxSlicedUTF16Offset: NSMaxRange(fullOutput.pageModels[3].sourceUTF16Range)
         )
 
-        // 2. Switch to .title -> reuses settled output via .overlayOnly
+        // 2. Switch to .chapterStart -> reuses settled output via .overlayOnly
         let toTitlePlan = ReaderLivePreviewInvalidationPlanner.plan(
             previous: settledBodyState,
             draft: draft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .title
+            focusMode: .chapterStart
         )
         if case .overlayOnly = toTitlePlan.action {
             // Expected
         } else {
-            XCTFail("Expected .overlayOnly switching to .title with existing output, got \(toTitlePlan.action)")
+            XCTFail("Expected .overlayOnly switching to .chapterStart with existing output, got \(toTitlePlan.action)")
         }
 
-        // 3. Edit fontSize while on .title -> schedules .fullRebuild whose in-flight state only promises page 0
+        // 3. Edit fontSize while in .chapterStart -> schedules .fullRebuild whose in-flight state only promises page 0
         var fontEditedDraft = draft
         fontEditedDraft.fontSize = 24
         let inFlightTitleRebuild = ReaderLivePreviewInvalidationPlanner.plan(
@@ -1937,33 +2056,33 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             draft: fontEditedDraft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .title
+            focusMode: .chapterStart
         )
         if case .fullRebuild = inFlightTitleRebuild.action {
             // Expected
         } else {
-            XCTFail("Expected .fullRebuild when editing fontSize on .title, got \(inFlightTitleRebuild.action)")
+            XCTFail("Expected .fullRebuild when editing fontSize in .chapterStart, got \(inFlightTitleRebuild.action)")
         }
         XCTAssertTrue(inFlightTitleRebuild.nextState.isPartial)
         XCTAssertLessThan(inFlightTitleRebuild.nextState.maxSlicedUTF16Offset, targetOffset)
 
-        // 4. Immediately switch back to .body BEFORE the .title rebuild finishes:
+        // 4. Immediately switch to .readingAnchor (fullscreen) BEFORE the .chapterStart rebuild finishes:
         //    probing the in-flight state MUST NOT return .overlayOnly!
         let raceProbeToBody = ReaderLivePreviewInvalidationPlanner.plan(
             previous: inFlightTitleRebuild.nextState,
             draft: fontEditedDraft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .body
+            focusMode: .readingAnchor
         )
         switch raceProbeToBody.action {
         case .resliceOnly, .fullRebuild:
             break
         case .overlayOnly:
-            XCTFail("Race regression: returning to .body while chapter-start rebuild is in flight must not be treated as .overlayOnly")
+            XCTFail("Race regression: returning to .readingAnchor while chapter-start rebuild is in flight must not be treated as .overlayOnly")
         }
 
-        // 5. Same race for geometry-only .resliceOnly on .title (topMargin change -> immediately switch back to .footer)
+        // 5. Same race for geometry-only .resliceOnly in .chapterStart (topMargin change -> immediately switch to .readingAnchor)
         var marginEditedDraft = draft
         marginEditedDraft.topMargin = 36
         let inFlightTitleReslice = ReaderLivePreviewInvalidationPlanner.plan(
@@ -1971,12 +2090,12 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             draft: marginEditedDraft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .title
+            focusMode: .chapterStart
         )
         if case .resliceOnly = inFlightTitleReslice.action {
             // Expected
         } else {
-            XCTFail("Expected .resliceOnly when editing topMargin on .title, got \(inFlightTitleReslice.action)")
+            XCTFail("Expected .resliceOnly when editing topMargin in .chapterStart, got \(inFlightTitleReslice.action)")
         }
         XCTAssertTrue(inFlightTitleReslice.nextState.isPartial)
         XCTAssertLessThan(inFlightTitleReslice.nextState.maxSlicedUTF16Offset, targetOffset)
@@ -1986,13 +2105,13 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             draft: marginEditedDraft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .footer
+            focusMode: .readingAnchor
         )
         switch raceProbeToFooter.action {
         case .resliceOnly, .fullRebuild:
             break
         case .overlayOnly:
-            XCTFail("Race regression: returning to .footer while chapter-start reslice is in flight must not be treated as .overlayOnly")
+            XCTFail("Race regression: returning to .readingAnchor while chapter-start reslice is in flight must not be treated as .overlayOnly")
         }
 
         // 6. Verify completion-time coverage guard & reslice lands on the page containing targetOffset (not page 0).
@@ -2021,7 +2140,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
             draft: fontEditedDraft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .body
+            focusMode: .readingAnchor
         )
         if case .resliceOnly = followUpPlan.action {
             // Expected: reuses cached NSAttributedString to slice to targetOffset
@@ -2164,6 +2283,8 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         XCTAssertFalse(reloadedStore.showChapterTitle)
         XCTAssertEqual(reloadedStore.footerFontSize, 13)
         XCTAssertEqual(reloadedStore.titleAlignmentRaw, 1)
+        XCTAssertEqual(reloadedStore.titleTopSpacing, 0)
+        XCTAssertEqual(reloadedStore.titleBottomSpacing, 14)
         XCTAssertEqual(reloadedStore.typesetStyle, .refined)
 
         // Migrated global day/night profile also stays completely independent of later default changes.
@@ -2174,6 +2295,8 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         XCTAssertFalse(reloadedStore.showChapterTitle)
         XCTAssertEqual(reloadedStore.footerFontSize, 13)
         XCTAssertEqual(reloadedStore.titleAlignmentRaw, 1)
+        XCTAssertEqual(reloadedStore.titleTopSpacing, 0)
+        XCTAssertEqual(reloadedStore.titleBottomSpacing, 14)
         XCTAssertEqual(reloadedStore.typesetStyle, .refined)
     }
 }

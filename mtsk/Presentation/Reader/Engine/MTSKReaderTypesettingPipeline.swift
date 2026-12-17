@@ -104,7 +104,8 @@ struct MTSKReaderTypesettingConfig: Equatable, Hashable {
                 paragraphSpacing: Double(paragraphSpacing),
                 titleWordSpacing: titleStyle.wordSpacing,
                 titleLineSpacing: titleStyle.lineSpacing,
-                titleParagraphSpacing: titleStyle.paragraphSpacing,
+                titleTopSpacing: titleStyle.topSpacing,
+                titleBottomSpacing: titleStyle.bottomSpacing,
                 titleFontWeight: titleStyle.weight,
                 titleFontSizeOffset: titleStyle.sizeOffset,
                 titleAlignmentRaw: Self.titleAlignmentRaw(for: titleStyle.alignment)
@@ -138,7 +139,8 @@ struct MTSKReaderTypesettingConfig: Equatable, Hashable {
             weight: typography.titleFontWeight,
             wordSpacing: typography.titleWordSpacing,
             lineSpacing: typography.titleLineSpacing,
-            paragraphSpacing: typography.titleParagraphSpacing,
+            topSpacing: typography.titleTopSpacing,
+            bottomSpacing: typography.titleBottomSpacing,
             alignment: Self.titleTextAlignment(from: typography.titleAlignmentRaw)
         )
     }
@@ -357,6 +359,8 @@ enum MTSKReaderTypesettingPipeline {
         chapterTitle: String,
         contentTitle: String = "",
         width: CGFloat,
+        availableHeight: CGFloat? = nil,
+        maxNegativeTopSpacing: CGFloat = 0,
         config: MTSKReaderTypesettingConfig
     ) -> MTSKChapterTitleBlock? {
         MTSKChapterTitleBlock.make(
@@ -365,7 +369,9 @@ enum MTSKReaderTypesettingPipeline {
             fontName: config.fontName,
             fontWeight: config.typography.fontWeight,
             style: config.titleStyle,
-            width: width
+            width: width,
+            availableHeight: availableHeight,
+            maxNegativeTopSpacing: maxNegativeTopSpacing
         )
     }
 
@@ -428,8 +434,9 @@ enum MTSKReaderTypesettingPipeline {
 
         let layout = MTSKHyphenatedLayout(attrString)
         let framesetter = CTFramesetterCreateWithAttributedString(layout.text)
-        let reserved = min(max(firstPageReserved, 0), max(size.height - 40, 0))
-        let firstSize = CGSize(width: size.width, height: size.height - reserved)
+        let safeReserved = firstPageReserved.isFinite ? max(firstPageReserved, 0) : 0
+        let reserved = min(safeReserved, max(size.height, 0))
+        let firstSize = CGSize(width: size.width, height: max(0, size.height - reserved))
         let path = CGPath(rect: CGRect(origin: .zero, size: size), transform: nil)
         let firstPath = CGPath(rect: CGRect(origin: .zero, size: firstSize), transform: nil)
 
@@ -665,10 +672,23 @@ enum MTSKReaderTypesettingPipeline {
         }
         let attrString = makeAttributedString(from: text, html: mediaHTML, columnSize: columnSize, config: config)
         let columnCount = layout.isDoubleColumn ? 2 : 1
+        let maxNegativeTop = config.isScrollMode ? 0 : layout.maxTitleUpwardShift
+        let rawTitleBlock = chapterTitleBlock(
+            chapterTitle: chapterTitle,
+            contentTitle: contentTitle,
+            width: columnSize.width,
+            availableHeight: columnSize.height,
+            maxNegativeTopSpacing: maxNegativeTop,
+            config: config
+        )
         let titleBlock = config.isScrollMode
-            ? chapterTitleBlock(chapterTitle: chapterTitle, contentTitle: contentTitle, width: columnSize.width, config: config)
-            : chapterTitleBlock(chapterTitle: chapterTitle, contentTitle: contentTitle, width: columnSize.width, config: config)?
-                .fitting(body: attrString, columnSize: columnSize, columnCount: columnCount)
+            ? rawTitleBlock
+            : rawTitleBlock?.fitting(
+                body: attrString,
+                columnSize: columnSize,
+                columnCount: columnCount,
+                maxNegativeTopSpacing: maxNegativeTop
+            )
         let reserved = config.isScrollMode ? 0 : (titleBlock?.height ?? 0)
         let (slices, heights) = slicePages(
             attrString,
@@ -745,10 +765,23 @@ enum MTSKReaderTypesettingPipeline {
         guard !shouldCancel() else { return nil }
 
         let columnCount = layout.isDoubleColumn ? 2 : 1
+        let maxNegativeTop = config.isScrollMode ? 0 : layout.maxTitleUpwardShift
+        let rawTitleBlock = chapterTitleBlock(
+            chapterTitle: chapterTitle,
+            contentTitle: contentTitle,
+            width: columnSize.width,
+            availableHeight: columnSize.height,
+            maxNegativeTopSpacing: maxNegativeTop,
+            config: config
+        )
         let titleBlock = config.isScrollMode
-            ? chapterTitleBlock(chapterTitle: chapterTitle, contentTitle: contentTitle, width: columnSize.width, config: config)
-            : chapterTitleBlock(chapterTitle: chapterTitle, contentTitle: contentTitle, width: columnSize.width, config: config)?
-                .fitting(body: attrString, columnSize: columnSize, columnCount: columnCount)
+            ? rawTitleBlock
+            : rawTitleBlock?.fitting(
+                body: attrString,
+                columnSize: columnSize,
+                columnCount: columnCount,
+                maxNegativeTopSpacing: maxNegativeTop
+            )
         guard !shouldCancel() else { return nil }
 
         let reserved = config.isScrollMode ? 0 : (titleBlock?.height ?? 0)

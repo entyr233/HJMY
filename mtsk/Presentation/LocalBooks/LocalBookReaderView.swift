@@ -1175,7 +1175,8 @@ struct LocalBookReaderView: View {
             typography: .init(headIndentCharacters: preferences.headIndentCharacters, fontWeight: preferences.fontWeight,
                 wordSpacing: preferences.wordSpacing, paragraphSpacing: preferences.paragraphSpacing,
                 titleWordSpacing: preferences.titleWordSpacing, titleLineSpacing: preferences.titleLineSpacing,
-                titleParagraphSpacing: preferences.titleParagraphSpacing, titleFontWeight: preferences.titleFontWeight,
+                titleTopSpacing: preferences.titleTopSpacing, titleBottomSpacing: preferences.titleBottomSpacing,
+                titleFontWeight: preferences.titleFontWeight,
                 titleFontSizeOffset: preferences.titleFontSizeOffset, titleAlignmentRaw: preferences.titleAlignmentRaw),
             typesetStyle: preferences.typesetStyle,
             dialogueHighlight: typographyEditorSession?.context.dialogueHighlight
@@ -2503,14 +2504,17 @@ private struct LocalPublicationStyle: Equatable {
         } ?? ""
         let align = ["left", "center", "right", "justify"][min(max(preferences.alignmentRaw, 0), 3)]
         let cssWeight = max(100, min(900, 400 + Int(preferences.fontWeight.rounded() * 100)))
-        let safeTitleParagraphSpacing = ReaderTypographyLimits.safeTitleParagraphSpacing(preferences.titleParagraphSpacing)
+        let safeTitleSpacings = ReaderTypographyLimits.safeTitleSpacings(
+            top: preferences.titleTopSpacing,
+            bottom: preferences.titleBottomSpacing
+        )
         css = """
         \(fontFace)
         html,body{background:transparent!important;color:\(ink)!important;-webkit-text-size-adjust:100%!important;}
         body{margin:0!important;padding:0 \(preferences.horizontalPadding)px!important;font-family:\(family)!important;font-size:\(size)px!important;font-weight:\(cssWeight)!important;line-height:\(font.lineHeight + preferences.lineSpacing)px!important;overflow-wrap:break-word;text-align:\(align)!important;}
         p,div,span,li{color:inherit!important;font-size:inherit!important;font-family:inherit!important;font-weight:inherit!important;line-height:inherit!important;letter-spacing:\(preferences.wordSpacing)px!important;}
         p{margin:0 0 \(preferences.paragraphSpacing)px!important;text-indent:\(preferences.headIndentCharacters)em!important;}
-        h1,h2,h3{text-align:\(preferences.titleAlignmentRaw == 1 ? "center" : (preferences.titleAlignmentRaw == 2 ? "right" : "left"))!important;color:\(ink)!important;font-family:\(family)!important;font-size:\(size + preferences.titleFontSizeOffset)px!important;line-height:\(font.lineHeight + preferences.titleLineSpacing)px!important;margin:0 0 \(safeTitleParagraphSpacing)px!important;}
+        h1,h2,h3{text-align:\(preferences.titleAlignmentRaw == 1 ? "center" : (preferences.titleAlignmentRaw == 2 ? "right" : "left"))!important;color:\(ink)!important;font-family:\(family)!important;font-size:\(size + preferences.titleFontSizeOffset)px!important;line-height:\(font.lineHeight + preferences.titleLineSpacing)px!important;margin:\(safeTitleSpacings.top)px 0 \(safeTitleSpacings.bottom)px!important;}
         img,svg{max-width:100%;}img{height:auto;}
         """
     }

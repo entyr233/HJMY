@@ -921,6 +921,7 @@ struct ReaderNumericInputValidator {
     ) -> Double {
         guard current.isFinite, delta.isFinite else { return stepRange.lowerBound }
         let effectiveLower = min(stepRange.lowerBound, inputRange.lowerBound)
+        let effectiveUpper = max(stepRange.upperBound, inputRange.upperBound)
         if delta > 0 {
             if current >= stepRange.upperBound - 1e-6 {
                 return current
@@ -930,11 +931,11 @@ struct ReaderNumericInputValidator {
             let result = allowsDecimal ? ReaderTypographyLimits.roundedOneDecimal(clamped) : clamped.rounded()
             return abs(result) < 1e-6 ? 0 : result
         } else if delta < 0 {
-            if current <= effectiveLower + 1e-6 {
+            if current <= stepRange.lowerBound + 1e-6 {
                 return current
             }
-            let raw = current + delta
-            let clamped = max(raw, effectiveLower)
+            let raw = min(effectiveUpper, current + delta)
+            let clamped = max(raw, stepRange.lowerBound)
             let result = allowsDecimal ? ReaderTypographyLimits.roundedOneDecimal(clamped) : clamped.rounded()
             return abs(result) < 1e-6 ? 0 : result
         } else {
@@ -959,7 +960,8 @@ enum ReaderPreviewGuideKind: Equatable, Hashable, Sendable {
     case topMargin
     case bottomMargin
     case horizontalMargin
-    case titleParagraphSpacing
+    case titleTopSpacing
+    case titleBottomSpacing
     case headerMargins
     case footerMargins
 }
@@ -1300,6 +1302,7 @@ private struct ReaderStepperRepeatButton: UIViewRepresentable {
 struct ReaderTypographyStepperRow: View {
     let title: String
     let value: Double
+    var displayValue: Double? = nil
     let range: ClosedRange<Double>
     let step: Double
     let onCommit: (Double) -> Void
@@ -1340,17 +1343,21 @@ struct ReaderTypographyStepperRow: View {
         fieldID ?? "reader.typography.field.\(title)"
     }
 
+    private var effectiveValue: Double {
+        displayValue ?? value
+    }
+
     private var canDecrease: Bool {
-        !isDisabled && value > min(range.lowerBound, effectiveInputRange.lowerBound) + 0.0001
+        !isDisabled && effectiveValue > range.lowerBound + 0.0001
     }
 
     private var canIncrease: Bool {
-        !isDisabled && value < range.upperBound - 0.0001
+        !isDisabled && effectiveValue < range.upperBound - 0.0001
     }
 
     private var showsResetButton: Bool {
         guard !isDisabled, let resetValue else { return false }
-        return abs(value - resetValue) > 0.001
+        return abs(effectiveValue - resetValue) > 0.001
     }
 
     private var resetButtonTint: Color {
@@ -1360,7 +1367,7 @@ struct ReaderTypographyStepperRow: View {
     }
 
     private var valueText: String {
-        ReaderNumericInputValidator.format(value, allowsDecimal: effectiveAllowsDecimal)
+        ReaderNumericInputValidator.format(effectiveValue, allowsDecimal: effectiveAllowsDecimal)
     }
 
     private var titleTint: Color {
@@ -1558,7 +1565,7 @@ struct ReaderTypographyStepperRow: View {
         .onAppear {
             editText = valueText
         }
-        .onChangeCompat(of: value) { newValue in
+        .onChangeCompat(of: effectiveValue) { newValue in
             if !isFieldFocused {
                 editText = ReaderNumericInputValidator.format(newValue, allowsDecimal: effectiveAllowsDecimal)
                 validationMessage = nil
@@ -1598,7 +1605,7 @@ struct ReaderTypographyStepperRow: View {
         ) {
         case .success(let valid):
             validationMessage = nil
-            if abs(valid - value) > 1e-6 {
+            if abs(valid - effectiveValue) > 1e-6 {
                 onCommit(valid)
             }
         case .failure(let error):
@@ -1614,7 +1621,7 @@ struct ReaderTypographyStepperRow: View {
         ) {
         case .success(let valid):
             validationMessage = nil
-            if abs(valid - value) > 1e-6 {
+            if abs(valid - effectiveValue) > 1e-6 {
                 AppHaptics.light()
                 onCommit(valid)
             }
@@ -1652,7 +1659,7 @@ struct ReaderTypographyStepperRow: View {
         ) {
         case .success(let valid):
             validationMessage = nil
-            if abs(valid - value) > 1e-6 {
+            if abs(valid - effectiveValue) > 1e-6 {
                 onCommit(valid)
             }
             editText = ReaderNumericInputValidator.format(valid, allowsDecimal: effectiveAllowsDecimal)
@@ -1668,7 +1675,8 @@ struct ReaderTypographyStepperRow: View {
         if abs(preEditValue - value) > 1e-6 {
             onCommit(preEditValue)
         }
-        editText = ReaderNumericInputValidator.format(preEditValue, allowsDecimal: effectiveAllowsDecimal)
+        let formattedSource = displayValue != nil ? max(preEditValue, range.lowerBound) : preEditValue
+        editText = ReaderNumericInputValidator.format(formattedSource, allowsDecimal: effectiveAllowsDecimal)
     }
 
     private func handleStepperHoldChanged(_ holding: Bool) {
@@ -1719,14 +1727,14 @@ struct ReaderTypographyStepperRow: View {
             _ = handleCommitFromUser(keepFocusOnError: false)
         }
         let next = ReaderNumericInputValidator.stepValue(
-            value,
+            effectiveValue,
             delta: delta,
             stepRange: range,
             inputRange: effectiveInputRange,
             step: step,
             allowsDecimal: effectiveAllowsDecimal
         )
-        guard abs(next - value) > 1e-6 else { return }
+        guard abs(next - effectiveValue) > 1e-6 else { return }
         AppHaptics.light()
         validationMessage = nil
         onCommit(next)
@@ -2252,16 +2260,58 @@ struct ReaderTypographyDraftControls: View {
         return nil
     }
 
-    private var titleParagraphSpacingConstraintHint: String? {
-        guard let availableBodyHeight, availableBodyHeight.isFinite, availableBodyHeight > 0 else { return nil }
-        let safeGap = ReaderTypographyLimits.safeTitleParagraphSpacing(
-            draft.titleParagraphSpacing,
-            availableHeight: availableBodyHeight
+    private var referenceViewportLayout: ReaderViewportLayout {
+        let resolvedSize = CGSize(
+            width: referenceViewportSize.width.isFinite && referenceViewportSize.width > 0 ? referenceViewportSize.width : 390,
+            height: referenceViewportSize.height.isFinite && referenceViewportSize.height > 0 ? referenceViewportSize.height : 844
         )
-        if Double(safeGap) < draft.titleParagraphSpacing - 0.5 {
-            return "当前页面实际生效上限约 \(Int(safeGap.rounded()))"
+        return ReaderViewportLayout.make(
+            for: draft,
+            bounds: CGRect(origin: .zero, size: resolvedSize),
+            safeAreaInsets: referenceSafeAreaInsets,
+            allowsDoubleColumn: allowsDoubleColumn,
+            isScroll: isScrollMode
+        )
+    }
+
+    private var titleTopSpacingRanges: (step: ClosedRange<Double>, input: ClosedRange<Double>) {
+        ReaderViewportLayout.effectiveTitleTopSpacingRanges(
+            for: referenceViewportLayout,
+            isScroll: isScrollMode
+        )
+    }
+
+    private var titleSpacingConstraintHints: (top: String?, bottom: String?) {
+        let referenceLayout = referenceViewportLayout
+        let titleTopRanges = titleTopSpacingRanges
+        let effectiveAvailableHeight = (availableBodyHeight.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
+            ?? referenceLayout.columnSize.height
+        let maxNegativeTop = isScrollMode ? 0 : referenceLayout.maxTitleUpwardShift
+        let maxTotal = effectiveAvailableHeight > 0 ? Int(max(0, (effectiveAvailableHeight * 0.45).rounded(.down))) : 0
+        let safeSpacings = ReaderTypographyLimits.safeTitleSpacings(
+            top: draft.titleTopSpacing,
+            bottom: draft.titleBottomSpacing,
+            availableHeight: effectiveAvailableHeight > 0 ? effectiveAvailableHeight : nil,
+            maxNegativeTopSpacing: maxNegativeTop
+        )
+        let topHint: String?
+        if draft.titleTopSpacing < 0 {
+            if isScrollMode {
+                topHint = "连续滚动模式下负上间距不生效，当前实际生效 0（已保留原设置）"
+            } else if draft.titleTopSpacing < titleTopRanges.step.lowerBound - 0.001 {
+                topHint = "已保留跨设备设置 \(Int(draft.titleTopSpacing.rounded()))，当前页面下限为 \(Int(titleTopRanges.step.lowerBound.rounded()))（已贴顶）"
+            } else {
+                topHint = nil
+            }
+        } else if effectiveAvailableHeight > 0, Double(safeSpacings.top) < draft.titleTopSpacing - 0.5 {
+            topHint = "当前页面实际生效约 \(Int(safeSpacings.top.rounded()))（正留白合计上限约 \(maxTotal)）"
+        } else {
+            topHint = nil
         }
-        return nil
+        let bottomHint = effectiveAvailableHeight > 0 && Double(safeSpacings.bottom) < draft.titleBottomSpacing - 0.5
+            ? "当前页面实际生效约 \(Int(safeSpacings.bottom.rounded()))（正留白合计上限约 \(maxTotal)）"
+            : nil
+        return (topHint, bottomHint)
     }
 
     var body: some View {
@@ -2445,17 +2495,32 @@ struct ReaderTypographyDraftControls: View {
         ) {
             draft.titleLineSpacing = $0
         }
+        let titleSpacingHints = titleSpacingConstraintHints
+        let titleTopRanges = titleTopSpacingRanges
         draftRow(
-            "标题段距",
-            value: draft.titleParagraphSpacing,
-            range: ReaderTypographyLimits.titleParagraphSpacingSlider,
-            step: ReaderTypographyLimits.titleParagraphSpacingStep,
-            customInputRange: ReaderTypographyLimits.titleParagraphSpacingInput,
-            constraintHint: titleParagraphSpacingConstraintHint,
-            guide: .titleParagraphSpacing,
-            id: "title.paragraphSpacing"
+            "标题上间距",
+            value: draft.titleTopSpacing,
+            displayValue: max(draft.titleTopSpacing, titleTopRanges.step.lowerBound),
+            range: titleTopRanges.step,
+            step: ReaderTypographyLimits.titleSpacingStep,
+            customInputRange: titleTopRanges.input,
+            constraintHint: titleSpacingHints.top,
+            guide: .titleTopSpacing,
+            id: "title.topSpacing"
         ) {
-            draft.titleParagraphSpacing = $0
+            draft.titleTopSpacing = $0
+        }
+        draftRow(
+            "标题下间距",
+            value: draft.titleBottomSpacing,
+            range: ReaderTypographyLimits.titleSpacingSlider,
+            step: ReaderTypographyLimits.titleSpacingStep,
+            customInputRange: ReaderTypographyLimits.titleSpacingInput,
+            constraintHint: titleSpacingHints.bottom,
+            guide: .titleBottomSpacing,
+            id: "title.bottomSpacing"
+        ) {
+            draft.titleBottomSpacing = $0
         }
         draftRow(
             "标题字距",
@@ -2801,6 +2866,7 @@ struct ReaderTypographyDraftControls: View {
     private func draftRow(
         _ title: String,
         value: Double,
+        displayValue: Double? = nil,
         range: ClosedRange<Double>,
         step: Double,
         customInputRange: ClosedRange<Double>? = nil,
@@ -2818,6 +2884,7 @@ struct ReaderTypographyDraftControls: View {
         ReaderTypographyStepperRow(
             title: title,
             value: value,
+            displayValue: displayValue,
             range: range,
             step: step,
             onCommit: onCommit,

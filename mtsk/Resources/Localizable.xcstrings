@@ -27952,24 +27952,46 @@
         }
       }
     },
-    "标题段距" : {
+    "标题上间距" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Title Paragraph Spacing"
+            "value" : "Title Top Spacing"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "标题段距"
+            "value" : "标题上间距"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "標題段距"
+            "value" : "標題上間距"
+          }
+        }
+      }
+    },
+    "标题下间距" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Title Bottom Spacing"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标题下间距"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "標題下間距"
           }
         }
       }

@@ -1,4 +1,5 @@
 import Combine
+import CoreText
 import Foundation
 import UIKit
 import UniformTypeIdentifiers
@@ -240,9 +241,10 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertEqual(novelStore.bookAppearanceIsDark, false)
     }
 
-    func testGlobalAppearanceAndTitleParagraphSpacingBackupRoundTrip() async throws {
+    func testGlobalAppearanceAndTitleSpacingBackupRoundTrip() async throws {
         let store = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
-        store.titleParagraphSpacing = 128
+        store.titleTopSpacing = -45
+        store.titleBottomSpacing = 128
         store.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-backup", systemIsDark: false))
 
         let rawDraft = try await store.editBookAppearance(using: library)
@@ -257,7 +259,9 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
 
         let records = try MeViewModel.collectBackupSettings(userDefaults: defaults)
         XCTAssertTrue(records.contains(where: { $0.key == ReaderPreferencesStore.globalAppearanceStorageKey && $0.kind == .string }))
-        XCTAssertTrue(records.contains(where: { $0.key == "reader.typography.titleParagraphSpacing" && $0.kind == .double }))
+        XCTAssertTrue(records.contains(where: { $0.key == "reader.typography.titleTopSpacing" && $0.kind == .double }))
+        XCTAssertTrue(records.contains(where: { $0.key == "reader.typography.titleBottomSpacing" && $0.kind == .double }))
+        XCTAssertFalse(records.contains(where: { $0.key == "reader.typography.titleParagraphSpacing" }))
 
         let encoded = try JSONEncoder().encode(records)
         let restoredSuite = "ReaderGlobalAppearanceTests.restored.\(UUID().uuidString)"
@@ -270,12 +274,26 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
 
         let restoredStore = ReaderPreferencesStore(defaults: restoredDefaults, premiumGate: nil)
         XCTAssertTrue(restoredStore.hasEnabledGlobalAppearance)
-        XCTAssertEqual(restoredStore.titleParagraphSpacing, 128)
+        XCTAssertEqual(restoredStore.titleTopSpacing, -45)
+        XCTAssertEqual(restoredStore.titleBottomSpacing, 128)
 
         restoredStore.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-after-restore", systemIsDark: true))
         XCTAssertTrue(restoredStore.isGlobalAppearanceEnabled)
         XCTAssertEqual(restoredStore.themeIndex, 11)
         XCTAssertEqual(restoredStore.fontSize, 26)
+
+        // Legacy backup with only reader.typography.titleParagraphSpacing migrates cleanly to titleBottomSpacing (top defaults to 0).
+        let legacySuite = "ReaderGlobalAppearanceTests.legacyBackup.\(UUID().uuidString)"
+        let legacyDefaults = UserDefaults(suiteName: legacySuite)!
+        defer { legacyDefaults.removePersistentDomain(forName: legacySuite) }
+        try MeViewModel.applyBackupSettings(
+            [BackupSettingRecord(key: "reader.typography.titleParagraphSpacing", kind: .double, value: "64")],
+            userDefaults: legacyDefaults
+        )
+        let legacyStore = ReaderPreferencesStore(defaults: legacyDefaults, premiumGate: nil)
+        XCTAssertEqual(legacyStore.titleTopSpacing, 0)
+        XCTAssertEqual(legacyStore.titleBottomSpacing, 64)
+        XCTAssertNil(legacyDefaults.object(forKey: "reader.typography.titleParagraphSpacing"))
     }
 
     func testCustomThemeDeletionReferenceScanAndCleanup() async throws {
@@ -346,45 +364,981 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertEqual(store.themeIndex, ReaderAppearanceLibrary.defaultDayFallbackThemeIndex)
     }
 
-    func testTitleParagraphSpacingLimitsAndPaginationProtection() {
-        XCTAssertEqual(ReaderTypographyLimits.defaultTitleParagraphSpacing, 14)
-        XCTAssertEqual(ReaderTypographyLimits.titleParagraphSpacingStep, 1)
-        XCTAssertEqual(ReaderTypographyLimits.titleParagraphSpacingSlider, 0...100)
-        XCTAssertEqual(ReaderTypographyLimits.titleParagraphSpacingInput, 0...300)
+    func testTitleSpacingLimitsAndPaginationProtection() {
+        XCTAssertEqual(ReaderTypographyLimits.defaultTitleTopSpacing, 0)
+        XCTAssertEqual(ReaderTypographyLimits.defaultTitleBottomSpacing, 14)
+        XCTAssertEqual(ReaderTypographyLimits.titleSpacingStep, 1)
+        XCTAssertEqual(ReaderTypographyLimits.titleSpacingSlider, 0...100)
+        XCTAssertEqual(ReaderTypographyLimits.titleSpacingInput, 0...300)
+        XCTAssertEqual(ReaderTypographyLimits.titleTopSpacingInput, -120...300)
+
+        let zeroSafePrefs = ReaderLayoutPreferences(snapshot: ReaderLayoutSnapshot(), fontName: "", layoutPresetID: "default1")
+        let dynamicIslandRanges = ReaderViewportLayout.effectiveTitleTopSpacingRanges(
+            for: zeroSafePrefs,
+            viewportSize: CGSize(width: 393, height: 852),
+            safeAreaInsets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0),
+            isScroll: false
+        )
+        XCTAssertGreaterThan(dynamicIslandRanges.step.lowerBound, -121)
+        XCTAssertLessThan(dynamicIslandRanges.step.lowerBound, -60)
+        XCTAssertEqual(dynamicIslandRanges.step.upperBound, 100)
+        XCTAssertEqual(dynamicIslandRanges.input.upperBound, 300)
+
+        var flatPrefs = zeroSafePrefs
+        flatPrefs.showChapterTitle = false
+        let zeroSafeRanges = ReaderViewportLayout.effectiveTitleTopSpacingRanges(
+            for: flatPrefs,
+            viewportSize: CGSize(width: 393, height: 852),
+            safeAreaInsets: .zero,
+            isScroll: false
+        )
+        XCTAssertEqual(zeroSafeRanges.step, -8...100)
+        XCTAssertEqual(zeroSafeRanges.input, -8...300)
+
+        let scrollRanges = ReaderViewportLayout.effectiveTitleTopSpacingRanges(
+            for: zeroSafePrefs,
+            viewportSize: CGSize(width: 393, height: 852),
+            safeAreaInsets: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0),
+            isScroll: true
+        )
+        XCTAssertEqual(scrollRanges.step, 0...100)
+        XCTAssertEqual(scrollRanges.input, 0...300)
 
         let store = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
-        XCTAssertEqual(store.titleParagraphSpacing, 14)
+        XCTAssertEqual(store.titleTopSpacing, 0)
+        XCTAssertEqual(store.titleBottomSpacing, 14)
 
-        store.titleParagraphSpacing = 240
-        XCTAssertEqual(store.titleParagraphSpacing, 240)
+        store.titleTopSpacing = 120
+        store.titleBottomSpacing = 240
+        XCTAssertEqual(store.titleTopSpacing, 120)
+        XCTAssertEqual(store.titleBottomSpacing, 240)
 
-        store.titleParagraphSpacing = 999
-        XCTAssertEqual(store.titleParagraphSpacing, 300)
+        store.titleTopSpacing = 999
+        store.titleBottomSpacing = 999
+        XCTAssertEqual(store.titleTopSpacing, 300)
+        XCTAssertEqual(store.titleBottomSpacing, 300)
 
-        store.titleParagraphSpacing = -50
-        XCTAssertEqual(store.titleParagraphSpacing, 0)
+        store.titleTopSpacing = -50
+        store.titleBottomSpacing = -50
+        XCTAssertEqual(store.titleTopSpacing, -50)
+        XCTAssertEqual(store.titleBottomSpacing, 0)
 
-        XCTAssertEqual(ReaderTypographyLimits.safeTitleParagraphSpacing(.nan), 0)
-        XCTAssertEqual(ReaderTypographyLimits.safeTitleParagraphSpacing(500), 300)
-        XCTAssertEqual(ReaderTypographyLimits.safeTitleParagraphSpacing(300, availableHeight: 400), 180)
+        store.titleTopSpacing = -999
+        XCTAssertEqual(store.titleTopSpacing, -120)
+        store.titleTopSpacing = .nan
+        XCTAssertEqual(store.titleTopSpacing, 0)
 
-        // Large title paragraph spacing must never starve page 1 body text during pagination.
-        let titleBlock = MTSKChapterTitleBlock.make(
-            title: "第一章 标题段距上限保护",
-            bodyFontSize: 20,
-            style: MTSKChapterTitleStyle(paragraphSpacing: 300),
-            width: 320
+        XCTAssertEqual(ReaderTypographyLimits.safeTitleSpacing(.nan), 0)
+        XCTAssertEqual(ReaderTypographyLimits.safeTitleSpacing(500), 300)
+        XCTAssertEqual(ReaderTypographyLimits.safeTitleTopSpacing(.nan), 0)
+        XCTAssertEqual(ReaderTypographyLimits.safeTitleTopSpacing(-200), -120)
+        XCTAssertEqual(ReaderTypographyLimits.safeTitleTopSpacing(500), 300)
+
+        let cappedSingle = ReaderTypographyLimits.safeTitleSpacings(top: 0, bottom: 300, availableHeight: 400)
+        XCTAssertEqual(cappedSingle.top, 0)
+        XCTAssertEqual(cappedSingle.bottom, 180)
+
+        // 45% cap applies only to positive spacing; negative upward shift stays bounded by maxNegativeTopSpacing.
+        let cappedNegativeWithPositiveBottom = ReaderTypographyLimits.safeTitleSpacings(
+            top: -40,
+            bottom: 300,
+            availableHeight: 400,
+            maxNegativeTopSpacing: 50
         )
-        XCTAssertNotNil(titleBlock)
+        XCTAssertEqual(cappedNegativeWithPositiveBottom.top, -40)
+        XCTAssertEqual(cappedNegativeWithPositiveBottom.bottom, 180)
+
+        let clampedBySafeArea = ReaderTypographyLimits.safeTitleSpacings(
+            top: -80,
+            bottom: 14,
+            availableHeight: 400,
+            maxNegativeTopSpacing: 20
+        )
+        XCTAssertEqual(clampedBySafeArea.top, -20)
+        XCTAssertEqual(clampedBySafeArea.bottom, 14)
+
+        let cappedProportional = ReaderTypographyLimits.safeTitleSpacings(top: 100, bottom: 200, availableHeight: 400)
+        XCTAssertEqual(cappedProportional.top, 60)
+        XCTAssertEqual(cappedProportional.bottom, 120)
+
+        let cappedEqual = ReaderTypographyLimits.safeTitleSpacings(top: 300, bottom: 300, availableHeight: 400)
+        XCTAssertEqual(cappedEqual.top, 90)
+        XCTAssertEqual(cappedEqual.bottom, 90)
+
+        // Absolute spacing: independent of bodyFontSize (no gapRatio offset).
+        let absSmall = try? XCTUnwrap(MTSKChapterTitleBlock.make(
+            title: "第一章",
+            bodyFontSize: 16,
+            style: MTSKChapterTitleStyle(topSpacing: 10, bottomSpacing: 24),
+            width: 320
+        ))
+        let absLarge = try? XCTUnwrap(MTSKChapterTitleBlock.make(
+            title: "第一章",
+            bodyFontSize: 32,
+            style: MTSKChapterTitleStyle(topSpacing: 10, bottomSpacing: 24),
+            width: 320
+        ))
+        XCTAssertEqual(absSmall?.topSpacing, 10)
+        XCTAssertEqual(absSmall?.bottomSpacing, 24)
+        XCTAssertEqual(absLarge?.topSpacing, 10)
+        XCTAssertEqual(absLarge?.bottomSpacing, 24)
+        if let absSmall {
+            XCTAssertEqual(absSmall.height, absSmall.topSpacing + absSmall.textHeight + absSmall.bottomSpacing)
+        }
+
+        // Large title spacings + long multi-line title must never starve page 1 body text in single or double column.
         let body = NSAttributedString(
-            string: "正文第一段用于验证分页保护不会因为超大标题段距产生空白首页。",
+            string: "正文第一段用于验证分页保护不会因为超大标题上下间距或长标题产生空白首页或文字重叠。",
             attributes: [.font: UIFont.systemFont(ofSize: 20)]
         )
-        let fitted = titleBlock?.fitting(body: body, columnSize: CGSize(width: 320, height: 320), columnCount: 1)
-        XCTAssertNotNil(fitted)
-        if let fitted {
-            XCTAssertLessThan(fitted.height, 320)
-            XCTAssertGreaterThan(320 - fitted.height, 20)
+        for columnCount in [1, 2] {
+            let titleBlock = MTSKChapterTitleBlock.make(
+                title: "第一章 这是一个非常长非常长会自动换行的章节标题用来验证极端上下间距下的分页保护逻辑",
+                bodyFontSize: 20,
+                style: MTSKChapterTitleStyle(topSpacing: 300, bottomSpacing: 300),
+                width: 320,
+                availableHeight: 320
+            )
+            XCTAssertNotNil(titleBlock)
+            let fitted = titleBlock?.fitting(body: body, columnSize: CGSize(width: 320, height: 320), columnCount: columnCount)
+            XCTAssertNotNil(fitted)
+            if let fitted {
+                XCTAssertEqual(fitted.height, fitted.topSpacing + fitted.textHeight + fitted.bottomSpacing)
+                XCTAssertLessThanOrEqual(fitted.topSpacing + fitted.bottomSpacing, floor(320 * 0.45))
+                XCTAssertLessThan(fitted.height, 320)
+                XCTAssertGreaterThan(320 - fitted.height, 20)
+            }
+        }
+
+        // Continuous scroll container uses absolute top/bottom spacings (no hardcoded 48 pt topSpacing)
+        // and invalidates its header metrics cache when either spacing changes.
+        let scroll = MTSKReadScrollContainer()
+        let defaultMetrics = scroll.chapterHeaderMetrics(for: "第一章 山雨欲来", width: 320)
+        XCTAssertEqual(defaultMetrics.topSpacing, 0)
+        XCTAssertEqual(defaultMetrics.bottomSpacing, 14)
+        XCTAssertEqual(defaultMetrics.totalHeight, defaultMetrics.textHeight + 14)
+
+        scroll.titleStyle = MTSKChapterTitleStyle(topSpacing: 28, bottomSpacing: 36)
+        let updatedMetrics = scroll.chapterHeaderMetrics(for: "第一章 山雨欲来", width: 320)
+        XCTAssertEqual(updatedMetrics.topSpacing, 28)
+        XCTAssertEqual(updatedMetrics.bottomSpacing, 36)
+        XCTAssertEqual(updatedMetrics.totalHeight, updatedMetrics.topSpacing + updatedMetrics.textHeight + updatedMetrics.bottomSpacing)
+
+        // End-to-end pipeline verification: single-column, double-column, scroll mode, extreme spacings & offset restoration.
+        let longBody = Array(repeating: "暮色沿着青石长街缓缓漫开，檐下灯笼逐一亮起，暖黄的光晕落在微湿的石板路上。", count: 30).joined(separator: "\n\n")
+        let longTitle = "第一章 这是一段足够长的章节标题用于验证单栏双栏与滚动模式下的排版表现"
+        let singleBaseline = MTSKReaderTypesettingPipeline.renderChapter(
+            text: longBody,
+            chapterTitle: longTitle,
+            config: makeTypesettingConfig(topSpacing: 12, bottomSpacing: 24)
+        )
+        XCTAssertEqual(singleBaseline.titleBlock?.topSpacing, 12)
+        XCTAssertEqual(singleBaseline.titleBlock?.bottomSpacing, 24)
+        XCTAssertFalse(singleBaseline.pageModels.isEmpty)
+        XCTAssertGreaterThan(singleBaseline.pageModels[0].sourceUTF16Range.length, 0)
+
+        let singleExtreme = MTSKReaderTypesettingPipeline.renderChapter(
+            text: longBody,
+            chapterTitle: longTitle,
+            config: makeTypesettingConfig(topSpacing: 300, bottomSpacing: 300)
+        )
+        XCTAssertFalse(singleExtreme.pageModels.isEmpty)
+        XCTAssertGreaterThan(singleExtreme.pageModels[0].sourceUTF16Range.length, 0)
+        if let block = singleExtreme.titleBlock {
+            XCTAssertLessThanOrEqual(block.topSpacing + block.bottomSpacing, floor(singleExtreme.viewportLayout.columnSize.height * 0.45))
+        }
+
+        var snap = ReaderLayoutSnapshot()
+        snap.titleTopSpacing = -120
+        XCTAssertNoThrow(try snap.validateStrict())
+        snap.titleTopSpacing = -121
+        XCTAssertThrowsError(try snap.validateStrict())
+
+        // Reading progress restoration across title spacing change
+        let anchorOffset = min(400, max(0, (longBody as NSString).length - 10))
+        let restoredPage = MTSKReaderTypesettingPipeline.pageIndex(forUTF16Offset: anchorOffset, in: singleExtreme.pageModels)
+        XCTAssertTrue((0..<singleExtreme.pageModels.count).contains(restoredPage))
+        let restoredModel = singleExtreme.pageModels[restoredPage]
+        let coversAnchor = NSLocationInRange(anchorOffset, restoredModel.sourceUTF16Range)
+            || (restoredModel.secondarySourceUTF16Range.map { NSLocationInRange(anchorOffset, $0) } ?? false)
+        XCTAssertTrue(coversAnchor)
+
+        let doubleColExtreme = MTSKReaderTypesettingPipeline.renderChapter(
+            text: longBody,
+            chapterTitle: longTitle,
+            config: makeTypesettingConfig(allowsDoubleColumn: true, topSpacing: 300, bottomSpacing: 300)
+        )
+        XCTAssertTrue(doubleColExtreme.viewportLayout.isDoubleColumn)
+        XCTAssertFalse(doubleColExtreme.pageModels.isEmpty)
+        XCTAssertGreaterThan(doubleColExtreme.pageModels[0].sourceUTF16Range.length, 0)
+
+        let scrollOutput = MTSKReaderTypesettingPipeline.renderChapter(
+            text: longBody,
+            chapterTitle: longTitle,
+            config: makeTypesettingConfig(turnPageType: 3, topSpacing: 20, bottomSpacing: 30)
+        )
+        XCTAssertEqual(scrollOutput.titleBlock?.topSpacing, 20)
+        XCTAssertEqual(scrollOutput.titleBlock?.bottomSpacing, 30)
+        XCTAssertFalse(scrollOutput.slices.isEmpty)
+    }
+
+    private func makeTypesettingConfig(
+        fontSize: CGFloat = 20,
+        lineSpacing: CGFloat = 10,
+        allowsDoubleColumn: Bool = false,
+        turnPageType: Int = 0,
+        viewportBounds: CGRect? = nil,
+        topSpacing: Double = 0,
+        bottomSpacing: Double = 14,
+        titleFontSizeOffset: Double = 1,
+        visibility: ReaderPageInfoVisibility = ReaderPageInfoVisibility()
+    ) -> MTSKReaderTypesettingConfig {
+        let base = ReaderTypographySettings.standardReader
+        let typography = ReaderTypographySettings(
+            headIndentCharacters: base.headIndentCharacters,
+            fontWeight: base.fontWeight,
+            wordSpacing: base.wordSpacing,
+            paragraphSpacing: base.paragraphSpacing,
+            titleWordSpacing: base.titleWordSpacing,
+            titleLineSpacing: base.titleLineSpacing,
+            titleTopSpacing: topSpacing,
+            titleBottomSpacing: bottomSpacing,
+            titleFontWeight: base.titleFontWeight,
+            titleFontSizeOffset: titleFontSizeOffset,
+            titleAlignmentRaw: base.titleAlignmentRaw
+        )
+        let resolvedBounds = viewportBounds ?? (
+            allowsDoubleColumn
+                ? CGRect(x: 0, y: 0, width: 1024, height: 768)
+                : CGRect(x: 0, y: 0, width: 393, height: 852)
+        )
+        return MTSKReaderTypesettingConfig(
+            fontSize: fontSize,
+            lineSpacing: lineSpacing,
+            typography: typography,
+            allowsDoubleColumn: allowsDoubleColumn,
+            turnPageType: turnPageType,
+            viewportBounds: resolvedBounds,
+            horizontalPadding: 20,
+            topMargin: 0,
+            bottomMargin: 0,
+            pageInfoVisibility: visibility
+        )
+    }
+
+    func testChapterFirstPageHeaderDeduplicationAndReuse() throws {
+        let longBody = Array(repeating: "暮色沿着青石长街缓缓漫开，檐下灯笼逐一亮起，暖黄的光晕落在微湿的石板路上。", count: 40).joined(separator: "\n\n")
+        let longTitle = "第一章 这是一段足够长的章节标题用于验证章首页页眉去重与跨章翻页复用"
+        let viewportBounds = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let doubleColBounds = CGRect(x: 0, y: 0, width: 1024, height: 768)
+
+        let visibleHeader = ReaderPageInfoVisibility(
+            showChapterTitle: true,
+            showChapterProgress: true,
+            showBookProgress: true,
+            showTime: true,
+            showBattery: true,
+            showBatteryLevel: true
+        )
+        let hiddenHeader = ReaderPageInfoVisibility(
+            showChapterTitle: false,
+            showChapterProgress: true,
+            showBookProgress: true,
+            showTime: true,
+            showBattery: true,
+            showBatteryLevel: true
+        )
+
+        let ch1 = MTSKReaderTypesettingPipeline.renderChapter(
+            text: longBody,
+            chapterTitle: longTitle,
+            chapterIndex: 0,
+            config: makeTypesettingConfig(visibility: visibleHeader)
+        )
+        let ch2 = MTSKReaderTypesettingPipeline.renderChapter(
+            text: longBody,
+            chapterTitle: "第二章 新章启程",
+            chapterIndex: 1,
+            config: makeTypesettingConfig(visibility: visibleHeader)
+        )
+        XCTAssertGreaterThanOrEqual(ch1.pageModels.count, 2)
+        XCTAssertGreaterThanOrEqual(ch2.pageModels.count, 2)
+
+        let ch1Page0 = ch1.pageModels[0]
+        let ch1Page1 = ch1.pageModels[1]
+        let ch2Page0 = ch2.pageModels[0]
+        XCTAssertNotNil(ch1Page0.titleBlock)
+        XCTAssertNil(ch1Page1.titleBlock)
+        XCTAssertNotNil(ch2Page0.titleBlock)
+
+        let vc = MTSKReadPageViewController()
+        vc.loadViewIfNeeded()
+        vc.view.frame = viewportBounds
+        vc.viewportLayout = ch1.viewportLayout
+        vc.pageInfoVisibility = visibleHeader
+        vc.pageInfoSnapshot = ReaderPageInfoSnapshot(clockText: "09:41", batteryLevel: 0.8)
+        vc.totalChapterCount = 5
+
+        // 1. Page 0 with valid titleBlock: header hidden, footer/time/battery/progress intact, body rect unchanged.
+        vc.pageModel = ch1Page0
+        vc.view.layoutIfNeeded()
+        XCTAssertTrue(vc.titleLabel.isHidden)
+        XCTAssertNil(vc.titleLabel.text)
+        XCTAssertFalse(vc.footerWidget.isHidden)
+        XCTAssertFalse(vc.timeLabel.isHidden)
+        XCTAssertFalse(vc.progressLabel.isHidden)
+        XCTAssertFalse(vc.batteryLabel.isHidden)
+        let expectedHeadingHeight = ch1Page0.titleBlock?.height ?? 0
+        XCTAssertEqual(vc.textViewL.frame.minY, ch1.viewportLayout.body.minY + expectedHeadingHeight, accuracy: 0.5)
+        XCTAssertEqual(vc.textViewL.frame.height, ch1.viewportLayout.columnSize.height - expectedHeadingHeight, accuracy: 0.5)
+
+        // 2. Forward flip to Page 1+: header restores when showChapterTitle == true.
+        vc.pageModel = ch1Page1
+        vc.view.layoutIfNeeded()
+        XCTAssertFalse(vc.titleLabel.isHidden)
+        XCTAssertEqual(vc.titleLabel.text, longTitle)
+        XCTAssertEqual(vc.textViewL.frame, ch1.viewportLayout.body)
+
+        // Respects user setting when showChapterTitle == false on Page 1+.
+        vc.pageInfoVisibility = hiddenHeader
+        vc.view.layoutIfNeeded()
+        XCTAssertTrue(vc.titleLabel.isHidden)
+        XCTAssertNil(vc.titleLabel.text)
+        vc.pageInfoVisibility = visibleHeader
+        vc.view.layoutIfNeeded()
+        XCTAssertFalse(vc.titleLabel.isHidden)
+
+        // 3. Cross-chapter forward flip (Ch1 P1 -> Ch2 P0): hides header again.
+        vc.pageModel = ch2Page0
+        vc.view.layoutIfNeeded()
+        XCTAssertTrue(vc.titleLabel.isHidden)
+        XCTAssertNil(vc.titleLabel.text)
+
+        // 4. Reverse cross-chapter flip (Ch2 P0 -> Ch1 P1): restores Ch1 header.
+        vc.pageModel = ch1Page1
+        vc.view.layoutIfNeeded()
+        XCTAssertFalse(vc.titleLabel.isHidden)
+        XCTAssertEqual(vc.titleLabel.text, longTitle)
+
+        // 5. Reverse flip back to Ch1 P0: hides header again.
+        vc.pageModel = ch1Page0
+        vc.view.layoutIfNeeded()
+        XCTAssertTrue(vc.titleLabel.isHidden)
+
+        // 6. Page 0 without valid titleBlock (titleBlock == nil): keeps header visible per user setting.
+        let ch1Page0NoTitleBlock = MTSKPageViewModel(
+            chapterIndex: 0,
+            chapterTitle: longTitle,
+            pageIndex: 0,
+            totalPages: ch1Page0.totalPages,
+            attributedString: ch1Page0.attributedString,
+            sourceUTF16Range: ch1Page0.sourceUTF16Range,
+            titleBlock: nil
+        )
+        vc.pageModel = ch1Page0NoTitleBlock
+        vc.view.layoutIfNeeded()
+        XCTAssertFalse(vc.titleLabel.isHidden)
+        XCTAssertEqual(vc.titleLabel.text, longTitle)
+
+        // Nil reset leaves no stale header text.
+        vc.pageModel = nil
+        vc.view.layoutIfNeeded()
+        XCTAssertTrue(vc.titleLabel.isHidden)
+        XCTAssertNil(vc.titleLabel.text)
+
+        // 7. iPad double-column spread: Page 0 hides header, Page 1 shows header.
+        let doubleCol = MTSKReaderTypesettingPipeline.renderChapter(
+            text: longBody,
+            chapterTitle: "第三章 双栏测试",
+            chapterIndex: 2,
+            config: makeTypesettingConfig(allowsDoubleColumn: true, visibility: visibleHeader)
+        )
+        XCTAssertTrue(doubleCol.viewportLayout.isDoubleColumn)
+        XCTAssertGreaterThanOrEqual(doubleCol.pageModels.count, 2)
+        vc.isDoubleColumn = true
+        vc.viewportLayout = doubleCol.viewportLayout
+        vc.view.frame = doubleColBounds
+        vc.pageModel = doubleCol.pageModels[0]
+        vc.view.layoutIfNeeded()
+        XCTAssertTrue(vc.titleLabel.isHidden)
+        vc.pageModel = doubleCol.pageModels[1]
+        vc.view.layoutIfNeeded()
+        XCTAssertFalse(vc.titleLabel.isHidden)
+        XCTAssertEqual(vc.titleLabel.text, "第三章 双栏测试")
+
+        // 8. Fullscreen vs editor preview visibility & focus mode parity.
+        // Fullscreen strictly enforces chapter-first-page header deduplication regardless of activeSection.
+        for section in [ReaderTypographySection.body, .title, .header, .footer] {
+            let fullscreenPage0 = ReaderLivePreviewView.effectiveTopElementVisibility(
+                for: ch1Page0,
+                visibility: visibleHeader,
+                viewportLayout: ch1.viewportLayout,
+                isScrollMode: false,
+                isFullscreen: true,
+                activeSection: section
+            )
+            XCTAssertFalse(fullscreenPage0.pageInfoVisibility.showChapterTitle)
+            XCTAssertTrue(fullscreenPage0.showsChapterHeading)
+            XCTAssertTrue(fullscreenPage0.pageInfoVisibility.showTime)
+            XCTAssertTrue(fullscreenPage0.pageInfoVisibility.showChapterProgress)
+        }
+
+        let fullscreenPage1 = ReaderLivePreviewView.effectiveTopElementVisibility(
+            for: ch1Page1,
+            visibility: visibleHeader,
+            viewportLayout: ch1.viewportLayout,
+            isScrollMode: false,
+            isFullscreen: true
+        )
+        XCTAssertTrue(fullscreenPage1.pageInfoVisibility.showChapterTitle)
+        XCTAssertFalse(fullscreenPage1.showsChapterHeading)
+
+        let fullscreenNoHeading = ReaderLivePreviewView.effectiveTopElementVisibility(
+            for: ch1Page0NoTitleBlock,
+            visibility: visibleHeader,
+            viewportLayout: ch1.viewportLayout,
+            isScrollMode: false,
+            isFullscreen: true
+        )
+        XCTAssertTrue(fullscreenNoHeading.pageInfoVisibility.showChapterTitle)
+        XCTAssertFalse(fullscreenNoHeading.showsChapterHeading)
+
+        let fullscreenScroll = ReaderLivePreviewView.effectiveTopElementVisibility(
+            for: ch1Page0,
+            visibility: visibleHeader,
+            viewportLayout: ch1.viewportLayout,
+            isScrollMode: true,
+            isFullscreen: true
+        )
+        XCTAssertTrue(fullscreenScroll.pageInfoVisibility.showChapterTitle)
+
+        // Editor keeps both header and heading visible when non-overlapping on page 0.
+        let editorNonOverlap = ReaderLivePreviewView.effectiveTopElementVisibility(
+            for: ch1Page0,
+            visibility: visibleHeader,
+            viewportLayout: ch1.viewportLayout,
+            isScrollMode: false,
+            isFullscreen: false,
+            activeSection: .body
+        )
+        XCTAssertTrue(editorNonOverlap.pageInfoVisibility.showChapterTitle)
+        XCTAssertTrue(editorNonOverlap.showsChapterHeading)
+        XCTAssertEqual(ReaderPreviewFocusMode(isFullscreen: false), .chapterStart)
+        XCTAssertEqual(ReaderPreviewFocusMode(isFullscreen: true), .readingAnchor)
+
+        // 9. Scroll preview title metrics match MTSKReadScrollContainer 1:1, and effective guide metrics never mutate draft.
+        var draft = ReaderLayoutPreferences(
+            snapshot: ReaderLayoutSnapshot(),
+            fontName: "",
+            layoutPresetID: "default1"
+        )
+        draft.titleTopSpacing = 300
+        draft.titleBottomSpacing = 300
+        let scrollGuideConfig = makeTypesettingConfig(turnPageType: 3, topSpacing: 300, bottomSpacing: 300)
+        let scrollPreviewOut = MTSKReaderTypesettingPipeline.renderChapter(
+            text: longBody,
+            chapterTitle: "第一章 滚动对比",
+            config: scrollGuideConfig
+        )
+        let scrollContainer = MTSKReadScrollContainer()
+        scrollContainer.viewportLayout = scrollPreviewOut.viewportLayout
+        scrollContainer.titleStyle = scrollGuideConfig.titleStyle
+        let scrollMetrics = scrollContainer.chapterHeaderMetrics(
+            for: "第一章 滚动对比",
+            width: scrollPreviewOut.viewportLayout.columnSize.width
+        )
+        let scrollGuideMetrics = ReaderLivePreviewView.effectiveTitleGuideMetrics(
+            titleBlock: scrollPreviewOut.titleBlock,
+            draft: draft,
+            layout: scrollPreviewOut.viewportLayout,
+            isScrollMode: true
+        )
+        XCTAssertEqual(scrollGuideMetrics.topSpacing, scrollMetrics.topSpacing, accuracy: 0.5)
+        XCTAssertEqual(scrollGuideMetrics.textHeight, scrollMetrics.textHeight, accuracy: 0.5)
+        XCTAssertEqual(scrollGuideMetrics.bottomSpacing, scrollMetrics.bottomSpacing, accuracy: 0.5)
+        XCTAssertEqual(scrollGuideMetrics.totalHeight, scrollMetrics.totalHeight, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(scrollGuideMetrics.topSpacing + scrollGuideMetrics.bottomSpacing, floor(scrollPreviewOut.viewportLayout.columnSize.height * 0.45))
+        // Raw draft inputs remain preserved (never overwritten by temporary cap).
+        XCTAssertEqual(draft.titleTopSpacing, 300)
+        XCTAssertEqual(draft.titleBottomSpacing, 300)
+    }
+
+    func testLongTitleReservationAboveMinus40FitsDrawnBodyAndSinglePageHeaderPreview() throws {
+        // 1. Trigger titleBlock.height > columnSize.height - 40 while page 1 still fits body line 1.
+        let longTitle = "第一章 这是一段特别长特别长会在窄屏下自动折成很多很多行的章节标题用来验证预留高度超过可用高度减四十像素时分页与绘制仍严格一致绝不会裁切或漏字"
+        let columnWidth: CGFloat = 220
+        let horizontalPadding: CGFloat = 20
+        let rawTitle = try XCTUnwrap(
+            MTSKChapterTitleBlock.make(
+                title: longTitle,
+                bodyFontSize: 14,
+                style: MTSKChapterTitleStyle(sizeOffset: 2, topSpacing: 0, bottomSpacing: 0),
+                width: columnWidth
+            )
+        )
+
+        let minimalVisibility = ReaderPageInfoVisibility(
+            showChapterTitle: false,
+            showChapterProgress: false,
+            showBookProgress: false,
+            showTime: false,
+            showBattery: false,
+            showBatteryLevel: false
+        )
+        let probeConfig = makeTypesettingConfig(
+            fontSize: 14,
+            lineSpacing: 2,
+            viewportBounds: CGRect(x: 0, y: 0, width: columnWidth + horizontalPadding * 2, height: rawTitle.textHeight + 100),
+            topSpacing: 0,
+            bottomSpacing: 0,
+            titleFontSizeOffset: 2,
+            visibility: minimalVisibility
+        )
+        let probeLayout = MTSKReaderTypesettingPipeline.viewportLayout(for: probeConfig)
+        let verticalInsetOverhead = probeConfig.viewportBounds.height - probeLayout.columnSize.height
+        // Leave ~26 pt (< 40 pt) below the long title: enough for 1 body line (14+2 = 16 pt),
+        // forcing titleBlock.height > columnSize.height - 40.
+        let exactBounds = CGRect(
+            x: 0,
+            y: 0,
+            width: columnWidth + horizontalPadding * 2,
+            height: rawTitle.textHeight + 26 + verticalInsetOverhead
+        )
+        var exactConfig = probeConfig
+        exactConfig.viewportBounds = exactBounds
+
+        let body = Array(repeating: "第一行正文必须完整容纳在章首页剩余绘制区域内，不能因为分页与绘制高度不一致而被裁切或漏字。", count: 8)
+            .joined(separator: "\n\n")
+        let output = MTSKReaderTypesettingPipeline.renderChapter(
+            text: body,
+            chapterTitle: longTitle,
+            config: exactConfig
+        )
+        let titleBlock = try XCTUnwrap(output.titleBlock)
+        let page0 = try XCTUnwrap(output.pageModels.first)
+        XCTAssertGreaterThan(titleBlock.height, output.viewportLayout.columnSize.height - 40)
+        XCTAssertGreaterThan(page0.attributedString.length, 0)
+
+        let vc = MTSKReadPageViewController()
+        vc.loadViewIfNeeded()
+        vc.view.frame = exactBounds
+        vc.viewportLayout = output.viewportLayout
+        vc.pageInfoVisibility = minimalVisibility
+        vc.pageModel = page0
+        vc.view.layoutIfNeeded()
+
+        let expectedBodyHeight = output.viewportLayout.columnSize.height - titleBlock.height
+        XCTAssertEqual(vc.textViewL.frame.height, expectedBodyHeight, accuracy: 0.5)
+
+        // Verify 100% of page 0's sliced attributedString fits in the actual drawn textViewL frame.
+        let ctLayout = MTSKHyphenatedLayout(page0.attributedString)
+        let framesetter = CTFramesetterCreateWithAttributedString(ctLayout.text)
+        let drawPath = CGPath(rect: CGRect(origin: .zero, size: vc.textViewL.frame.size), transform: nil)
+        let ctFrame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, 0), drawPath, nil)
+        let visibleRange = CTFrameGetVisibleStringRange(ctFrame)
+        XCTAssertEqual(visibleRange.location, 0)
+        XCTAssertEqual(visibleRange.length, ctLayout.text.length)
+
+        if output.pageModels.count >= 2 {
+            XCTAssertEqual(NSMaxRange(page0.sourceUTF16Range), output.pageModels[1].sourceUTF16Range.location)
+        }
+
+        // 2. Editor preview keeps header on page 0 when non-overlapping across tabs (no section special-casing),
+        //    whereas fullscreen applies real chapter-first-page deduplication even on single-page chapters.
+        let showHeaderVisibility = ReaderPageInfoVisibility(showChapterTitle: true)
+        let singlePageConfig = makeTypesettingConfig(visibility: showHeaderVisibility)
+        let singlePageOutput = MTSKReaderTypesettingPipeline.renderChapter(
+            text: "短短两句正文，整章只有一页。",
+            chapterTitle: "第一章 单页测试",
+            config: singlePageConfig
+        )
+        XCTAssertEqual(singlePageOutput.pageModels.count, 1)
+        let singlePage0 = try XCTUnwrap(singlePageOutput.pageModels.first)
+        XCTAssertNotNil(singlePage0.titleBlock)
+
+        let editorTop = ReaderLivePreviewView.effectiveTopElementVisibility(
+            for: singlePage0,
+            visibility: showHeaderVisibility,
+            viewportLayout: singlePageOutput.viewportLayout,
+            isScrollMode: false,
+            isFullscreen: false,
+            activeSection: .title
+        )
+        XCTAssertTrue(editorTop.pageInfoVisibility.showChapterTitle)
+        XCTAssertTrue(editorTop.showsChapterHeading)
+
+        let fullscreenTop = ReaderLivePreviewView.effectiveTopElementVisibility(
+            for: singlePage0,
+            visibility: showHeaderVisibility,
+            viewportLayout: singlePageOutput.viewportLayout,
+            isScrollMode: false,
+            isFullscreen: true,
+            activeSection: .header
+        )
+        XCTAssertFalse(fullscreenTop.pageInfoVisibility.showChapterTitle)
+        XCTAssertTrue(fullscreenTop.showsChapterHeading)
+
+        let hiddenHeaderTop = ReaderLivePreviewView.effectiveTopElementVisibility(
+            for: singlePage0,
+            visibility: ReaderPageInfoVisibility(showChapterTitle: false),
+            viewportLayout: singlePageOutput.viewportLayout,
+            isScrollMode: false,
+            isFullscreen: false,
+            activeSection: .header
+        )
+        XCTAssertFalse(hiddenHeaderTop.pageInfoVisibility.showChapterTitle)
+        XCTAssertTrue(hiddenHeaderTop.showsChapterHeading)
+
+        vc.view.frame = singlePageConfig.viewportBounds
+        vc.viewportLayout = singlePageOutput.viewportLayout
+        vc.pageInfoVisibility = showHeaderVisibility
+        vc.pageModel = singlePage0
+        vc.view.layoutIfNeeded()
+        XCTAssertTrue(vc.titleLabel.isHidden)
+        XCTAssertNil(vc.titleLabel.text)
+    }
+
+    func testNegativeTitleTopSpacingPaginationDrawOverlapAndCacheKey() throws {
+        let safeArea = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+        let showHeader = ReaderPageInfoVisibility(showChapterTitle: true)
+        let baseConfig = MTSKReaderTypesettingConfig(
+            fontSize: 20,
+            lineSpacing: 10,
+            typography: ReaderTypographySettings(
+                headIndentCharacters: 2,
+                fontWeight: 0,
+                wordSpacing: 0,
+                paragraphSpacing: 14,
+                titleWordSpacing: 0,
+                titleLineSpacing: 10,
+                titleTopSpacing: -120,
+                titleBottomSpacing: 10,
+                titleFontWeight: 3,
+                titleFontSizeOffset: 1
+            ),
+            allowsDoubleColumn: false,
+            turnPageType: 0,
+            viewportBounds: CGRect(x: 0, y: 0, width: 393, height: 852),
+            safeAreaInsets: safeArea,
+            horizontalPadding: 20,
+            topMargin: 20,
+            bottomMargin: 0,
+            pageInfoVisibility: showHeader
+        )
+        let baseBody = Array(repeating: "暮色沿着青石长街缓缓漫开，檐下灯笼逐一亮起，暖黄的光晕落在微湿的石板路上。", count: 35)
+            .joined(separator: "\n\n")
+
+        // 1. Paginated upward shift allows entering safe area up to physical top (maxTitleUpwardShift == body.minY).
+        let clampedOut = MTSKReaderTypesettingPipeline.renderChapter(
+            text: baseBody,
+            chapterTitle: "第一章",
+            config: baseConfig
+        )
+        let maxShift = clampedOut.viewportLayout.body.minY
+        XCTAssertGreaterThan(maxShift, safeArea.top)
+        XCTAssertEqual(clampedOut.viewportLayout.maxTitleUpwardShift, maxShift, accuracy: 0.01)
+        XCTAssertEqual(clampedOut.titleBlock?.topSpacing ?? 0, -min(120, maxShift), accuracy: 0.01)
+
+        // When topMargin pulls body inside safe area (e.g. body.minY < safeAreaTop) without hitting 0,
+        // title can still shift up to body.minY; when body.minY == 0, upward shift stops at 0 without mutating body.
+        var intrudingConfig = baseConfig
+        intrudingConfig.topMargin = -80
+        let intrudingOut = MTSKReaderTypesettingPipeline.renderChapter(
+            text: baseBody,
+            chapterTitle: "第一章",
+            config: intrudingConfig
+        )
+        let expectedIntrudingLayout = MTSKReaderTypesettingPipeline.viewportLayout(for: intrudingConfig)
+        XCTAssertEqual(intrudingOut.viewportLayout.body, expectedIntrudingLayout.body)
+        XCTAssertLessThan(intrudingOut.viewportLayout.body.minY, safeArea.top)
+        XCTAssertEqual(intrudingOut.viewportLayout.maxTitleUpwardShift, intrudingOut.viewportLayout.body.minY, accuracy: 0.01)
+        XCTAssertEqual(intrudingOut.titleBlock?.topSpacing ?? 0, -intrudingOut.viewportLayout.body.minY, accuracy: 0.01)
+
+        var edgeConfig = baseConfig
+        edgeConfig.topMargin = -100
+        let edgeOut = MTSKReaderTypesettingPipeline.renderChapter(
+            text: baseBody,
+            chapterTitle: "第一章",
+            config: edgeConfig
+        )
+        XCTAssertEqual(edgeOut.viewportLayout.body.minY, 0, accuracy: 0.01)
+        XCTAssertEqual(edgeOut.viewportLayout.maxTitleUpwardShift, 0, accuracy: 0.01)
+        XCTAssertEqual(edgeOut.titleBlock?.topSpacing ?? -1, 0, accuracy: 0.01)
+
+        // Actual-size default .title focus shifts up when topSpacing is negative so heading top stays unclipped.
+        let focusTopY = ReaderLivePreviewView.actualSizeTitleDefaultTopY(
+            layout: clampedOut.viewportLayout,
+            topSpacing: clampedOut.titleBlock?.topSpacing
+        )
+        XCTAssertLessThan(focusTopY, clampedOut.viewportLayout.body.minY - 14)
+        XCTAssertEqual(
+            focusTopY,
+            max(0, clampedOut.viewportLayout.body.minY + (clampedOut.titleBlock?.topSpacing ?? 0) - 14),
+            accuracy: 0.01
+        )
+
+        // 2. Scroll mode clamps negative topSpacing to 0 while keeping raw setting intact.
+        var scrollConfig = baseConfig
+        scrollConfig.turnPageType = 3
+        let scrollOut = MTSKReaderTypesettingPipeline.renderChapter(
+            text: baseBody,
+            chapterTitle: "第一章",
+            config: scrollConfig
+        )
+        XCTAssertEqual(scrollOut.titleBlock?.topSpacing ?? -1, 0, accuracy: 0.01)
+        XCTAssertEqual(scrollConfig.titleStyle.topSpacing, -120)
+
+        // 3. Zero reservation height (topSpacing + textHeight + bottomSpacing <= 0 -> height == 0):
+        //    chapterHeadingLabel still renders at negative offset and body starts at body.minY.
+        let zeroReservedBlock = try XCTUnwrap(
+            MTSKChapterTitleBlock.make(
+                title: "第一章",
+                bodyFontSize: 16,
+                style: MTSKChapterTitleStyle(topSpacing: -60, bottomSpacing: 4),
+                width: 353,
+                availableHeight: clampedOut.viewportLayout.columnSize.height,
+                maxNegativeTopSpacing: 60
+            )
+        )
+        XCTAssertLessThan(zeroReservedBlock.textHeight, 56)
+        XCTAssertEqual(zeroReservedBlock.height, 0, accuracy: 0.01)
+
+        var zeroConfig = baseConfig
+        zeroConfig.fontSize = 16
+        zeroConfig.typography = ReaderTypographySettings(
+            headIndentCharacters: 2,
+            fontWeight: 0,
+            wordSpacing: 0,
+            paragraphSpacing: 14,
+            titleWordSpacing: 0,
+            titleLineSpacing: 10,
+            titleTopSpacing: -60,
+            titleBottomSpacing: 4,
+            titleFontWeight: 3,
+            titleFontSizeOffset: 1
+        )
+        let zeroOut = MTSKReaderTypesettingPipeline.renderChapter(
+            text: baseBody,
+            chapterTitle: "第一章",
+            config: zeroConfig
+        )
+        let zeroTitleBlock = try XCTUnwrap(zeroOut.titleBlock)
+        let zeroPage0 = try XCTUnwrap(zeroOut.pageModels.first)
+        XCTAssertGreaterThan(zeroTitleBlock.textHeight, 0)
+        XCTAssertEqual(zeroTitleBlock.height, 0, accuracy: 0.01)
+
+        let vc = MTSKReadPageViewController()
+        vc.loadViewIfNeeded()
+        vc.view.frame = zeroConfig.viewportBounds
+        vc.viewportLayout = zeroOut.viewportLayout
+        vc.pageInfoVisibility = showHeader
+        vc.pageModel = zeroPage0
+        vc.view.layoutIfNeeded()
+        let headingLabel = try XCTUnwrap(
+            vc.view.subviews.compactMap { $0 as? UILabel }.first { $0.accessibilityIdentifier == "reader.page.heading" }
+        )
+        XCTAssertFalse(headingLabel.isHidden)
+        XCTAssertEqual(headingLabel.frame.minY, zeroOut.viewportLayout.body.minY + zeroTitleBlock.topSpacing, accuracy: 0.5)
+        XCTAssertEqual(headingLabel.frame.height, zeroTitleBlock.textHeight, accuracy: 0.5)
+        XCTAssertEqual(vc.textViewL.frame.minY, zeroOut.viewportLayout.body.minY, accuracy: 0.5)
+
+        // Editor collision visibility priority without changing body reservation:
+        // - Overlapped + editing .header -> shows header, temporarily hides heading.
+        // - Overlapped + editing .title/.body/.footer -> shows heading, temporarily hides header.
+        let overlappedEditingHeader = ReaderLivePreviewView.effectiveTopElementVisibility(
+            for: zeroPage0,
+            visibility: showHeader,
+            viewportLayout: zeroOut.viewportLayout,
+            isScrollMode: false,
+            isFullscreen: false,
+            activeSection: .header
+        )
+        XCTAssertTrue(overlappedEditingHeader.pageInfoVisibility.showChapterTitle)
+        XCTAssertFalse(overlappedEditingHeader.showsChapterHeading)
+
+        for section in [ReaderTypographySection.title, .body, .footer] {
+            let overlappedOther = ReaderLivePreviewView.effectiveTopElementVisibility(
+                for: zeroPage0,
+                visibility: showHeader,
+                viewportLayout: zeroOut.viewportLayout,
+                isScrollMode: false,
+                isFullscreen: false,
+                activeSection: section
+            )
+            XCTAssertFalse(overlappedOther.pageInfoVisibility.showChapterTitle)
+            XCTAssertTrue(overlappedOther.showsChapterHeading)
+        }
+
+        // Empty header text never hides heading even on collision.
+        let emptyHeaderPage0 = MTSKPageViewModel(
+            chapterIndex: 0,
+            chapterTitle: "   ",
+            pageIndex: 0,
+            totalPages: zeroPage0.totalPages,
+            attributedString: zeroPage0.attributedString,
+            sourceUTF16Range: zeroPage0.sourceUTF16Range,
+            titleBlock: zeroPage0.titleBlock
+        )
+        let emptyHeaderResult = ReaderLivePreviewView.effectiveTopElementVisibility(
+            for: emptyHeaderPage0,
+            visibility: showHeader,
+            viewportLayout: zeroOut.viewportLayout,
+            isScrollMode: false,
+            isFullscreen: false,
+            activeSection: .header
+        )
+        XCTAssertTrue(emptyHeaderResult.showsChapterHeading)
+
+        // When negative topSpacing lifts heading completely above header without intersection, both show.
+        var aboveHeaderConfig = zeroConfig
+        aboveHeaderConfig.safeAreaInsets = .zero
+        aboveHeaderConfig.topMargin = 0
+        aboveHeaderConfig.widgetInsets = ReaderPageWidgetInsets(left: 20, right: 20, bottom: 0, titleLeft: 20, titleTop: 50)
+        aboveHeaderConfig.typography = ReaderTypographySettings(
+            headIndentCharacters: 2,
+            fontWeight: 0,
+            wordSpacing: 0,
+            paragraphSpacing: 14,
+            titleWordSpacing: 0,
+            titleLineSpacing: 10,
+            titleTopSpacing: -74,
+            titleBottomSpacing: 4,
+            titleFontWeight: 3,
+            titleFontSizeOffset: -2
+        )
+        let aboveHeaderOut = MTSKReaderTypesettingPipeline.renderChapter(
+            text: baseBody,
+            chapterTitle: "第一章",
+            config: aboveHeaderConfig
+        )
+        let abovePage0 = try XCTUnwrap(aboveHeaderOut.pageModels.first)
+        let aboveVisibility = ReaderLivePreviewView.effectiveTopElementVisibility(
+            for: abovePage0,
+            visibility: showHeader,
+            viewportLayout: aboveHeaderOut.viewportLayout,
+            isScrollMode: false,
+            isFullscreen: false,
+            activeSection: .header
+        )
+        XCTAssertTrue(aboveVisibility.pageInfoVisibility.showChapterTitle)
+        XCTAssertTrue(aboveVisibility.showsChapterHeading)
+
+        // 4. Extreme long title + negative topSpacing + double column: fits drawn body 100% cleanly.
+        var doubleColConfig = baseConfig
+        doubleColConfig.allowsDoubleColumn = true
+        doubleColConfig.viewportBounds = CGRect(x: 0, y: 0, width: 1024, height: 520)
+        doubleColConfig.typography = ReaderTypographySettings(
+            headIndentCharacters: 2,
+            fontWeight: 0,
+            wordSpacing: 0,
+            paragraphSpacing: 14,
+            titleWordSpacing: 0,
+            titleLineSpacing: 10,
+            titleTopSpacing: -40,
+            titleBottomSpacing: 220,
+            titleFontWeight: 3,
+            titleFontSizeOffset: 4
+        )
+        let extremeDouble = MTSKReaderTypesettingPipeline.renderChapter(
+            text: baseBody,
+            chapterTitle: "第一章 这是一段足够长的章节标题用来测试负上间距与双栏模式下长标题保护和正文完整绘制一致性",
+            config: doubleColConfig
+        )
+        XCTAssertTrue(extremeDouble.viewportLayout.isDoubleColumn)
+        let doublePage0 = try XCTUnwrap(extremeDouble.pageModels.first)
+        let doubleTitle = try XCTUnwrap(doublePage0.titleBlock)
+        XCTAssertLessThanOrEqual(doubleTitle.bottomSpacing, floor(extremeDouble.viewportLayout.columnSize.height * 0.45))
+
+        vc.isDoubleColumn = true
+        vc.view.frame = doubleColConfig.viewportBounds
+        vc.viewportLayout = extremeDouble.viewportLayout
+        vc.pageModel = doublePage0
+        vc.view.layoutIfNeeded()
+        XCTAssertEqual(vc.textViewL.frame.height, extremeDouble.viewportLayout.columnSize.height - doubleTitle.height, accuracy: 0.5)
+        XCTAssertEqual(vc.textViewR.frame.height, vc.textViewL.frame.height, accuracy: 0.5)
+        for (sliceAttr, frame) in [(doublePage0.attributedString, vc.textViewL.frame), (doublePage0.secondaryAttributedString, vc.textViewR.frame)] {
+            guard let sliceAttr else { continue }
+            let ct = MTSKHyphenatedLayout(sliceAttr)
+            let framesetter = CTFramesetterCreateWithAttributedString(ct.text)
+            let ctFrame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, 0), CGPath(rect: CGRect(origin: .zero, size: frame.size), transform: nil), nil)
+            XCTAssertEqual(CTFrameGetVisibleStringRange(ctFrame).length, ct.text.length)
+        }
+
+        // 5. Same columnSize.height with different maxTitleUpwardShift:
+        //    - When effective titleTopSpacing is unchanged (-20), planner must return .overlayOnly.
+        //    - When effective titleTopSpacing changes (-110 clamped at -103 vs -110), planner must return .resliceOnly.
+        let theme = ReaderAppearanceLibrary.shared.theme(for: 0)
+        let context = ReaderLivePreviewContext(
+            chapterTitle: "第一章",
+            contentTitle: "第一章",
+            bodyText: baseBody,
+            mediaHTML: nil,
+            textOffset: 0,
+            isSampleContent: false,
+            referenceViewportSize: CGSize(width: 393, height: 852),
+            referenceSafeAreaInsets: safeArea,
+            theme: theme,
+            dialogueHighlight: .init(),
+            allowsDoubleColumn: false,
+            turnPageType: 0,
+            currentPageNumber: 1,
+            totalPageCount: 5,
+            bookProgress: 0.1
+        )
+        var draftA = ReaderLayoutPreferences(snapshot: ReaderLayoutSnapshot(), fontName: "", layoutPresetID: "default1")
+        draftA.titleTopSpacing = -20
+        draftA.topMargin = 10
+        draftA.bottomMargin = 20
+        var draftB = draftA
+        draftB.topMargin = 20
+        draftB.bottomMargin = 10
+
+        let planA = ReaderLivePreviewInvalidationPlanner.plan(
+            previous: nil,
+            draft: draftA,
+            context: context,
+            referenceSize: CGSize(width: 393, height: 852),
+            focusMode: .chapterStart
+        )
+        let planB = ReaderLivePreviewInvalidationPlanner.plan(
+            previous: planA.nextState,
+            draft: draftB,
+            context: context,
+            referenceSize: CGSize(width: 393, height: 852),
+            focusMode: .chapterStart
+        )
+        XCTAssertEqual(planA.nextState.viewportLayout.columnSize.height, planB.nextState.viewportLayout.columnSize.height, accuracy: 0.01)
+        XCTAssertNotEqual(planA.nextState.viewportLayout.maxTitleUpwardShift, planB.nextState.viewportLayout.maxTitleUpwardShift)
+        XCTAssertFalse(planA.nextState.viewportLayout.isApproximatelyEqual(to: planB.nextState.viewportLayout))
+        if case .overlayOnly = planB.action {
+            // Expected: effective titleTopSpacing (-20) stayed unchanged across topMargin 10->20.
+        } else {
+            XCTFail("Expected .overlayOnly when effective upward shift is unchanged under identical columnSize, got \(planB.action)")
+        }
+
+        var clampedDraftA = draftA
+        clampedDraftA.titleTopSpacing = -110 // planC maxShift=103 -> effective -103
+        var clampedDraftB = draftB
+        clampedDraftB.titleTopSpacing = -110 // planD maxShift=113 -> effective -110
+        let planC = ReaderLivePreviewInvalidationPlanner.plan(
+            previous: nil,
+            draft: clampedDraftA,
+            context: context,
+            referenceSize: CGSize(width: 393, height: 852),
+            focusMode: .chapterStart
+        )
+        let planD = ReaderLivePreviewInvalidationPlanner.plan(
+            previous: planC.nextState,
+            draft: clampedDraftB,
+            context: context,
+            referenceSize: CGSize(width: 393, height: 852),
+            focusMode: .chapterStart
+        )
+        XCTAssertEqual(planC.nextState.viewportLayout.columnSize.height, planD.nextState.viewportLayout.columnSize.height, accuracy: 0.01)
+        if case .resliceOnly = planD.action {
+            // Expected: effective titleTopSpacing changed from -103 to -110 under identical columnSize.
+        } else {
+            XCTFail("Expected .resliceOnly when effective upward shift changes under identical columnSize, got \(planD.action)")
         }
     }
 

@@ -493,6 +493,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         let paragraphSpacing: CGFloat
         let headIndent: CGFloat
         let titleStyle: MTSKChapterTitleStyle
+        let maxTitleUpwardShift: CGFloat
         let textColor: UIColor
         let turnPageType: Int
         let alignment: NSTextAlignment
@@ -510,6 +511,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
                              fontWeight: fontWeight, wordSpacing: wordSpacing,
                              lineSpacing: lineSpacing, paragraphSpacing: paragraphSpacing, headIndent: headIndentCharacters,
                              titleStyle: titleStyle,
+                             maxTitleUpwardShift: layout.maxTitleUpwardShift,
                              textColor: themeTextColor, turnPageType: turnPageType, alignment: alignment,
                              typesetStyle: typesetStyle, dialogueHighlight: dialogueHighlight,
                              pageInfoVisibility: pageInfoVisibility, widgetInsets: widgetInsets)
@@ -1172,8 +1174,18 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
 
         // 4. 香色闺阁 CoreText 切片算法
         let titleBlock = turnPageType == 3 ? nil : chapterTitleBlock(
-            chapterTitle: currentChapterTitle, contentTitle: currentContentTitle, width: tvSize.width)?
-            .fitting(body: attrString, columnSize: tvSize, columnCount: doubleCol ? 2 : 1)
+            chapterTitle: currentChapterTitle,
+            contentTitle: currentContentTitle,
+            width: tvSize.width,
+            availableHeight: tvSize.height,
+            maxNegativeTopSpacing: layout.maxTitleUpwardShift
+        )?
+            .fitting(
+                body: attrString,
+                columnSize: tvSize,
+                columnCount: doubleCol ? 2 : 1,
+                maxNegativeTopSpacing: layout.maxTitleUpwardShift
+            )
         let (slices, heights) = sliceAttributedStringWithHeights(
             attrString,
             in: tvSize,
@@ -1239,6 +1251,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
                 sourceID: currentSourceID,
                 tvSize: tvSize,
                 doubleCol: doubleCol,
+                maxNegativeTopSpacing: layout.maxTitleUpwardShift,
                 precomputedSlices: slices,
                 precomputedTitleBlock: titleBlock
             )
@@ -1283,6 +1296,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         sourceID: String = "",
         tvSize: CGSize,
         doubleCol: Bool,
+        maxNegativeTopSpacing: CGFloat = 0,
         precomputedSlices: [MTSKTextSlice]? = nil,
         precomputedTitleBlock: MTSKChapterTitleBlock? = nil
     ) -> [MTSKPageViewModel] {
@@ -1294,8 +1308,18 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         } else {
             let attrString = makeAttributedString(from: text, html: mediaHTML, size: tvSize)
             titleBlockForPaging = turnPageType == 3 ? nil : chapterTitleBlock(
-                chapterTitle: chapterTitle, contentTitle: contentTitle, width: tvSize.width)?
-                .fitting(body: attrString, columnSize: tvSize, columnCount: doubleCol ? 2 : 1)
+                chapterTitle: chapterTitle,
+                contentTitle: contentTitle,
+                width: tvSize.width,
+                availableHeight: tvSize.height,
+                maxNegativeTopSpacing: maxNegativeTopSpacing
+            )?
+                .fitting(
+                    body: attrString,
+                    columnSize: tvSize,
+                    columnCount: doubleCol ? 2 : 1,
+                    maxNegativeTopSpacing: maxNegativeTopSpacing
+                )
             slices = sliceAttributedString(
                 attrString, in: tvSize,
                 firstPageReserved: titleBlockForPaging?.height ?? 0,
@@ -1461,7 +1485,8 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
                 chapterURL: candidate.finalURL ?? candidate.chapter.url,
                 sourceID: candidate.sourceID,
                 tvSize: tvSize,
-                doubleCol: doubleCol
+                doubleCol: doubleCol,
+                maxNegativeTopSpacing: viewport.maxTitleUpwardShift
             )
             if !models.isEmpty {
                 pagesByChapter[candidate.chapterIndex] = models
@@ -1488,11 +1513,19 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
     }
 
     /// 章首大标题块；标题为空或章节标题不可读时返回 nil。
-    private func chapterTitleBlock(chapterTitle: String, contentTitle: String, width: CGFloat) -> MTSKChapterTitleBlock? {
+    private func chapterTitleBlock(
+        chapterTitle: String,
+        contentTitle: String,
+        width: CGFloat,
+        availableHeight: CGFloat? = nil,
+        maxNegativeTopSpacing: CGFloat = 0
+    ) -> MTSKChapterTitleBlock? {
         MTSKReaderTypesettingPipeline.chapterTitleBlock(
             chapterTitle: chapterTitle,
             contentTitle: contentTitle,
             width: width,
+            availableHeight: availableHeight,
+            maxNegativeTopSpacing: maxNegativeTopSpacing,
             config: typesettingConfig(for: view.bounds.size)
         )
     }

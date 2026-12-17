@@ -11,23 +11,33 @@
 import CoreText
 import UIKit
 
-/// 「排版 → 标题」五项设置在章首大标题上的取值。`standard` 与设置默认值
-/// （大小 1、字重 3、字距 0、行距 10、段距 14）对应，此时外观与旧版一致；
-/// 每项只按与默认值的差调整，避免改默认排版。
-public struct MTSKChapterTitleStyle: Equatable, Sendable {
+/// 「排版 → 标题」设置在章首大标题上的取值。`standard` 与设置默认值
+/// （大小 1、字重 3、字距 0、行距 10、上间距 0、下间距 14）对应；
+/// 字号、字重、行距按与默认值的差调整，上/下间距直接采用绝对值（pt）。
+public struct MTSKChapterTitleStyle: Equatable, Hashable, Sendable {
     public var sizeOffset: Double
     public var weight: Double
     public var wordSpacing: Double
     public var lineSpacing: Double
-    public var paragraphSpacing: Double
+    public var topSpacing: Double
+    public var bottomSpacing: Double
     public var alignment: NSTextAlignment
 
-    public init(sizeOffset: Double = 1, weight: Double = 3, wordSpacing: Double = 0, lineSpacing: Double = 10, paragraphSpacing: Double = 14, alignment: NSTextAlignment = .left) {
+    public init(
+        sizeOffset: Double = 1,
+        weight: Double = 3,
+        wordSpacing: Double = 0,
+        lineSpacing: Double = 10,
+        topSpacing: Double = 0,
+        bottomSpacing: Double = 14,
+        alignment: NSTextAlignment = .left
+    ) {
         self.sizeOffset = sizeOffset
         self.weight = weight
         self.wordSpacing = wordSpacing
         self.lineSpacing = lineSpacing
-        self.paragraphSpacing = paragraphSpacing
+        self.topSpacing = topSpacing
+        self.bottomSpacing = bottomSpacing
         self.alignment = alignment
     }
 
@@ -40,22 +50,27 @@ public struct MTSKChapterTitleBlock: Equatable {
     public let text: String
     public let font: UIFont
     let syntheticStrokeWidth: CGFloat?
-    /// 标题块占用的总高度，含标题与正文之间的间距。
-    public let height: CGFloat
+    /// 标题上方偏移/留白（pt；负值表示向正文保护区上方移动）。
+    public let topSpacing: CGFloat
+    /// 标题文字实际占用高度（pt）。
+    public let textHeight: CGFloat
+    /// 标题下方到正文首行之间的留白（pt）。
+    public let bottomSpacing: CGFloat
+    /// 标题块在正文画布内占用的预留高度（`max(0, topSpacing + textHeight + bottomSpacing)`）。
+    public var height: CGFloat { max(0, topSpacing + textHeight + bottomSpacing) }
     public let kern: CGFloat
     public let lineSpacing: CGFloat
     public let alignment: NSTextAlignment
+    let truncatesTail: Bool
 
     /// 标题相对正文字号放大的倍数，参考番茄小说章首。
     public static let scale: CGFloat = 1.45
-    /// 标题与正文之间的间距，按正文字号取比例。
-    public static let gapRatio: CGFloat = 0.9
 
-    public var attributedText: NSAttributedString {
+    func attributedText(truncatingTail: Bool) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = alignment
         paragraph.lineSpacing = lineSpacing
-        paragraph.lineBreakMode = .byWordWrapping
+        paragraph.lineBreakMode = truncatingTail ? .byTruncatingTail : .byWordWrapping
         var attributes: [NSAttributedString.Key: Any] = [.font: font, .kern: kern, .paragraphStyle: paragraph]
         if let syntheticStrokeWidth {
             attributes[.strokeWidth] = syntheticStrokeWidth
@@ -63,9 +78,67 @@ public struct MTSKChapterTitleBlock: Equatable {
         return NSAttributedString(string: text, attributes: attributes)
     }
 
+    public var attributedText: NSAttributedString {
+        attributedText(truncatingTail: truncatesTail)
+    }
+
+    /// 在给定正文预留高度上限内解析上间距、文字高度与下间距，保证返回预留总高度不超过 `maxHeight`。
+    public func resolvedMetrics(maxHeight: CGFloat) -> (topSpacing: CGFloat, textHeight: CGFloat, bottomSpacing: CGFloat, totalHeight: CGFloat) {
+        let limit = max(0, maxHeight)
+        let upwardShift = max(0, -topSpacing)
+        let positiveTop = max(0, topSpacing)
+        let bottom = max(0, bottomSpacing)
+        let currentReserved = max(0, topSpacing + textHeight + bottom)
+        if currentReserved <= limit {
+            return (topSpacing, textHeight, bottom, currentReserved)
+        }
+        let spanBudget = limit + upwardShift
+        if spanBudget >= textHeight {
+            let remainingPositive = spanBudget - textHeight
+            let positiveSpacingSum = positiveTop + bottom
+            if positiveSpacingSum <= remainingPositive || positiveSpacingSum <= 0 {
+                return (topSpacing, textHeight, bottom, currentReserved)
+            }
+            let fittedPositiveTop = positiveTop > 0 ? ((positiveTop * remainingPositive) / positiveSpacingSum).rounded(.down) : 0
+            let fittedBottom = bottom > 0 ? ((bottom * remainingPositive) / positiveSpacingSum).rounded(.down) : 0
+            let fittedTop = topSpacing < 0 ? topSpacing : fittedPositiveTop
+            let fittedReserved = max(0, fittedTop + textHeight + fittedBottom)
+            return (fittedTop, textHeight, fittedBottom, fittedReserved)
+        }
+        let fittedTop = topSpacing < 0 ? topSpacing : 0
+        let fittedTextHeight = max(0, spanBudget)
+        let fittedReserved = max(0, fittedTop + fittedTextHeight)
+        return (fittedTop, fittedTextHeight, 0, fittedReserved)
+    }
+
     /// Resolve the reservation once, against the same text and columns used by pagination.
     /// A fixed 40 pt body can be shorter than one line of a large/custom font or inline media.
-    func fitting(body: NSAttributedString, columnSize: CGSize, columnCount: Int) -> Self {
+    func fitting(
+        body: NSAttributedString,
+        columnSize: CGSize,
+        columnCount: Int,
+        maxNegativeTopSpacing: CGFloat? = nil
+    ) -> Self {
+        let allowedNegative = maxNegativeTopSpacing ?? max(0, -topSpacing)
+        let capped = ReaderTypographyLimits.safeTitleSpacings(
+            top: Double(topSpacing),
+            bottom: Double(bottomSpacing),
+            availableHeight: columnSize.height,
+            maxNegativeTopSpacing: allowedNegative
+        )
+        let cappedBlock = MTSKChapterTitleBlock(
+            text: text,
+            font: font,
+            syntheticStrokeWidth: syntheticStrokeWidth,
+            topSpacing: capped.top,
+            textHeight: textHeight,
+            bottomSpacing: capped.bottom,
+            kern: kern,
+            lineSpacing: lineSpacing,
+            alignment: alignment,
+            truncatesTail: truncatesTail
+        )
+
         let framesetter = CTFramesetterCreateWithAttributedString(body as CFAttributedString)
         func fits(reserving reserved: CGFloat) -> Bool {
             let path = CGPath(rect: CGRect(x: 0, y: 0, width: columnSize.width,
@@ -81,7 +154,7 @@ public struct MTSKChapterTitleBlock: Equatable {
             return true
         }
 
-        var reserved = min(height, max(columnSize.height - 40, 0))
+        var reserved = min(cappedBlock.height, max(columnSize.height, 0))
         // The usual short title takes one probe. Only a crowded first page needs a search.
         if !fits(reserving: reserved) {
             var lower: CGFloat = 0
@@ -92,8 +165,19 @@ public struct MTSKChapterTitleBlock: Equatable {
             }
             reserved = lower
         }
-        return Self(text: text, font: font, syntheticStrokeWidth: syntheticStrokeWidth, height: reserved, kern: kern,
-                    lineSpacing: lineSpacing, alignment: alignment)
+        let metrics = cappedBlock.resolvedMetrics(maxHeight: reserved)
+        return Self(
+            text: text,
+            font: font,
+            syntheticStrokeWidth: syntheticStrokeWidth,
+            topSpacing: metrics.topSpacing,
+            textHeight: metrics.textHeight,
+            bottomSpacing: metrics.bottomSpacing,
+            kern: kern,
+            lineSpacing: lineSpacing,
+            alignment: alignment,
+            truncatesTail: truncatesTail || metrics.textHeight < textHeight
+        )
     }
 
     public static func make(
@@ -102,7 +186,9 @@ public struct MTSKChapterTitleBlock: Equatable {
         fontName: String = "",
         fontWeight: Double = 0,
         style: MTSKChapterTitleStyle = .standard,
-        width: CGFloat
+        width: CGFloat,
+        availableHeight: CGFloat? = nil,
+        maxNegativeTopSpacing: CGFloat = 0
     ) -> MTSKChapterTitleBlock? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, width > 1, bodyFontSize > 0 else { return nil }
@@ -125,16 +211,41 @@ public struct MTSKChapterTitleBlock: Equatable {
         )
         let kern = CGFloat(style.wordSpacing)
         let lineSpacing = CGFloat(max(style.lineSpacing - standard.lineSpacing, 0))
-        let block = MTSKChapterTitleBlock(text: trimmed, font: resolved.font, syntheticStrokeWidth: resolved.syntheticStrokeWidth,
-                                          height: 0, kern: kern, lineSpacing: lineSpacing, alignment: style.alignment)
+        let block = MTSKChapterTitleBlock(
+            text: trimmed,
+            font: resolved.font,
+            syntheticStrokeWidth: resolved.syntheticStrokeWidth,
+            topSpacing: 0,
+            textHeight: 0,
+            bottomSpacing: 0,
+            kern: kern,
+            lineSpacing: lineSpacing,
+            alignment: style.alignment,
+            truncatesTail: false
+        )
         let bounds = block.attributedText.boundingRect(
             with: CGSize(width: width, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             context: nil
         )
-        let safeParagraphSpacing = ReaderTypographyLimits.safeTitleParagraphSpacing(style.paragraphSpacing)
-        let gap = max((bodyFontSize * gapRatio).rounded() + (safeParagraphSpacing - CGFloat(standard.paragraphSpacing)), 0)
-        return MTSKChapterTitleBlock(text: trimmed, font: resolved.font, syntheticStrokeWidth: resolved.syntheticStrokeWidth,
-                                     height: ceil(bounds.height) + gap, kern: kern, lineSpacing: lineSpacing, alignment: style.alignment)
+        let textHeight = ceil(bounds.height)
+        let spacings = ReaderTypographyLimits.safeTitleSpacings(
+            top: style.topSpacing,
+            bottom: style.bottomSpacing,
+            availableHeight: availableHeight,
+            maxNegativeTopSpacing: maxNegativeTopSpacing
+        )
+        return MTSKChapterTitleBlock(
+            text: trimmed,
+            font: resolved.font,
+            syntheticStrokeWidth: resolved.syntheticStrokeWidth,
+            topSpacing: spacings.top,
+            textHeight: textHeight,
+            bottomSpacing: spacings.bottom,
+            kern: kern,
+            lineSpacing: lineSpacing,
+            alignment: style.alignment,
+            truncatesTail: false
+        )
     }
 }

@@ -227,7 +227,8 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
     var titleFontSizeOffset: Double
     var titleFontWeight: Double
     var titleLineSpacing: Double
-    var titleParagraphSpacing: Double
+    var titleTopSpacing: Double
+    var titleBottomSpacing: Double
     var titleWordSpacing: Double
     var titleAlignmentRaw: Int
 
@@ -265,7 +266,8 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         titleFontSizeOffset: Double = 1,
         titleFontWeight: Double = 3,
         titleLineSpacing: Double = 10,
-        titleParagraphSpacing: Double = ReaderTypographyLimits.defaultTitleParagraphSpacing,
+        titleTopSpacing: Double = ReaderTypographyLimits.defaultTitleTopSpacing,
+        titleBottomSpacing: Double = ReaderTypographyLimits.defaultTitleBottomSpacing,
         titleWordSpacing: Double = 0,
         titleAlignmentRaw: Int = 0,
         showChapterTitle: Bool = true,
@@ -300,7 +302,8 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         self.titleFontSizeOffset = titleFontSizeOffset
         self.titleFontWeight = titleFontWeight
         self.titleLineSpacing = titleLineSpacing
-        self.titleParagraphSpacing = titleParagraphSpacing
+        self.titleTopSpacing = titleTopSpacing
+        self.titleBottomSpacing = titleBottomSpacing
         self.titleWordSpacing = titleWordSpacing
         self.titleAlignmentRaw = titleAlignmentRaw
         self.showChapterTitle = showChapterTitle
@@ -322,6 +325,95 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         self.footerHorizontalFollowsBody = footerHorizontalFollowsBody
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case fontSize
+        case fontWeight
+        case lineSpacing
+        case paragraphSpacing
+        case wordSpacing
+        case headIndentCharacters
+        case alignmentRaw
+        case horizontalPadding
+        case topMargin
+        case bottomMargin
+        case typesetStyleRaw
+        case titleFontSizeOffset
+        case titleFontWeight
+        case titleLineSpacing
+        case titleTopSpacing
+        case titleBottomSpacing
+        case titleWordSpacing
+        case titleAlignmentRaw
+        case showChapterTitle
+        case headerFontSize
+        case headerFontWeight
+        case widgetTitleTop
+        case widgetTitleLeft
+        case headerHorizontalFollowsBody
+        case showChapterProgress
+        case showBookProgress
+        case showTime
+        case showBatteryView
+        case showBatteryLabel
+        case footerFontSize
+        case footerFontWeight
+        case widgetBottom
+        case widgetLeft
+        case widgetRight
+        case footerHorizontalFollowsBody
+    }
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case titleParagraphSpacing // 仅用于读取旧版排版方案
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let legacyContainer = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        fontSize = try container.decode(Double.self, forKey: .fontSize)
+        fontWeight = try container.decode(Double.self, forKey: .fontWeight)
+        lineSpacing = try container.decode(Double.self, forKey: .lineSpacing)
+        paragraphSpacing = try container.decode(Double.self, forKey: .paragraphSpacing)
+        wordSpacing = try container.decode(Double.self, forKey: .wordSpacing)
+        headIndentCharacters = try container.decode(Double.self, forKey: .headIndentCharacters)
+        alignmentRaw = try container.decode(Int.self, forKey: .alignmentRaw)
+        horizontalPadding = try container.decode(Double.self, forKey: .horizontalPadding)
+        topMargin = try container.decode(Double.self, forKey: .topMargin)
+        bottomMargin = try container.decode(Double.self, forKey: .bottomMargin)
+        typesetStyleRaw = try container.decode(Int.self, forKey: .typesetStyleRaw)
+        titleFontSizeOffset = try container.decode(Double.self, forKey: .titleFontSizeOffset)
+        titleFontWeight = try container.decode(Double.self, forKey: .titleFontWeight)
+        titleLineSpacing = try container.decode(Double.self, forKey: .titleLineSpacing)
+        titleTopSpacing = try container.decodeIfPresent(Double.self, forKey: .titleTopSpacing)
+            ?? ReaderTypographyLimits.defaultTitleTopSpacing
+        if let explicitBottom = try container.decodeIfPresent(Double.self, forKey: .titleBottomSpacing) {
+            titleBottomSpacing = explicitBottom
+        } else if let legacy = try legacyContainer.decodeIfPresent(Double.self, forKey: .titleParagraphSpacing) {
+            titleBottomSpacing = legacy
+        } else {
+            titleBottomSpacing = ReaderTypographyLimits.defaultTitleBottomSpacing
+        }
+        titleWordSpacing = try container.decode(Double.self, forKey: .titleWordSpacing)
+        titleAlignmentRaw = try container.decode(Int.self, forKey: .titleAlignmentRaw)
+        showChapterTitle = try container.decode(Bool.self, forKey: .showChapterTitle)
+        headerFontSize = try container.decode(Double.self, forKey: .headerFontSize)
+        headerFontWeight = try container.decode(Double.self, forKey: .headerFontWeight)
+        widgetTitleTop = try container.decode(Double.self, forKey: .widgetTitleTop)
+        widgetTitleLeft = try container.decode(Double.self, forKey: .widgetTitleLeft)
+        headerHorizontalFollowsBody = try container.decode(Bool.self, forKey: .headerHorizontalFollowsBody)
+        showChapterProgress = try container.decode(Bool.self, forKey: .showChapterProgress)
+        showBookProgress = try container.decode(Bool.self, forKey: .showBookProgress)
+        showTime = try container.decode(Bool.self, forKey: .showTime)
+        showBatteryView = try container.decode(Bool.self, forKey: .showBatteryView)
+        showBatteryLabel = try container.decode(Bool.self, forKey: .showBatteryLabel)
+        footerFontSize = try container.decode(Double.self, forKey: .footerFontSize)
+        footerFontWeight = try container.decode(Double.self, forKey: .footerFontWeight)
+        widgetBottom = try container.decode(Double.self, forKey: .widgetBottom)
+        widgetLeft = try container.decode(Double.self, forKey: .widgetLeft)
+        widgetRight = try container.decode(Double.self, forKey: .widgetRight)
+        footerHorizontalFollowsBody = try container.decode(Bool.self, forKey: .footerHorizontalFollowsBody)
+    }
+
     init(from layout: ReaderLayoutPreferences) {
         self.init(
             fontSize: layout.fontSize,
@@ -338,7 +430,8 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
             titleFontSizeOffset: layout.titleFontSizeOffset,
             titleFontWeight: layout.titleFontWeight,
             titleLineSpacing: layout.titleLineSpacing,
-            titleParagraphSpacing: layout.titleParagraphSpacing,
+            titleTopSpacing: layout.titleTopSpacing,
+            titleBottomSpacing: layout.titleBottomSpacing,
             titleWordSpacing: layout.titleWordSpacing,
             titleAlignmentRaw: layout.titleAlignmentRaw,
             showChapterTitle: layout.showChapterTitle,
@@ -377,7 +470,8 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
             titleFontSizeOffset: preset.typography.titleFontSizeOffset,
             titleFontWeight: preset.typography.titleFontWeight,
             titleLineSpacing: preset.typography.titleLineSpacing,
-            titleParagraphSpacing: preset.typography.titleParagraphSpacing,
+            titleTopSpacing: preset.typography.titleTopSpacing,
+            titleBottomSpacing: preset.typography.titleBottomSpacing,
             titleWordSpacing: preset.typography.titleWordSpacing,
             titleAlignmentRaw: preset.typography.titleAlignmentRaw,
             showChapterTitle: true,
@@ -423,7 +517,8 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
             titleFontSizeOffset: ReaderTypographyLimits.clampedInteger(titleFontSizeOffset, to: ReaderTypographyLimits.titleFontSizeOffset),
             titleFontWeight: ReaderTypographyLimits.clampedInteger(titleFontWeight, to: ReaderTypographyLimits.titleFontWeight),
             titleLineSpacing: ReaderTypographyLimits.clampedInteger(titleLineSpacing, to: ReaderTypographyLimits.titleLineSpacing),
-            titleParagraphSpacing: ReaderTypographyLimits.clampedInteger(titleParagraphSpacing, to: ReaderTypographyLimits.titleParagraphSpacingInput),
+            titleTopSpacing: ReaderTypographyLimits.clampedWidgetOffsetInteger(titleTopSpacing, to: ReaderTypographyLimits.titleTopSpacingInput),
+            titleBottomSpacing: ReaderTypographyLimits.clampedInteger(titleBottomSpacing, to: ReaderTypographyLimits.titleSpacingInput),
             titleWordSpacing: ReaderTypographyLimits.clampedOneDecimal(titleWordSpacing, to: ReaderTypographyLimits.wordSpacing),
             titleAlignmentRaw: min(max(titleAlignmentRaw, 0), 2),
             showChapterTitle: showChapterTitle,
@@ -471,7 +566,8 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         try checkRange(titleFontSizeOffset, ReaderTypographyLimits.titleFontSizeOffset, "标题相对字号")
         try checkRange(titleFontWeight, ReaderTypographyLimits.titleFontWeight, "标题字重")
         try checkRange(titleLineSpacing, ReaderTypographyLimits.titleLineSpacing, "标题行距")
-        try checkRange(titleParagraphSpacing, ReaderTypographyLimits.titleParagraphSpacingInput, "标题段距")
+        try checkRange(titleTopSpacing, ReaderTypographyLimits.titleTopSpacingInput, "标题上间距")
+        try checkRange(titleBottomSpacing, ReaderTypographyLimits.titleSpacingInput, "标题下间距")
         try checkRange(titleWordSpacing, ReaderTypographyLimits.wordSpacing, "标题字距")
         guard (0...2).contains(titleAlignmentRaw) else {
             throw ReaderAppearanceError.invalid("排版参数「标题对齐」无效。")
@@ -550,7 +646,8 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
             && eq(titleFontSizeOffset, other.titleFontSizeOffset)
             && eq(titleFontWeight, other.titleFontWeight)
             && eq(titleLineSpacing, other.titleLineSpacing)
-            && eq(titleParagraphSpacing, other.titleParagraphSpacing)
+            && eq(titleTopSpacing, other.titleTopSpacing)
+            && eq(titleBottomSpacing, other.titleBottomSpacing)
             && eq(titleWordSpacing, other.titleWordSpacing)
             && titleAlignmentRaw == other.titleAlignmentRaw
             && showChapterTitle == other.showChapterTitle
@@ -703,7 +800,8 @@ enum ReaderLayoutPresetEntry: Identifiable, Equatable, Hashable, Sendable {
                 && eq(layout.paragraphSpacing, resolved.typography.paragraphSpacing)
                 && eq(layout.titleWordSpacing, resolved.typography.titleWordSpacing)
                 && eq(layout.titleLineSpacing, resolved.typography.titleLineSpacing)
-                && eq(layout.titleParagraphSpacing, resolved.typography.titleParagraphSpacing)
+                && eq(layout.titleTopSpacing, resolved.typography.titleTopSpacing)
+                && eq(layout.titleBottomSpacing, resolved.typography.titleBottomSpacing)
                 && eq(layout.titleFontWeight, resolved.typography.titleFontWeight)
                 && eq(layout.titleFontSizeOffset, resolved.typography.titleFontSizeOffset)
         case .custom(let preset):

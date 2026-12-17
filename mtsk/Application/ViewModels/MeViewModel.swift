@@ -639,7 +639,9 @@ enum BackupConstants {
         "reader.typography.paragraphSpacing": .double,
         "reader.typography.titleWordSpacing": .double,
         "reader.typography.titleLineSpacing": .double,
-        "reader.typography.titleParagraphSpacing": .double,
+        "reader.typography.titleTopSpacing": .double,
+        "reader.typography.titleBottomSpacing": .double,
+        "reader.typography.titleParagraphSpacing": .double, // 仅用于读取旧备份
         "reader.typography.titleFontWeight": .double,
         "reader.typography.titleFontSizeOffset": .double,
         "reader.typography.titleAlignment": .int,
@@ -2588,6 +2590,7 @@ final class MeViewModel: ObservableObject {
             let key = entry.key
             let kind = entry.value
             guard key != "r_popGestureType",
+                  key != "reader.typography.titleParagraphSpacing",
                   key != BackupConstants.rssSubscriptionsKey,
                   key != BackupConstants.rssArticlesKey else {
                 return nil
@@ -2655,6 +2658,16 @@ final class MeViewModel: ObservableObject {
             }
         }
 
+        if userDefaults.object(forKey: "reader.typography.titleBottomSpacing") == nil,
+           let legacyTitleObject = userDefaults.object(forKey: "reader.typography.titleParagraphSpacing"),
+           let legacyValue = (legacyTitleObject as? Double) ?? (legacyTitleObject as? NSNumber)?.doubleValue {
+            settings.append(BackupSettingRecord(
+                key: "reader.typography.titleBottomSpacing",
+                kind: .double,
+                value: String(ReaderTypographyLimits.clamped(legacyValue, to: ReaderTypographyLimits.titleSpacingInput))
+            ))
+        }
+
         let rssStore = RSSSubscriptionStore(userDefaults: userDefaults)
         let subscriptions = try rssStore.loadSubscriptionsResult().get()
         let articles = try rssStore.loadArticlesResult().get()
@@ -2705,6 +2718,19 @@ final class MeViewModel: ObservableObject {
            let mode = Int(legacy.value) {
             userDefaults.set(mode, forKey: comicKey)
         }
+        let titleTopKey = "reader.typography.titleTopSpacing"
+        let titleBottomKey = "reader.typography.titleBottomSpacing"
+        if !ordinarySettings.contains(where: { $0.key == titleBottomKey }),
+           let legacy = ordinarySettings.first(where: { $0.key == "reader.typography.titleParagraphSpacing" }),
+           let spacing = Double(legacy.value) {
+            userDefaults.set(
+                ReaderTypographyLimits.clamped(spacing, to: ReaderTypographyLimits.titleSpacingInput),
+                forKey: titleBottomKey
+            )
+            if !ordinarySettings.contains(where: { $0.key == titleTopKey }) {
+                userDefaults.set(ReaderTypographyLimits.defaultTitleTopSpacing, forKey: titleTopKey)
+            }
+        }
         let resolvedRestoreSafeArea = ordinarySettings.isEmpty
             ? nil
             : (migrationSafeArea ?? ReaderViewportLayout.currentWindowSafeAreaInsets())
@@ -2728,7 +2754,7 @@ final class MeViewModel: ObservableObject {
             )
         }
         var hasGlobalAppearanceSetting = false
-        for item in ordinarySettings where item.key != "r_popGestureType" {
+        for item in ordinarySettings where item.key != "r_popGestureType" && item.key != "reader.typography.titleParagraphSpacing" {
             if item.key == ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey {
                 // 不重置已完成迁移的共用版本标记，避免重新换算未包含在备份中的本机字段。
                 if item.value == "true" {

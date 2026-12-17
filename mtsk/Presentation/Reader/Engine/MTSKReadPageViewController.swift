@@ -68,6 +68,25 @@ public struct MTSKPageViewModel: Equatable {
         self.secondarySourceUTF16Range = secondarySourceUTF16Range
         self.isDoubleColumnSpread = isDoubleColumnSpread ?? (secondaryAttributedString != nil)
     }
+
+    /// 当前页是否实际显示章首大标题（仅章首页且大标题文本测量高度 > 0）。
+    func displaysChapterHeading(maxHeadingHeight: CGFloat? = nil) -> Bool {
+        guard pageIndex == 0, let block = titleBlock else { return false }
+        if let maxHeadingHeight {
+            return block.resolvedMetrics(maxHeight: maxHeadingHeight).textHeight > 0
+        }
+        return block.textHeight > 0
+    }
+
+    /// 章节第一页实际显示章首大标题时隐藏页眉章节标题，避免重复；第二页起或无有效大标题时遵循原设置。
+    func shouldShowHeaderChapterTitle(
+        visibility: ReaderPageInfoVisibility,
+        maxHeadingHeight: CGFloat? = nil
+    ) -> Bool {
+        visibility.showChapterTitle
+            && !chapterTitle.isEmpty
+            && !displaysChapterHeading(maxHeadingHeight: maxHeadingHeight)
+    }
 }
 
 public protocol MTSKReadPageViewControllerDelegate: AnyObject {
@@ -377,10 +396,14 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
             horizontalPadding: leftMargin, topMargin: topMargin, bottomMargin: bottomMargin,
             widgetInsets: widgetInsets, visibility: pageInfoVisibility,
             allowsDoubleColumn: isDoubleColumn, fontSize: 20)
-        titleLabel.isHidden = !pageInfoVisibility.showChapterTitle || (titleLabel.text ?? "").isEmpty
+        let columnSize = viewportLayout?.columnSize ?? CGSize(
+            width: isDoubleColumn ? (layout.body.width - ReaderViewportLayout.columnSpacing) / 2 : layout.body.width,
+            height: layout.body.height)
+        let maxHeadingHeight = max(columnSize.height, 0)
+
+        applyHeaderTitleVisibility(maxHeadingHeight: maxHeadingHeight)
         titleLabel.frame = layout.title
 
-        titleMediaButton.isHidden = titleLabel.isHidden || titleMediaButton.media == nil
         if !titleMediaButton.isHidden, let media = titleMediaButton.media {
             let size = media.size(fontSize: CGFloat(pageInfoVisibility.headerStyle.fontSize), maxWidth: 44, maxHeight: layout.title.height)
             titleLabel.frame.size.width = max(0, titleLabel.frame.width - size.width - 6)
@@ -391,24 +414,31 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         footerWidget.frame = layout.footer
         layoutFooterItems()
 
-        let columnSize = viewportLayout?.columnSize ?? CGSize(
-            width: isDoubleColumn ? (layout.body.width - ReaderViewportLayout.columnSpacing) / 2 : layout.body.width,
-            height: layout.body.height)
-        // 章首页：标题块占掉正文顶部一段高度，正文整体下移（切页时第一页已按同样高度少排）。
-        let headingHeight = min(pageModel?.titleBlock?.height ?? 0, max(columnSize.height - 40, 0))
-        if let block = pageModel?.titleBlock, headingHeight > 0 {
-            chapterHeadingLabel.attributedText = block.attributedText
+        // 章首页：标题块按实际文字高度与上下间距布局，正文从总高度下方开始（切页时第一页已按同样高度少排）。
+        let showsChapterHeading = pageModel?.displaysChapterHeading(maxHeadingHeight: maxHeadingHeight) == true
+        let headingMetrics = showsChapterHeading ? pageModel?.titleBlock?.resolvedMetrics(maxHeight: maxHeadingHeight) : nil
+        let headingHeight = headingMetrics?.totalHeight ?? 0
+        if showsChapterHeading, let block = pageModel?.titleBlock, let headingMetrics {
+            chapterHeadingLabel.attributedText = block.attributedText(
+                truncatingTail: block.truncatesTail || headingMetrics.textHeight < block.textHeight
+            )
             chapterHeadingLabel.isHidden = false
-            chapterHeadingLabel.frame = CGRect(x: layout.body.minX, y: layout.body.minY, width: columnSize.width, height: headingHeight)
+            chapterHeadingLabel.frame = CGRect(
+                x: layout.body.minX,
+                y: layout.body.minY + headingMetrics.topSpacing,
+                width: columnSize.width,
+                height: headingMetrics.textHeight
+            )
             chapterHeadingLabel.textColor = themeTextColor
         } else {
+            chapterHeadingLabel.attributedText = nil
             chapterHeadingLabel.isHidden = true
         }
         textViewL.frame = CGRect(
             x: layout.body.minX,
             y: layout.body.minY + headingHeight,
             width: columnSize.width,
-            height: columnSize.height - headingHeight
+            height: max(0, columnSize.height - headingHeight)
         )
         if isDoubleColumn {
             textViewR.frame = textViewL.frame.offsetBy(dx: columnSize.width + ReaderViewportLayout.columnSpacing, dy: 0)
@@ -451,6 +481,9 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
     private func applyPageModel() {
         guard let model = pageModel else {
             titleLabel.text = nil
+            titleLabel.isHidden = true
+            chapterHeadingLabel.attributedText = nil
+            chapterHeadingLabel.isHidden = true
             titleMediaButton.media = nil
             textViewL.onInlineAction = nil
             textViewR.onInlineAction = nil
@@ -492,14 +525,8 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         batteryIndicator.targetSize = footerStyle.batterySize
         viewIfLoaded?.setNeedsLayout()
 
-        // 顶部章节标题
-        if pageInfoVisibility.showChapterTitle, let title = model?.chapterTitle, !title.isEmpty {
-            titleLabel.text = title
-            titleLabel.isHidden = false
-        } else {
-            titleLabel.text = nil
-            titleLabel.isHidden = true
-        }
+        // 顶部章节标题（章首页显示有效大标题时自动去重隐藏，从第二页起恢复）
+        applyHeaderTitleVisibility()
 
         // 页脚右侧进度：章节页进度 / 全书百分比，两个开关都关则为空。
         // 两项都取自这一页自己的 model —— 阅读容器会为转场预加载目标页，
@@ -551,6 +578,22 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
             || (timeLabel.isHidden && batteryIndicator.isHidden && batteryLabel.isHidden && progressLabel.isHidden)
 
         viewIfLoaded?.setNeedsLayout()
+    }
+
+    private func applyHeaderTitleVisibility(maxHeadingHeight: CGFloat? = nil) {
+        let resolvedMaxHeading = maxHeadingHeight ?? viewportLayout.map { max($0.columnSize.height, 0) }
+        if let model = pageModel,
+           model.shouldShowHeaderChapterTitle(
+               visibility: pageInfoVisibility,
+               maxHeadingHeight: resolvedMaxHeading
+           ) {
+            titleLabel.text = model.chapterTitle
+            titleLabel.isHidden = false
+        } else {
+            titleLabel.text = nil
+            titleLabel.isHidden = true
+        }
+        titleMediaButton.isHidden = titleLabel.isHidden || titleMediaButton.media == nil
     }
 
     /// 按 `ReaderPageFooterLayoutMetrics` 自适应排布页脚（支持单行压缩、缩小字号及双行折行）。

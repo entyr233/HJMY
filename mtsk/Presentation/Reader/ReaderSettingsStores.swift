@@ -19,7 +19,8 @@ struct ReaderTypographySettings: Hashable, Sendable {
     let paragraphSpacing: Double
     let titleWordSpacing: Double
     let titleLineSpacing: Double
-    let titleParagraphSpacing: Double
+    let titleTopSpacing: Double
+    let titleBottomSpacing: Double
     let titleFontWeight: Double
     let titleFontSizeOffset: Double
     var titleAlignmentRaw: Int = 0
@@ -31,7 +32,8 @@ struct ReaderTypographySettings: Hashable, Sendable {
         paragraphSpacing: 14,
         titleWordSpacing: 0,
         titleLineSpacing: 10,
-        titleParagraphSpacing: ReaderTypographyLimits.defaultTitleParagraphSpacing,
+        titleTopSpacing: ReaderTypographyLimits.defaultTitleTopSpacing,
+        titleBottomSpacing: ReaderTypographyLimits.defaultTitleBottomSpacing,
         titleFontWeight: 3,
         titleFontSizeOffset: 1
     )
@@ -44,7 +46,8 @@ struct ReaderTypographySettings: Hashable, Sendable {
             Self.signatureComponent(paragraphSpacing),
             Self.signatureComponent(titleWordSpacing),
             Self.signatureComponent(titleLineSpacing),
-            Self.signatureComponent(titleParagraphSpacing),
+            Self.signatureComponent(titleTopSpacing),
+            Self.signatureComponent(titleBottomSpacing),
             Self.signatureComponent(titleFontWeight),
             Self.signatureComponent(titleFontSizeOffset),
             String(titleAlignmentRaw)
@@ -148,7 +151,8 @@ struct ReaderLayoutPreset: Identifiable, Hashable, Sendable {
                 paragraphSpacing: paragraphSpacing,
                 titleWordSpacing: 0,
                 titleLineSpacing: lineSpacing,
-                titleParagraphSpacing: paragraphSpacing,
+                titleTopSpacing: ReaderTypographyLimits.defaultTitleTopSpacing,
+                titleBottomSpacing: paragraphSpacing,
                 titleFontWeight: 3,
                 titleFontSizeOffset: 1
             )
@@ -178,10 +182,12 @@ enum ReaderTypographyLimits {
     static let headerFontWeight: ClosedRange<Double> = -3...5
     static let footerFontSize: ClosedRange<Double> = 10...24
     static let footerFontWeight: ClosedRange<Double> = -3...5
-    static let defaultTitleParagraphSpacing: Double = 14
-    static let titleParagraphSpacingStep: Double = 1
-    static let titleParagraphSpacingSlider: ClosedRange<Double> = 0...100
-    static let titleParagraphSpacingInput: ClosedRange<Double> = 0...300
+    static let defaultTitleTopSpacing: Double = 0
+    static let defaultTitleBottomSpacing: Double = 14
+    static let titleSpacingStep: Double = 1
+    static let titleSpacingSlider: ClosedRange<Double> = 0...100
+    static let titleSpacingInput: ClosedRange<Double> = 0...300
+    static let titleTopSpacingInput: ClosedRange<Double> = -120...300
 
     static func clampedWidgetOffset(_ value: Double, to range: ClosedRange<Double>) -> Double {
         clamped(value.isFinite ? value : 0, to: range)
@@ -212,15 +218,51 @@ enum ReaderTypographyLimits {
         return clamped(roundedOneDecimal(value), to: range)
     }
 
-    /// 渲染与分页时的标题段距安全钳制：先限制在输入允许范围 0...300 内；
-    /// 若提供了可用页面高度，再限制不超过可用高度的 45%，避免超大段距撑爆首页导致空白页或分页异常。
-    static func safeTitleParagraphSpacing(_ value: Double, availableHeight: CGFloat? = nil) -> CGFloat {
-        let clampedValue = clamped(value, to: titleParagraphSpacingInput)
-        guard let availableHeight, availableHeight.isFinite, availableHeight > 0 else {
-            return CGFloat(clampedValue)
+    static func safeTitleSpacing(_ value: Double) -> CGFloat {
+        guard value.isFinite else { return 0 }
+        return CGFloat(clamped(value, to: titleSpacingInput))
+    }
+
+    static func safeTitleTopSpacing(_ value: Double) -> CGFloat {
+        guard value.isFinite else { return 0 }
+        return CGFloat(clamped(value, to: titleTopSpacingInput))
+    }
+
+    /// 渲染与分页时的标题上/下间距安全钳制：上间距支持负值（受 `maxNegativeTopSpacing` 限制），下间距保持在 0...300；
+    /// 若提供了可用页面高度，仅限制正留白 `max(0, top) + bottom` 不超过可用高度的 45%，超限时按比例缩减正留白，避免撑爆首页导致空白页或分页异常。
+    static func safeTitleSpacings(
+        top: Double,
+        bottom: Double,
+        availableHeight: CGFloat? = nil,
+        maxNegativeTopSpacing: CGFloat = 0
+    ) -> (top: CGFloat, bottom: CGFloat) {
+        let clampedTop = safeTitleTopSpacing(top)
+        let clampedBottom = safeTitleSpacing(bottom)
+        let allowedUpwardShift = maxNegativeTopSpacing.isFinite ? max(0, maxNegativeTopSpacing) : 0
+        let effectiveTop: CGFloat
+        let positiveTop: CGFloat
+        if clampedTop < 0 {
+            let shifted = max(clampedTop, -allowedUpwardShift)
+            effectiveTop = abs(shifted) < 1e-6 ? 0 : shifted
+            positiveTop = 0
+        } else {
+            effectiveTop = clampedTop
+            positiveTop = clampedTop
         }
-        let maxGap = max(0, (availableHeight * 0.45).rounded(.down))
-        return min(CGFloat(clampedValue), maxGap)
+        guard let availableHeight, availableHeight.isFinite, availableHeight > 0 else {
+            return (effectiveTop, clampedBottom)
+        }
+        let maxTotal = max(0, (availableHeight * 0.45).rounded(.down))
+        let positiveTotal = positiveTop + clampedBottom
+        guard positiveTotal > maxTotal, positiveTotal > 0 else {
+            return (effectiveTop, clampedBottom)
+        }
+        if positiveTop > 0 {
+            let scaledTop = ((positiveTop * maxTotal) / positiveTotal).rounded(.down)
+            let scaledBottom = ((clampedBottom * maxTotal) / positiveTotal).rounded(.down)
+            return (scaledTop, scaledBottom)
+        }
+        return (effectiveTop, maxTotal)
     }
 }
 
@@ -300,7 +342,8 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
     var paragraphSpacing: Double
     var titleWordSpacing: Double
     var titleLineSpacing: Double
-    var titleParagraphSpacing: Double
+    var titleTopSpacing: Double
+    var titleBottomSpacing: Double
     var titleFontWeight: Double
     var titleFontSizeOffset: Double
     var titleAlignmentRaw: Int
@@ -339,7 +382,8 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         paragraphSpacing: Double,
         titleWordSpacing: Double,
         titleLineSpacing: Double,
-        titleParagraphSpacing: Double,
+        titleTopSpacing: Double = ReaderTypographyLimits.defaultTitleTopSpacing,
+        titleBottomSpacing: Double = ReaderTypographyLimits.defaultTitleBottomSpacing,
         titleFontWeight: Double,
         titleFontSizeOffset: Double,
         titleAlignmentRaw: Int = 0,
@@ -377,7 +421,8 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         self.paragraphSpacing = paragraphSpacing
         self.titleWordSpacing = titleWordSpacing
         self.titleLineSpacing = titleLineSpacing
-        self.titleParagraphSpacing = titleParagraphSpacing
+        self.titleTopSpacing = titleTopSpacing
+        self.titleBottomSpacing = titleBottomSpacing
         self.titleFontWeight = titleFontWeight
         self.titleFontSizeOffset = titleFontSizeOffset
         self.titleAlignmentRaw = titleAlignmentRaw
@@ -422,7 +467,8 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
             paragraphSpacing: snapshot.paragraphSpacing,
             titleWordSpacing: snapshot.titleWordSpacing,
             titleLineSpacing: snapshot.titleLineSpacing,
-            titleParagraphSpacing: snapshot.titleParagraphSpacing,
+            titleTopSpacing: snapshot.titleTopSpacing,
+            titleBottomSpacing: snapshot.titleBottomSpacing,
             titleFontWeight: snapshot.titleFontWeight,
             titleFontSizeOffset: snapshot.titleFontSizeOffset,
             titleAlignmentRaw: snapshot.titleAlignmentRaw,
@@ -463,7 +509,9 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         case paragraphSpacing
         case titleWordSpacing
         case titleLineSpacing
-        case titleParagraphSpacing
+        case titleTopSpacing
+        case titleBottomSpacing
+        case titleParagraphSpacing // 仅用于读取旧版昼夜方案/布局快照
         case titleFontWeight
         case titleFontSizeOffset
         case titleAlignmentRaw
@@ -550,7 +598,20 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         paragraphSpacing = try container.decodeIfPresent(Double.self, forKey: .paragraphSpacing) ?? 14
         titleWordSpacing = try container.decodeIfPresent(Double.self, forKey: .titleWordSpacing) ?? 0
         titleLineSpacing = try container.decodeIfPresent(Double.self, forKey: .titleLineSpacing) ?? 10
-        titleParagraphSpacing = try container.decodeIfPresent(Double.self, forKey: .titleParagraphSpacing) ?? ReaderTypographyLimits.defaultTitleParagraphSpacing
+        let rawTitleTopSpacing = try container.decodeIfPresent(Double.self, forKey: .titleTopSpacing)
+        let rawTitleBottomSpacing = try container.decodeIfPresent(Double.self, forKey: .titleBottomSpacing)
+        let legacyTitleParagraphSpacing = try container.decodeIfPresent(Double.self, forKey: .titleParagraphSpacing)
+        if rawTitleTopSpacing == nil || rawTitleBottomSpacing == nil {
+            migrationTracker?.didBackfillLegacyFields = true
+        }
+        titleTopSpacing = ReaderTypographyLimits.clampedWidgetOffset(
+            rawTitleTopSpacing ?? ReaderTypographyLimits.defaultTitleTopSpacing,
+            to: ReaderTypographyLimits.titleTopSpacingInput
+        )
+        titleBottomSpacing = ReaderTypographyLimits.clamped(
+            rawTitleBottomSpacing ?? legacyTitleParagraphSpacing ?? ReaderTypographyLimits.defaultTitleBottomSpacing,
+            to: ReaderTypographyLimits.titleSpacingInput
+        )
         titleFontWeight = try container.decodeIfPresent(Double.self, forKey: .titleFontWeight) ?? 3
         titleFontSizeOffset = try container.decodeIfPresent(Double.self, forKey: .titleFontSizeOffset) ?? 1
         let rawTitleAlignment = try decodeLegacyField(Int.self, forKey: .titleAlignmentRaw) {
@@ -637,7 +698,8 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         try container.encode(paragraphSpacing, forKey: .paragraphSpacing)
         try container.encode(titleWordSpacing, forKey: .titleWordSpacing)
         try container.encode(titleLineSpacing, forKey: .titleLineSpacing)
-        try container.encode(titleParagraphSpacing, forKey: .titleParagraphSpacing)
+        try container.encode(titleTopSpacing, forKey: .titleTopSpacing)
+        try container.encode(titleBottomSpacing, forKey: .titleBottomSpacing)
         try container.encode(titleFontWeight, forKey: .titleFontWeight)
         try container.encode(titleFontSizeOffset, forKey: .titleFontSizeOffset)
         try container.encode(titleAlignmentRaw, forKey: .titleAlignmentRaw)
@@ -712,7 +774,8 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
             paragraphSpacing: paragraphSpacing,
             titleWordSpacing: titleWordSpacing,
             titleLineSpacing: titleLineSpacing,
-            titleParagraphSpacing: titleParagraphSpacing,
+            titleTopSpacing: titleTopSpacing,
+            titleBottomSpacing: titleBottomSpacing,
             titleFontWeight: titleFontWeight,
             titleFontSizeOffset: titleFontSizeOffset,
             titleAlignmentRaw: titleAlignmentRaw
@@ -793,7 +856,9 @@ final class ReaderPreferencesStore: ObservableObject {
         static let paragraphSpacing = "reader.typography.paragraphSpacing"
         static let titleWordSpacing = "reader.typography.titleWordSpacing"
         static let titleLineSpacing = "reader.typography.titleLineSpacing"
-        static let titleParagraphSpacing = "reader.typography.titleParagraphSpacing"
+        static let titleTopSpacing = "reader.typography.titleTopSpacing"
+        static let titleBottomSpacing = "reader.typography.titleBottomSpacing"
+        static let legacyTitleParagraphSpacing = "reader.typography.titleParagraphSpacing"
         static let titleFontWeight = "reader.typography.titleFontWeight"
         static let titleFontSizeOffset = "reader.typography.titleFontSizeOffset"
         static let titleAlignmentRaw = "reader.typography.titleAlignment"
@@ -1097,11 +1162,18 @@ final class ReaderPreferencesStore: ObservableObject {
         get { layout.titleLineSpacing }
         set { updateLayout(\.titleLineSpacing, value: ReaderTypographyLimits.clamped(newValue, to: ReaderTypographyLimits.titleLineSpacing), key: Key.titleLineSpacing) }
     }
-    var titleParagraphSpacing: Double {
-        get { layout.titleParagraphSpacing }
+    var titleTopSpacing: Double {
+        get { layout.titleTopSpacing }
         set {
-            let clamped = ReaderTypographyLimits.clamped(newValue, to: ReaderTypographyLimits.titleParagraphSpacingInput)
-            updateLayout(\.titleParagraphSpacing, value: clamped, key: Key.titleParagraphSpacing)
+            let clamped = ReaderTypographyLimits.clampedWidgetOffset(newValue, to: ReaderTypographyLimits.titleTopSpacingInput)
+            updateLayout(\.titleTopSpacing, value: clamped, key: Key.titleTopSpacing)
+        }
+    }
+    var titleBottomSpacing: Double {
+        get { layout.titleBottomSpacing }
+        set {
+            let clamped = ReaderTypographyLimits.clamped(newValue, to: ReaderTypographyLimits.titleSpacingInput)
+            updateLayout(\.titleBottomSpacing, value: clamped, key: Key.titleBottomSpacing)
         }
     }
     var titleFontWeight: Double {
@@ -1394,9 +1466,15 @@ final class ReaderPreferencesStore: ObservableObject {
             paragraphSpacing: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.paragraphSpacing) as? Double ?? typography.paragraphSpacing, to: ReaderTypographyLimits.paragraphSpacing),
             titleWordSpacing: ReaderTypographyLimits.clampedOneDecimal(defaults.object(forKey: Key.titleWordSpacing) as? Double ?? typography.titleWordSpacing, to: ReaderTypographyLimits.wordSpacing),
             titleLineSpacing: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.titleLineSpacing) as? Double ?? typography.titleLineSpacing, to: ReaderTypographyLimits.titleLineSpacing),
-            titleParagraphSpacing: ReaderTypographyLimits.clamped(
-                defaults.object(forKey: Key.titleParagraphSpacing) as? Double ?? typography.titleParagraphSpacing,
-                to: ReaderTypographyLimits.titleParagraphSpacingInput
+            titleTopSpacing: ReaderTypographyLimits.clampedWidgetOffset(
+                defaults.object(forKey: Key.titleTopSpacing) as? Double ?? typography.titleTopSpacing,
+                to: ReaderTypographyLimits.titleTopSpacingInput
+            ),
+            titleBottomSpacing: ReaderTypographyLimits.clamped(
+                (defaults.object(forKey: Key.titleBottomSpacing) as? Double)
+                    ?? (defaults.object(forKey: Key.legacyTitleParagraphSpacing) as? Double)
+                    ?? typography.titleBottomSpacing,
+                to: ReaderTypographyLimits.titleSpacingInput
             ),
             titleFontWeight: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.titleFontWeight) as? Double ?? typography.titleFontWeight, to: ReaderTypographyLimits.titleFontWeight),
             titleFontSizeOffset: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.titleFontSizeOffset) as? Double ?? typography.titleFontSizeOffset, to: ReaderTypographyLimits.titleFontSizeOffset),
@@ -1917,7 +1995,8 @@ final class ReaderPreferencesStore: ObservableObject {
         next.paragraphSpacing = preset.typography.paragraphSpacing
         next.titleWordSpacing = preset.typography.titleWordSpacing
         next.titleLineSpacing = preset.typography.titleLineSpacing
-        next.titleParagraphSpacing = preset.typography.titleParagraphSpacing
+        next.titleTopSpacing = preset.typography.titleTopSpacing
+        next.titleBottomSpacing = preset.typography.titleBottomSpacing
         next.titleFontWeight = preset.typography.titleFontWeight
         next.titleFontSizeOffset = preset.typography.titleFontSizeOffset
         return next
@@ -1984,7 +2063,8 @@ final class ReaderPreferencesStore: ObservableObject {
         defaults.set(layout.paragraphSpacing, forKey: Key.paragraphSpacing)
         defaults.set(layout.titleWordSpacing, forKey: Key.titleWordSpacing)
         defaults.set(layout.titleLineSpacing, forKey: Key.titleLineSpacing)
-        defaults.set(layout.titleParagraphSpacing, forKey: Key.titleParagraphSpacing)
+        defaults.set(layout.titleTopSpacing, forKey: Key.titleTopSpacing)
+        defaults.set(layout.titleBottomSpacing, forKey: Key.titleBottomSpacing)
         defaults.set(layout.titleFontWeight, forKey: Key.titleFontWeight)
         defaults.set(layout.titleFontSizeOffset, forKey: Key.titleFontSizeOffset)
         defaults.set(layout.titleAlignmentRaw, forKey: Key.titleAlignmentRaw)

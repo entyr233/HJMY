@@ -259,7 +259,7 @@ final class ReaderVerticalWidgetMarginTests: XCTestCase {
             draft: draft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .header
+            focusMode: .chapterStart
         )
         XCTAssertEqual(initial.nextState.viewportLayout.title.minY, 67, accuracy: 0.01)
 
@@ -269,7 +269,7 @@ final class ReaderVerticalWidgetMarginTests: XCTestCase {
             draft: draft,
             context: context,
             referenceSize: referenceSize,
-            activeSection: .header
+            focusMode: .chapterStart
         )
         XCTAssertEqual(updated.nextState.viewportLayout.title.minY, 87, accuracy: 0.01)
         XCTAssertEqual(
@@ -457,6 +457,8 @@ final class ReaderVerticalWidgetMarginTests: XCTestCase {
         // 80 - 67 = 13, 50 - 38 = 12
         XCTAssertEqual(globalMigrated.day.layout.widgetTitleTop, 13)
         XCTAssertEqual(globalMigrated.day.layout.widgetBottom, 12)
+        XCTAssertEqual(globalMigrated.day.layout.titleTopSpacing, 0)
+        XCTAssertEqual(globalMigrated.day.layout.titleBottomSpacing, 14)
 
         let bookMigrated = try XCTUnwrap(
             ReaderPreferencesStore.loadAndMigrateBookAppearance(

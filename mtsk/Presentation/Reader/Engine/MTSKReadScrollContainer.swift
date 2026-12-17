@@ -13,8 +13,8 @@ public final class MTSKReadScrollCell: UITableViewCell {
 
     var bodyLeft: CGFloat = 20
     var bodyRight: CGFloat = 20
-    var headerTopSpacing: CGFloat = 48
-    var headerBottomSpacing: CGFloat = 16
+    var headerTopSpacing: CGFloat = 0
+    var headerBottomSpacing: CGFloat = 14
     var headerFont: UIFont = .systemFont(ofSize: 24, weight: .bold)
     var headerTextHeight: CGFloat = 30
     var headerTextColor: UIColor = .label
@@ -61,7 +61,9 @@ public final class MTSKReadScrollCell: UITableViewCell {
         super.layoutSubviews()
         let width = max(0, contentView.bounds.width - bodyLeft - bodyRight)
         if !chapterHeaderLabel.isHidden {
-            chapterHeaderLabel.font = headerFont
+            if chapterHeaderLabel.attributedText == nil {
+                chapterHeaderLabel.font = headerFont
+            }
             chapterHeaderLabel.textColor = headerTextColor
             chapterHeaderLabel.numberOfLines = 0
             chapterHeaderLabel.frame = CGRect(x: bodyLeft, y: headerTopSpacing, width: width, height: headerTextHeight)
@@ -192,6 +194,9 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     var viewportLayout: ReaderViewportLayout? {
         didSet {
             guard oldValue != viewportLayout else { return }
+            if oldValue?.body.size != viewportLayout?.body.size {
+                headerMetricsCache.removeAll()
+            }
             viewIfLoaded?.setNeedsLayout()
             // Apply the viewport before restoring the new chapter's text offset.
             if isViewLoaded { view.layoutIfNeeded() }
@@ -239,12 +244,14 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     private struct HeaderMetricsCacheKey: Hashable {
         let title: String
         let width: CGFloat
+        let availableHeight: CGFloat?
         let fontSize: CGFloat
         let fontName: String
         let fontWeight: Double
+        let titleStyle: MTSKChapterTitleStyle
     }
 
-    private var headerMetricsCache: [HeaderMetricsCacheKey: (font: UIFont, topSpacing: CGFloat, textHeight: CGFloat, bottomSpacing: CGFloat, totalHeight: CGFloat)] = [:]
+    private var headerMetricsCache: [HeaderMetricsCacheKey: (block: MTSKChapterTitleBlock?, font: UIFont, topSpacing: CGFloat, textHeight: CGFloat, bottomSpacing: CGFloat, totalHeight: CGFloat)] = [:]
 
     public var fontSize: CGFloat = 20 {
         didSet {
@@ -279,34 +286,40 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     }
 
     func chapterHeaderMetrics(for chapterTitle: String, width: CGFloat) -> (font: UIFont, topSpacing: CGFloat, textHeight: CGFloat, bottomSpacing: CGFloat, totalHeight: CGFloat) {
+        let metrics = resolvedChapterHeaderMetrics(for: chapterTitle, width: width)
+        return (metrics.font, metrics.topSpacing, metrics.textHeight, metrics.bottomSpacing, metrics.totalHeight)
+    }
+
+    private func resolvedChapterHeaderMetrics(for chapterTitle: String, width: CGFloat) -> (block: MTSKChapterTitleBlock?, font: UIFont, topSpacing: CGFloat, textHeight: CGFloat, bottomSpacing: CGFloat, totalHeight: CGFloat) {
         let trimmed = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, width > 1, fontSize > 0 else {
-            return (.systemFont(ofSize: 20, weight: .bold), 0, 0, 0, 0)
+            return (nil, .systemFont(ofSize: 20, weight: .bold), 0, 0, 0, 0)
         }
+        let availableHeight = viewportLayout?.columnSize.height
         let cacheKey = HeaderMetricsCacheKey(
             title: trimmed,
             width: width,
+            availableHeight: availableHeight,
             fontSize: fontSize,
             fontName: fontName,
-            fontWeight: fontWeight
+            fontWeight: fontWeight,
+            titleStyle: titleStyle
         )
         if let cached = headerMetricsCache[cacheKey] {
             return cached
         }
-        guard let block = MTSKChapterTitleBlock.make(title: trimmed, bodyFontSize: fontSize,
-                fontName: fontName, fontWeight: fontWeight, style: titleStyle, width: width) else {
-            return (.systemFont(ofSize: 20, weight: .bold), 0, 0, 0, 0)
+        guard let block = MTSKChapterTitleBlock.make(
+            title: trimmed,
+            bodyFontSize: fontSize,
+            fontName: fontName,
+            fontWeight: fontWeight,
+            style: titleStyle,
+            width: width,
+            availableHeight: availableHeight
+        ) else {
+            return (nil, .systemFont(ofSize: 20, weight: .bold), 0, 0, 0, 0)
         }
-        let font = block.font
-        let bounds = block.attributedText.boundingRect(
-            with: CGSize(width: width, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
-        )
-        let textHeight = ceil(bounds.height)
-        let topSpacing: CGFloat = 48
-        let safeParagraphSpacing = ReaderTypographyLimits.safeTitleParagraphSpacing(titleStyle.paragraphSpacing)
-        let bottomSpacing: CGFloat = max(0, max(16, (fontSize * 0.8).rounded()) + (safeParagraphSpacing - CGFloat(ReaderTypographyLimits.defaultTitleParagraphSpacing)))
-        let metrics = (font, topSpacing, textHeight, bottomSpacing, topSpacing + textHeight + bottomSpacing)
+        let metrics = (block as MTSKChapterTitleBlock?, block.font, block.topSpacing, block.textHeight, block.bottomSpacing, block.height)
         if headerMetricsCache.count > 100 {
             headerMetricsCache.removeAll()
         }
@@ -1125,7 +1138,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         guard indexPath.row < chapter.slices.count else { return cell }
 
         let width = max(0, (viewportLayout?.body.width ?? (view.bounds.width - cell.bodyLeft - cell.bodyRight)))
-        let metrics = chapterHeaderMetrics(for: chapter.chapterTitle, width: width)
+        let metrics = resolvedChapterHeaderMetrics(for: chapter.chapterTitle, width: width)
         cell.headerTopSpacing = metrics.topSpacing
         cell.headerBottomSpacing = metrics.bottomSpacing
         cell.headerFont = metrics.font
@@ -1137,16 +1150,13 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         cell.titleMediaButton.commentColor = commentColor
         cell.textView.inlineMediaColor = commentColor
 
-        if indexPath.row == 0, metrics.totalHeight > 0 {
-            cell.chapterHeaderLabel.attributedText = MTSKChapterTitleBlock.make(
-                title: chapter.chapterTitle, bodyFontSize: fontSize, fontName: fontName,
-                fontWeight: fontWeight, style: titleStyle, width: width
-            )?.attributedText
-            cell.chapterHeaderLabel.font = metrics.font
+        if indexPath.row == 0, metrics.textHeight > 0, let block = metrics.block {
+            cell.chapterHeaderLabel.attributedText = block.attributedText
             cell.chapterHeaderLabel.textColor = themeTextColor
             cell.chapterHeaderLabel.numberOfLines = 0
             cell.chapterHeaderLabel.isHidden = false
         } else {
+            cell.chapterHeaderLabel.attributedText = nil
             cell.chapterHeaderLabel.text = nil
             cell.chapterHeaderLabel.isHidden = true
         }
