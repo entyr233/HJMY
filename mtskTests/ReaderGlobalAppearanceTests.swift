@@ -556,7 +556,7 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertFalse(singleExtreme.pageModels.isEmpty)
         XCTAssertGreaterThan(singleExtreme.pageModels[0].sourceUTF16Range.length, 0)
         if let block = singleExtreme.titleBlock {
-            XCTAssertLessThanOrEqual(block.topSpacing + block.bottomSpacing, floor(singleExtreme.viewportLayout.columnSize.height * 0.45))
+            XCTAssertLessThanOrEqual(block.topSpacing + block.bottomSpacing, floor(singleExtreme.viewportLayout.titleSpacingReferenceHeight * 0.45))
         }
 
         var snap = ReaderLayoutSnapshot()
@@ -823,11 +823,41 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         )
         XCTAssertTrue(fullscreenScroll.pageInfoVisibility.showChapterTitle)
 
-        // Editor keeps both header and heading visible when non-overlapping on page 0.
-        let editorNonOverlap = ReaderLivePreviewView.effectiveTopElementVisibility(
+        // Editor prioritizes the active element when header and heading overlap at default topSpacing == 0,
+        // and keeps both visible once titleTopSpacing clears the header band.
+        let editorDefaultOverlap = ReaderLivePreviewView.effectiveTopElementVisibility(
             for: ch1Page0,
             visibility: visibleHeader,
             viewportLayout: ch1.viewportLayout,
+            isScrollMode: false,
+            isFullscreen: false,
+            activeSection: .body
+        )
+        XCTAssertFalse(editorDefaultOverlap.pageInfoVisibility.showChapterTitle)
+        XCTAssertTrue(editorDefaultOverlap.showsChapterHeading)
+
+        let editorDefaultHeaderFocus = ReaderLivePreviewView.effectiveTopElementVisibility(
+            for: ch1Page0,
+            visibility: visibleHeader,
+            viewportLayout: ch1.viewportLayout,
+            isScrollMode: false,
+            isFullscreen: false,
+            activeSection: .header
+        )
+        XCTAssertTrue(editorDefaultHeaderFocus.pageInfoVisibility.showChapterTitle)
+        XCTAssertFalse(editorDefaultHeaderFocus.showsChapterHeading)
+
+        let ch1NonOverlap = MTSKReaderTypesettingPipeline.renderChapter(
+            text: longBody,
+            chapterTitle: longTitle,
+            chapterIndex: 0,
+            config: makeTypesettingConfig(topSpacing: 24, visibility: visibleHeader)
+        )
+        let ch1NonOverlapPage0 = try XCTUnwrap(ch1NonOverlap.pageModels.first)
+        let editorNonOverlap = ReaderLivePreviewView.effectiveTopElementVisibility(
+            for: ch1NonOverlapPage0,
+            visibility: visibleHeader,
+            viewportLayout: ch1NonOverlap.viewportLayout,
             isScrollMode: false,
             isFullscreen: false,
             activeSection: .body
@@ -957,7 +987,7 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         // 2. Editor preview keeps header on page 0 when non-overlapping across tabs (no section special-casing),
         //    whereas fullscreen applies real chapter-first-page deduplication even on single-page chapters.
         let showHeaderVisibility = ReaderPageInfoVisibility(showChapterTitle: true)
-        let singlePageConfig = makeTypesettingConfig(visibility: showHeaderVisibility)
+        let singlePageConfig = makeTypesettingConfig(topSpacing: 24, visibility: showHeaderVisibility)
         let singlePageOutput = MTSKReaderTypesettingPipeline.renderChapter(
             text: "短短两句正文，整章只有一页。",
             chapterTitle: "第一章 单页测试",
@@ -1188,12 +1218,26 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(vc.textViewL.frame.minY - headingLabel.frame.maxY, largeBodyTitle.bottomSpacing - 0.5)
 
         // Editor collision visibility priority without changing body reservation:
-        // - Overlapped + editing .header -> shows header, temporarily hides heading.
-        // - Overlapped + editing .title/.body/.footer -> shows heading, temporarily hides header.
-        let overlappedEditingHeader = ReaderLivePreviewView.effectiveTopElementVisibility(
+        // - With decoupled baseline, titleTopSpacing = -60 lifts heading above the header (no intersection -> both show).
+        // - At titleTopSpacing = 0 (largeBodyTopOut), heading shares the header baseline and intersects:
+        //   * editing .header -> shows header, temporarily hides heading.
+        //   * editing .title/.body/.footer -> shows heading, temporarily hides header.
+        let liftedAboveHeader = ReaderLivePreviewView.effectiveTopElementVisibility(
             for: zeroPage0,
             visibility: showHeader,
             viewportLayout: zeroOut.viewportLayout,
+            isScrollMode: false,
+            isFullscreen: false,
+            activeSection: .header
+        )
+        XCTAssertTrue(liftedAboveHeader.pageInfoVisibility.showChapterTitle)
+        XCTAssertTrue(liftedAboveHeader.showsChapterHeading)
+
+        let overlappedPage0 = try XCTUnwrap(largeBodyTopOut.pageModels.first)
+        let overlappedEditingHeader = ReaderLivePreviewView.effectiveTopElementVisibility(
+            for: overlappedPage0,
+            visibility: showHeader,
+            viewportLayout: largeBodyTopOut.viewportLayout,
             isScrollMode: false,
             isFullscreen: false,
             activeSection: .header
@@ -1203,9 +1247,9 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
 
         for section in [ReaderTypographySection.title, .body, .footer] {
             let overlappedOther = ReaderLivePreviewView.effectiveTopElementVisibility(
-                for: zeroPage0,
+                for: overlappedPage0,
                 visibility: showHeader,
-                viewportLayout: zeroOut.viewportLayout,
+                viewportLayout: largeBodyTopOut.viewportLayout,
                 isScrollMode: false,
                 isFullscreen: false,
                 activeSection: section
@@ -1219,15 +1263,15 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
             chapterIndex: 0,
             chapterTitle: "   ",
             pageIndex: 0,
-            totalPages: zeroPage0.totalPages,
-            attributedString: zeroPage0.attributedString,
-            sourceUTF16Range: zeroPage0.sourceUTF16Range,
-            titleBlock: zeroPage0.titleBlock
+            totalPages: overlappedPage0.totalPages,
+            attributedString: overlappedPage0.attributedString,
+            sourceUTF16Range: overlappedPage0.sourceUTF16Range,
+            titleBlock: overlappedPage0.titleBlock
         )
         let emptyHeaderResult = ReaderLivePreviewView.effectiveTopElementVisibility(
             for: emptyHeaderPage0,
             visibility: showHeader,
-            viewportLayout: zeroOut.viewportLayout,
+            viewportLayout: largeBodyTopOut.viewportLayout,
             isScrollMode: false,
             isFullscreen: false,
             activeSection: .header
