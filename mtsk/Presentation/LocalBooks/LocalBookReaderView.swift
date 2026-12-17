@@ -336,7 +336,7 @@ struct LocalBookReaderView: View {
     @State private var viewportSafeAreaInsets = EdgeInsets()
     @State private var hasMeasuredViewport = false
 
-    var body: some View {
+    private var readerViewport: some View {
         GeometryReader { geometry in
             let safeTop = geometry.safeAreaInsets.top
             let safeBottom = geometry.safeAreaInsets.bottom
@@ -493,7 +493,11 @@ struct LocalBookReaderView: View {
                 )
             }
         }
-        .environment(\.colorScheme, AppSkinBehavior.active.readerFollowsThemeColorScheme ? (theme.isDark ? .dark : .light) : inheritedColorScheme)
+    }
+
+    private var readerWithLifecycle: some View {
+        readerViewport
+            .environment(\.colorScheme, AppSkinBehavior.active.readerFollowsThemeColorScheme ? (theme.isDark ? .dark : .light) : inheritedColorScheme)
         .readerSystemStatusBar(
             followsSystemAppearance: preferences.autoDarkMode && !usesPDFImageLayout,
             isFullPlayerPresented: speech.isPlayerPresented,
@@ -593,7 +597,11 @@ struct LocalBookReaderView: View {
                   (0..<chapterCount).contains(position.chapterIndex), position.chapterIndex != chapter else { return }
             goToChapter(position.chapterIndex, offset: usesPDFImageLayout ? 0 : position.range.location)
         }
-        .alert("字体与背景", isPresented: Binding(get: { appearanceMessage != nil }, set: { if !$0 { appearanceMessage = nil } })) {
+    }
+
+    private var readerWithContentSheets: some View {
+        readerWithLifecycle
+            .alert("字体与背景", isPresented: Binding(get: { appearanceMessage != nil }, set: { if !$0 { appearanceMessage = nil } })) {
             Button("确定", role: .cancel) { appearanceMessage = nil }
         } message: { Text(appearanceMessage ?? "") }
         .premiumPaywallSheet(feature: $wallpaperPaywallFeature)
@@ -784,7 +792,11 @@ struct LocalBookReaderView: View {
                 )
             }
         }
-        .task(id: locationKey) {
+    }
+
+    var body: some View {
+        readerWithContentSheets
+            .task(id: locationKey) {
             guard !catalogWasRebuilt else { return }
             guard book.format != .pdf || pdf != nil else { return }
             do { try await Task.sleep(nanoseconds: 800_000_000) }
