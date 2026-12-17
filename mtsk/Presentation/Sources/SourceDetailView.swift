@@ -337,8 +337,46 @@ struct SourceDetailView: View {
                 sourceRepository: container.sourceRepository,
                 switchBookSourceUseCase: container.switchBookSourceUseCase,
                 commitPreparedSourceSwitchUseCase: container.commitPreparedSourceSwitchUseCase,
-                appLogger: container.logger
-            )
+                appLogger: container.logger,
+                comicProgressRepository: container.comicReadingProgressRepository
+            ),
+            authorSearchFactory: { author in
+                AnyView(makeAuthorSearchView(author: author))
+            }
         )
+    }
+
+    private func makeAuthorSearchView(author: String) -> some View {
+        StableViewModelHost {
+            SearchViewModel(
+                searchBooksUseCase: container.searchBooksUseCase,
+                fetchSearchHistoryUseCase: container.fetchSearchHistoryUseCase,
+                saveSearchHistoryUseCase: container.saveSearchHistoryUseCase,
+                logger: container.logger,
+                sessionMode: .temporaryAuthor
+            )
+        } content: { vm in
+            SearchView(
+                viewModel: vm,
+                initialQuery: author,
+                detailFactory: { makeDetailView(item: $0) }
+            )
+            .task {
+                await refreshAuthorSearchBookshelfKeys(for: vm)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .bookshelfDidChange)) { _ in
+                Task { await refreshAuthorSearchBookshelfKeys(for: vm) }
+            }
+        }
+    }
+
+    private func refreshAuthorSearchBookshelfKeys(for vm: SearchViewModel) async {
+        do {
+            let books = try await container.fetchBookshelfUseCase.execute { provisional in
+                vm.updateBookshelfKeys(from: provisional)
+            }
+            guard !Task.isCancelled else { return }
+            vm.updateBookshelfKeys(from: books)
+        } catch {}
     }
 }

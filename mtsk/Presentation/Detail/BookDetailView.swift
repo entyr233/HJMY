@@ -32,6 +32,11 @@ struct BookDetailView: View {
         var id: String { "source-switch" }
     }
 
+    private struct AuthorSearchPresentation: Hashable, Identifiable {
+        let id = UUID()
+        let author: String
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -60,10 +65,12 @@ struct BookDetailView: View {
     @State private var isOpeningSourceReviews = false
     @State private var isReviewSheetPresented = false
     @State private var showsCoverPicker = false
+    @State private var activeAuthorSearch: AuthorSearchPresentation?
     private let autoPresentSourceSwitch: Bool
     /// 书架上的阅读器请求换源时推入本页：换源成功后交回结果，由书架原地换掉下面那个阅读器，
     /// 而不是在本页上再推一个新阅读器（那样返回会回到换源前的旧阅读器）。
     private let onSourceSwitchCompleted: ((PreparedSourceSwitch) -> Void)?
+    private let authorSearchFactory: ((String) -> AnyView)?
 
     private var detailCoverAnchorID: String { "detail:\(viewModel.bookID)" }
 
@@ -74,11 +81,13 @@ struct BookDetailView: View {
     init(
         viewModel: BookDetailViewModel,
         autoPresentSourceSwitch: Bool = false,
-        onSourceSwitchCompleted: ((PreparedSourceSwitch) -> Void)? = nil
+        onSourceSwitchCompleted: ((PreparedSourceSwitch) -> Void)? = nil,
+        authorSearchFactory: ((String) -> AnyView)? = nil
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
         self.autoPresentSourceSwitch = autoPresentSourceSwitch
         self.onSourceSwitchCompleted = onSourceSwitchCompleted
+        self.authorSearchFactory = authorSearchFactory
     }
 
     var body: some View {
@@ -331,6 +340,12 @@ struct BookDetailView: View {
         .compatibleNavigationDestination(item: $sourceSwitchPresentation) { _ in
             sourceSwitchPage
         }
+        .compatibleNavigationDestination(item: $activeAuthorSearch) { presentation in
+            if let authorSearchFactory {
+                authorSearchFactory(presentation.author)
+                    .id(presentation.id)
+            }
+        }
         .pageLifecycleLog("BookDetailView") {
             "bookID=\(viewModel.bookID) loading=\(viewModel.isLoading) hasDetail=\(viewModel.detail != nil)"
         }
@@ -457,11 +472,7 @@ struct BookDetailView: View {
                         .minimumScaleFactor(0.7)
                         .shadow(color: .black.opacity(0.62), radius: 26, x: 0, y: 2)
                         .accessibilityIdentifier("detail.yelan.title")
-                    Text(yelanMetaLine(detail: detail))
-                        .appFont(size: 12.5, weight: .medium)
-                        .foregroundStyle(YelanStyle.heroSecondaryText)
-                        .lineLimit(1)
-                        .accessibilityIdentifier("detail.yelan.metadata")
+                    yelanMetaRow(detail: detail)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 22)
@@ -556,15 +567,51 @@ struct BookDetailView: View {
         .accessibilityHidden(true)
     }
 
-    private func yelanMetaLine(detail: BookDetailModel) -> String {
-        var parts: [String] = []
-        if let author = detail.author?.trimmingCharacters(in: .whitespacesAndNewlines), !author.isEmpty {
-            parts.append(author)
+    @ViewBuilder
+    private func yelanMetaRow(detail: BookDetailModel) -> some View {
+        let trimmedAuthor = detail.author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trailingParts = [
+            inkCategoryText(detail: detail),
+            inkStatusText(detail: detail),
+            viewModel.item.wordCount?.nonEmptySingleLine
+        ].compactMap { $0 }
+        let authorQuery = authorSearchQuery(for: detail)
+
+        Group {
+            if trimmedAuthor.isEmpty && trailingParts.isEmpty {
+                Text(" ")
+            } else {
+                HStack(spacing: 0) {
+                    if !trimmedAuthor.isEmpty {
+                        if let authorQuery {
+                            Button {
+                                openAuthorSearch(authorQuery)
+                            } label: {
+                                HStack(spacing: 2) {
+                                    Text(trimmedAuthor)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .opacity(0.75)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(AppPressableButtonStyle())
+                            .accessibilityLabel("搜索作者 \(authorQuery)")
+                            .accessibilityIdentifier("detail.author.searchButton")
+                        } else {
+                            Text(trimmedAuthor)
+                        }
+                    }
+                    if !trailingParts.isEmpty {
+                        Text((trimmedAuthor.isEmpty ? "" : " · ") + trailingParts.joined(separator: " · "))
+                    }
+                }
+            }
         }
-        if let category = inkCategoryText(detail: detail) { parts.append(category) }
-        if let status = inkStatusText(detail: detail) { parts.append(status) }
-        if let words = viewModel.item.wordCount?.nonEmptySingleLine { parts.append(words) }
-        return parts.isEmpty ? " " : parts.joined(separator: " · ")
+        .appFont(size: 12.5, weight: .medium)
+        .foregroundStyle(YelanStyle.heroSecondaryText)
+        .lineLimit(1)
+        .accessibilityIdentifier("detail.yelan.metadata")
     }
 
     /// 白底墨字（夜间）/ 墨底纸字（日间）的胶囊主按钮 + 两枚圆片。
@@ -681,11 +728,15 @@ struct BookDetailView: View {
                 .lineLimit(2)
                 .minimumScaleFactor(0.7)
                 .padding(.top, 26)
-            Text("\(detail.author ?? "未知作者")　著")
-                .appFont(size: 14)
-                .foregroundStyle(InkPaper.inkSecondary)
-                .lineLimit(1)
-                .padding(.top, 6)
+            authorNameView(
+                displayText: "\(displayAuthorText(for: detail))　著",
+                query: authorSearchQuery(for: detail),
+                fontSize: 14,
+                color: InkPaper.inkSecondary,
+                chevronSize: 10,
+                chevronOpacity: 0.65
+            )
+            .padding(.top, 6)
             if !tags.isEmpty {
                 Text(tags.joined(separator: " · "))
                     .kerning(1)
@@ -831,10 +882,14 @@ struct BookDetailView: View {
                     .foregroundStyle(InkPaper.ink)
                     .lineLimit(3)
                     .minimumScaleFactor(0.75)
-                Text(detail.author ?? "未知作者")
-                    .appFont(size: 15)
-                    .foregroundStyle(InkPaper.inkSecondary)
-                    .lineLimit(1)
+                authorNameView(
+                    displayText: displayAuthorText(for: detail),
+                    query: authorSearchQuery(for: detail),
+                    fontSize: 15,
+                    color: InkPaper.inkSecondary,
+                    chevronSize: 10.5,
+                    chevronOpacity: 0.65
+                )
                 if let category = inkCategoryText(detail: detail) {
                     Text(category)
                         .appFont(size: 13.5)
@@ -1134,10 +1189,14 @@ struct BookDetailView: View {
                     .appFont(size: 18, weight: .semibold)
                     .foregroundStyle(.primary)
                     .lineLimit(2)
-                Text(detail.author ?? "未知作者")
-                    .appFont(size: 16)
-                    .foregroundStyle(XiangseStyle.accent)
-                    .lineLimit(1)
+                authorNameView(
+                    displayText: displayAuthorText(for: detail),
+                    query: authorSearchQuery(for: detail),
+                    fontSize: 16,
+                    color: XiangseStyle.accent,
+                    chevronSize: 11,
+                    chevronOpacity: 0.72
+                )
                 if let category = detail.category, !category.isEmpty {
                     Text(category)
                         .appFont(size: 13)
@@ -1717,6 +1776,57 @@ struct BookDetailView: View {
         actionTipAllowsCatalogRecovery = viewModel.hasTextCatalogFailure && message == viewModel.errorMessage
         actionTipMessage = message
         showActionTips = true
+    }
+
+    private func displayAuthorText(for detail: BookDetailModel) -> String {
+        let trimmed = (detail.author ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "未知作者" : trimmed
+    }
+
+    private func authorSearchQuery(for detail: BookDetailModel) -> String? {
+        guard authorSearchFactory != nil else { return nil }
+        return SearchBooksUseCase.searchableAuthorQuery(detail.author)
+    }
+
+    private func openAuthorSearch(_ author: String) {
+        guard activeAuthorSearch == nil, activeReader == nil, sourceSwitchPresentation == nil else { return }
+        activeAuthorSearch = AuthorSearchPresentation(author: author)
+    }
+
+    @ViewBuilder
+    private func authorNameView(
+        displayText: String,
+        query: String?,
+        fontSize: CGFloat,
+        weight: Font.Weight = .regular,
+        color: Color,
+        chevronSize: CGFloat,
+        chevronOpacity: Double
+    ) -> some View {
+        if let query {
+            Button {
+                openAuthorSearch(query)
+            } label: {
+                HStack(spacing: 3) {
+                    Text(displayText)
+                        .appFont(size: fontSize, weight: weight)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: chevronSize, weight: .semibold))
+                        .opacity(chevronOpacity)
+                }
+                .foregroundStyle(color)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(AppPressableButtonStyle())
+            .accessibilityLabel("搜索作者 \(query)")
+            .accessibilityIdentifier("detail.author.searchButton")
+        } else {
+            Text(displayText)
+                .appFont(size: fontSize, weight: weight)
+                .foregroundStyle(color)
+                .lineLimit(1)
+        }
     }
 
     private func presentAuthLoginForDetail(reason: String) {

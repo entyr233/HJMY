@@ -73,6 +73,15 @@ enum SearchResultFilterMode: String, CaseIterable, Identifiable, Codable {
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
         return SearchResultFilterMode(rawValue: trimmed ?? "") ?? .noFilter
     }
+
+    var usesXBSKeywordPrefilter: Bool {
+        switch self {
+        case .noFilter, .authorContains:
+            return false
+        case .containsKeyword, .exactMatch:
+            return true
+        }
+    }
 }
 
 struct SearchBooksResponse {
@@ -287,7 +296,7 @@ struct SearchBooksUseCase {
         )
         do {
             let (items, report) = try await withSearchSourceTimeout(seconds: perSourceTimeout) {
-                try await XBSSearchKeywordFilter.$isEnabled.withValue(resultFilter != .noFilter) {
+                try await XBSSearchKeywordFilter.$isEnabled.withValue(resultFilter.usesXBSKeywordPrefilter) {
                     try await runner.runSearch(source: storedSource.normalized, keyword: trimmed, page: max(page, 1))
                 }
             }
@@ -453,7 +462,7 @@ struct SearchBooksUseCase {
                         }
                         try Task.checkCancellation()
                         let success = try await withSearchSourceTimeout(seconds: timeout) {
-                            try await XBSSearchKeywordFilter.$isEnabled.withValue(resultFilter != .noFilter) {
+                            try await XBSSearchKeywordFilter.$isEnabled.withValue(resultFilter.usesXBSKeywordPrefilter) {
                                 try await runner.runSearch(source: stored.normalized, keyword: trimmed, page: searchPage)
                             }
                         }
@@ -700,6 +709,21 @@ struct SearchBooksUseCase {
 
     fileprivate static func authorSearchKey(_ text: String?) -> String {
         bookAuthorMatchText(text).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+    }
+
+    static func searchableAuthorQuery(_ rawAuthor: String?) -> String? {
+        guard let rawAuthor else { return nil }
+        let trimmed = rawAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let withoutPrefix = trimmed.replacingOccurrences(
+            of: #"^\s*作\s*者\s*[:：]\s*"#,
+            with: "",
+            options: .regularExpression
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !withoutPrefix.isEmpty, !SearchBookCoversUseCase.isUnknownAuthor(withoutPrefix) else {
+            return nil
+        }
+        return withoutPrefix
     }
 
     static func normalizeForCompare(_ text: String) -> String {

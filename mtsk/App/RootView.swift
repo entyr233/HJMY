@@ -2629,8 +2629,34 @@ struct RootView: View {
                 comicProgressRepository: container.comicReadingProgressRepository
             ),
             autoPresentSourceSwitch: autoPresentSourceSwitch,
-            onSourceSwitchCompleted: onSourceSwitchCompleted
+            onSourceSwitchCompleted: onSourceSwitchCompleted,
+            authorSearchFactory: { author in
+                AnyView(makeAuthorSearchView(author: author))
+            }
         )
+    }
+
+    private func makeAuthorSearchView(author: String) -> some View {
+        StableViewModelHost {
+            let vm = SearchViewModel(
+                searchBooksUseCase: container.searchBooksUseCase,
+                fetchSearchHistoryUseCase: container.fetchSearchHistoryUseCase,
+                saveSearchHistoryUseCase: container.saveSearchHistoryUseCase,
+                logger: container.logger,
+                sessionMode: .temporaryAuthor
+            )
+            vm.updateBookshelfKeys(from: bookshelfViewModel.books)
+            return vm
+        } content: { vm in
+            SearchView(
+                viewModel: vm,
+                initialQuery: author,
+                detailFactory: { makeBookDetailView($0) }
+            )
+            .onReceive(bookshelfViewModel.$books) { books in
+                vm.updateBookshelfKeys(from: books)
+            }
+        }
     }
 
     private func makeBookDetailView(
@@ -3093,7 +3119,7 @@ struct RootView: View {
 /// 目的地的 view model 只在首次出现时创建一次。父视图每次刷新都会重新求值导航目的地，
 /// 直接在闭包里 make 会反复构造：文字阅读每次都要按缓存目录重新定位章节；
 /// 有声书页面用 @ObservedObject 持有，会被换成一个没在播放的新播放器。
-private struct StableViewModelHost<Model: ObservableObject, Content: View>: View {
+struct StableViewModelHost<Model: ObservableObject, Content: View>: View {
     @StateObject private var model: Model
     private let content: (Model) -> Content
 

@@ -48,6 +48,11 @@ enum SearchEmptySuggestion: Equatable, Identifiable {
 
 @MainActor
 final class SearchViewModel: ObservableObject {
+    enum SessionMode: Equatable {
+        case standard
+        case temporaryAuthor
+    }
+
     @Published var keyword = ""
     @Published var scope: SearchScope = .all
     @Published var sourceTypeFilter: SearchSourceTypeFilter = .all
@@ -121,6 +126,8 @@ final class SearchViewModel: ObservableObject {
     private let saveSearchHistoryUseCase: SaveSearchHistoryUseCase
     private let userDefaults: UserDefaults
     private let logger: AppLogger
+    private let sessionMode: SessionMode
+    private var persistsFilterPreferences: Bool { sessionMode == .standard }
     private var currentPage = 1
     // Progress and final responses are snapshots of one page, not the whole session.
     private var rawItemsByPage: [Int: [SearchBookItem]] = [:]
@@ -154,20 +161,29 @@ final class SearchViewModel: ObservableObject {
         fetchSearchHistoryUseCase: FetchSearchHistoryUseCase,
         saveSearchHistoryUseCase: SaveSearchHistoryUseCase,
         userDefaults: UserDefaults = .standard,
-        logger: AppLogger
+        logger: AppLogger,
+        sessionMode: SessionMode = .standard
     ) {
         self.searchBooksUseCase = searchBooksUseCase
         self.fetchSearchHistoryUseCase = fetchSearchHistoryUseCase
         self.saveSearchHistoryUseCase = saveSearchHistoryUseCase
         self.userDefaults = userDefaults
         self.logger = logger
-        sourceTypeFilter = SearchSourceTypeFilter.fromPersistedValue(
-            userDefaults.string(forKey: StorageKey.sourceTypeFilter)
-        )
-        resultFilterMode = SearchResultFilterMode.fromPersistedValue(
-            userDefaults.string(forKey: StorageKey.resultFilterMode)
-        )
-        scope = sourceTypeFilter == .all ? .all : .type(sourceTypeFilter)
+        self.sessionMode = sessionMode
+        switch sessionMode {
+        case .standard:
+            sourceTypeFilter = SearchSourceTypeFilter.fromPersistedValue(
+                userDefaults.string(forKey: StorageKey.sourceTypeFilter)
+            )
+            resultFilterMode = SearchResultFilterMode.fromPersistedValue(
+                userDefaults.string(forKey: StorageKey.resultFilterMode)
+            )
+            scope = sourceTypeFilter == .all ? .all : .type(sourceTypeFilter)
+        case .temporaryAuthor:
+            sourceTypeFilter = .all
+            resultFilterMode = .authorContains
+            scope = .all
+        }
         updateSessionState()
     }
 
@@ -373,7 +389,9 @@ final class SearchViewModel: ObservableObject {
 
     func setSourceTypeFilter(_ filter: SearchSourceTypeFilter) {
         sourceTypeFilter = filter
-        userDefaults.set(filter.rawValue, forKey: StorageKey.sourceTypeFilter)
+        if persistsFilterPreferences {
+            userDefaults.set(filter.rawValue, forKey: StorageKey.sourceTypeFilter)
+        }
         if filter == .all {
             scope = .all
         } else {
@@ -384,12 +402,15 @@ final class SearchViewModel: ObservableObject {
 
     func setResultFilterMode(_ mode: SearchResultFilterMode) {
         resultFilterMode = mode
-        userDefaults.set(mode.rawValue, forKey: StorageKey.resultFilterMode)
+        if persistsFilterPreferences {
+            userDefaults.set(mode.rawValue, forKey: StorageKey.resultFilterMode)
+        }
         updateSessionState()
     }
 
     @discardableResult
     func refreshSourceTypeFilterPreference() -> Bool {
+        guard persistsFilterPreferences else { return false }
         let preferredFilter = SearchSourceTypeFilter.fromPersistedValue(
             userDefaults.string(forKey: StorageKey.sourceTypeFilter)
         )
@@ -407,6 +428,7 @@ final class SearchViewModel: ObservableObject {
 
     @discardableResult
     func refreshResultFilterModePreference() -> Bool {
+        guard persistsFilterPreferences else { return false }
         let preferredMode = SearchResultFilterMode.fromPersistedValue(
             userDefaults.string(forKey: StorageKey.resultFilterMode)
         )
@@ -431,12 +453,16 @@ final class SearchViewModel: ObservableObject {
             preferredSourceName = sourceName
         case .type(let filter):
             sourceTypeFilter = filter
-            userDefaults.set(filter.rawValue, forKey: StorageKey.sourceTypeFilter)
+            if persistsFilterPreferences {
+                userDefaults.set(filter.rawValue, forKey: StorageKey.sourceTypeFilter)
+            }
             preferredSourceAlias = nil
             preferredSourceName = nil
         case .all:
             sourceTypeFilter = .all
-            userDefaults.set(SearchSourceTypeFilter.all.rawValue, forKey: StorageKey.sourceTypeFilter)
+            if persistsFilterPreferences {
+                userDefaults.set(SearchSourceTypeFilter.all.rawValue, forKey: StorageKey.sourceTypeFilter)
+            }
             preferredSourceAlias = nil
             preferredSourceName = nil
         case .group:
@@ -465,11 +491,13 @@ final class SearchViewModel: ObservableObject {
         cancelSearch()
         if let source {
             setScope(.single(sourceID: source.alias, sourceName: source.source.sourceName))
-        } else {
+        } else if persistsFilterPreferences {
             let preferredFilter = SearchSourceTypeFilter.fromPersistedValue(
                 userDefaults.string(forKey: StorageKey.sourceTypeFilter)
             )
             setScope(preferredFilter == .all ? .all : .type(preferredFilter))
+        } else {
+            setScope(.all)
         }
         refreshFilterPreferences()
         clearTransientSearchState()
