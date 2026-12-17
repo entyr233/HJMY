@@ -142,16 +142,82 @@ final class ReaderBrightnessControllerTests: XCTestCase {
         center.post(name: testNotification, object: nil)
         XCTAssertEqual(coordinator.displayedBrightness, 0.32, accuracy: 0.0001)
 
-        // 3. 回声超过有效期（>0.6s）后，即使是相同值通知也视为外部调节
+        // 3. 回声超过有效期（>0.6s）后，屏幕仍停留在当前手动写入值 0.40 的延迟通知不得清掉覆盖态；
+        //    直到真实外部调节到不同亮度（0.55）才交由控制中心接管
         coordinator.setManualBrightness(0.40)
         uptime += 1.0
         screen.brightness = 0.40
         center.post(name: testNotification, object: nil)
         XCTAssertEqual(coordinator.displayedBrightness, 0.40, accuracy: 0.0001)
 
+        screen.brightness = 0.55
+        center.post(name: testNotification, object: nil)
+        XCTAssertEqual(coordinator.displayedBrightness, 0.55, accuracy: 0.0001)
+
         coordinator.deactivate(sessionID: onlineSession)
         // 已被控制中心接管，退出不写回旧值
-        XCTAssertEqual(screen.brightness, 0.40, accuracy: 0.0001)
+        XCTAssertEqual(screen.brightness, 0.55, accuracy: 0.0001)
+    }
+
+    func testDuplicateAndDelayedDragNotificationsPreserveExternalBrightnessRestoration() throws {
+        let (defaults, suiteName) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 1. 边界用例：系统亮度 0.8，阅读器手动设到 0.2 后连续收到两条 0.2 通知，退出仍应恢复 0.8
+        ReaderBrightnessPreferences.setFollowsSystem(false, defaults: defaults)
+        ReaderBrightnessPreferences.setManualBrightness(0.20, defaults: defaults)
+
+        let screen = MockReaderBrightnessScreen(brightness: 0.80)
+        let center = NotificationCenter()
+        var uptime: TimeInterval = 3_000.0
+        let coordinator = makeCoordinator(defaults: defaults, screen: screen, center: center) {
+            uptime
+        }
+        let session = UUID()
+
+        coordinator.activate(sessionID: session, scenePhase: .active)
+        XCTAssertEqual(screen.brightness, 0.20, accuracy: 0.0001)
+
+        uptime += 0.05
+        screen.brightness = 0.20
+        center.post(name: testNotification, object: nil)
+        uptime += 0.05
+        center.post(name: testNotification, object: nil)
+        XCTAssertEqual(coordinator.displayedBrightness, 0.20, accuracy: 0.0001)
+
+        // 2. 连续拖动（0.6 -> 0.4 -> 0.2）并在窗口内外延迟收到多条停留在 0.2 的通知，仍应保留外部亮度 0.8
+        for target in [0.60, 0.40, 0.20] {
+            coordinator.setManualBrightness(target)
+        }
+        XCTAssertEqual(coordinator.displayedBrightness, 0.20, accuracy: 0.0001)
+
+        uptime += 0.1
+        screen.brightness = 0.20
+        center.post(name: testNotification, object: nil)
+        uptime += 1.0
+        center.post(name: testNotification, object: nil)
+        XCTAssertEqual(coordinator.displayedBrightness, 0.20, accuracy: 0.0001)
+
+        coordinator.deactivate(sessionID: session)
+        XCTAssertEqual(screen.brightness, 0.80, accuracy: 0.0001)
+
+        // 3. 对照：真实外部调节到不同值（0.55）时仍应接管并在退出后保留该值
+        let controlSession = UUID()
+        screen.brightness = 0.80
+        coordinator.activate(sessionID: controlSession, scenePhase: .active)
+        XCTAssertEqual(screen.brightness, 0.20, accuracy: 0.0001)
+
+        uptime += 0.1
+        screen.brightness = 0.20
+        center.post(name: testNotification, object: nil)
+
+        uptime += 0.1
+        screen.brightness = 0.55
+        center.post(name: testNotification, object: nil)
+        XCTAssertEqual(coordinator.displayedBrightness, 0.55, accuracy: 0.0001)
+
+        coordinator.deactivate(sessionID: controlSession)
+        XCTAssertEqual(screen.brightness, 0.55, accuracy: 0.0001)
     }
 
     func testBackgroundBrightnessNotificationPreservesSuspendedManualOverride() throws {

@@ -346,11 +346,20 @@ final class ReaderBrightnessCoordinator: ObservableObject {
             if now() > pending.expiresAt {
                 pendingAppWrite = nil
             } else if abs(pending.value - current) <= Self.echoTolerance {
-                pendingAppWrite = nil
+                // 同一回声窗口内可能连续到达多条相同值通知，保留窗口直至过期或外部值变化。
                 return
             } else {
                 pendingAppWrite = nil
             }
+        }
+
+        if !followsSystemBrightness,
+           isOverridingScreenBrightness,
+           hasForegroundSession,
+           !didSuspendOverrideForBackground,
+           abs(displayedBrightness - current) <= Self.echoTolerance {
+            // 连续拖动后的延迟通知若仍停留在当前手动亮度上，不视作用户外部调节。
+            return
         }
 
         displayedBrightness = current
