@@ -318,8 +318,9 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         assertInheritedLegacyGlobals(store, expectedTitleLeft: 32, expectedLeft: 12, expectedRight: 16)
 
         store.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-global-only", systemIsDark: true))
-        XCTAssertEqual(store.fontSize, 23)
-        assertInheritedLegacyGlobals(store, expectedTitleLeft: 40, expectedLeft: 18, expectedRight: 30)
+        // Day/night share unified layout (day.layout); only background theme differs.
+        XCTAssertEqual(store.fontSize, 21)
+        assertInheritedLegacyGlobals(store, expectedTitleLeft: 32, expectedLeft: 12, expectedRight: 16)
 
         // Book day & book night
         store.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-legacy", systemIsDark: false))
@@ -327,8 +328,8 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         assertInheritedLegacyGlobals(store, expectedTitleLeft: 44, expectedLeft: 10, expectedRight: 14)
 
         store.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-legacy", systemIsDark: true))
-        XCTAssertEqual(store.fontSize, 27)
-        assertInheritedLegacyGlobals(store, expectedTitleLeft: 48, expectedLeft: 16, expectedRight: 20)
+        XCTAssertEqual(store.fontSize, 25)
+        assertInheritedLegacyGlobals(store, expectedTitleLeft: 44, expectedLeft: 10, expectedRight: 14)
 
         // 2. Explicit false / 0 saved in a newer variant JSON must NEVER be overwritten by legacy true / 16 / 1 globals.
         let explicitZeroNewVariantJSON = """
@@ -404,7 +405,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         let reloaded = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
         reloaded.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-legacy", systemIsDark: true))
         XCTAssertEqual(reloaded.fontSize, 29)
-        assertInheritedLegacyGlobals(reloaded, expectedTitleLeft: 48, expectedLeft: 16, expectedRight: 20)
+        assertInheritedLegacyGlobals(reloaded, expectedTitleLeft: 44, expectedLeft: 10, expectedRight: 14)
 
         // 4. Backup restore ordering: reader.globalAppearance (sorted before tr_show*) + legacy globals applied together.
         let restoreSuite = "ReaderUnifiedTypographyTests.legacyBackupRestore.\(UUID().uuidString)"
@@ -427,9 +428,9 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         let validatedRecords = try BackupPackage.validatedSettings(backupRecords)
         try MeViewModel.applyBackupSettings(validatedRecords, userDefaults: restoreDefaults)
 
-        // Live store observing reload notifications receives backfilled global night immediately.
-        XCTAssertEqual(liveStore.fontSize, 23)
-        assertInheritedLegacyGlobals(liveStore, expectedTitleLeft: 40, expectedLeft: 18, expectedRight: 30)
+        // Live store observing reload notifications receives backfilled global unified layout immediately.
+        XCTAssertEqual(liveStore.fontSize, 21)
+        assertInheritedLegacyGlobals(liveStore, expectedTitleLeft: 32, expectedLeft: 12, expectedRight: 16)
 
         // Fresh store also reads backfilled global day & night cleanly.
         let freshAfterRestore = ReaderPreferencesStore(defaults: restoreDefaults, premiumGate: nil)
