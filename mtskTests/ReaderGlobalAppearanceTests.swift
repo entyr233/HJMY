@@ -297,10 +297,10 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
     }
 
     func testDayAndNightShareUnifiedLayoutUsingDayAsCanonical() throws {
-        var dayLayout = ReaderLayoutPreferences()
+        var dayLayout = ReaderLayoutPreferences(snapshot: ReaderLayoutSnapshot(), fontName: "", layoutPresetID: "default1")
         dayLayout.fontSize = 22
         dayLayout.lineSpacing = 10
-        var nightLayout = ReaderLayoutPreferences()
+        var nightLayout = ReaderLayoutPreferences(snapshot: ReaderLayoutSnapshot(), fontName: "", layoutPresetID: "default1")
         nightLayout.fontSize = 30
         nightLayout.lineSpacing = 16
 
