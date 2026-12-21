@@ -74,18 +74,10 @@ struct CloudBackupPage: View {
             triggerWebDAVAutoSyncOnceIfNeeded()
         }
         .onChangeCompat(of: webDAVEndpoint) { endpoint in
-            if webDAVCredentialState.handleEndpointChange(endpoint, username: webDAVUsername),
-               !viewModel.isVerifiedScopeMatching(endpoint: endpoint, username: webDAVUsername) {
-                viewModel.clearWebDAVRemoteState()
-            }
-            WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
+            handleWebDAVTargetFieldChange(endpoint: endpoint, username: webDAVUsername, isEndpoint: true)
         }
         .onChangeCompat(of: webDAVUsername) { username in
-            if webDAVCredentialState.handleUsernameChange(username, endpoint: webDAVEndpoint),
-               !viewModel.isVerifiedScopeMatching(endpoint: webDAVEndpoint, username: username) {
-                viewModel.clearWebDAVRemoteState()
-            }
-            WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
+            handleWebDAVTargetFieldChange(endpoint: webDAVEndpoint, username: username, isEndpoint: false)
         }
         .onChangeCompat(of: webDAVAutoSync) { _ in
             webDAVCredentialState.handleAutoSyncToggle()
@@ -108,14 +100,16 @@ struct CloudBackupPage: View {
             )
         }
         .sheet(isPresented: $isRestorePickerPresented) {
-            BackupDocumentPicker(
-                onPick: { url in
+            LocalDocumentImportPicker(
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: false,
+                onPick: { result in
                     isRestorePickerPresented = false
-                    Task { await inspectPickedBackup(url) }
+                    if case .success(let urls) = result, let url = urls.first {
+                        Task { await inspectPickedBackup(url) }
+                    }
                 },
-                onCancel: {
-                    isRestorePickerPresented = false
-                }
+                onCancel: { isRestorePickerPresented = false }
             )
         }
         .sheet(item: $preparedRestore, onDismiss: {
@@ -147,13 +141,7 @@ struct CloudBackupPage: View {
                 }
             }
         }
-        .overlay {
-            if isInspectingRestoreFile {
-                ProgressView("正在校验备份文件…")
-                    .padding(AppSpacing.standard)
-                    .appBlurBackground(in: RoundedRectangle(cornerRadius: 14))
-            }
-        }
+        .backupBusyOverlay(isInspectingRestoreFile ? String(localized: "正在校验备份文件…") : nil)
         .alert(
             restoreReportAlert?.headline ?? "",
             isPresented: Binding(
@@ -285,14 +273,9 @@ struct CloudBackupPage: View {
     private var iCloudSummaryText: String {
         let controller = container.iCloudBackupController
         let store = controller.store
-        let modeText: String = {
-            guard iCloudAutomatic else { return String(localized: "手动") }
-            switch iCloudIntervalHours {
-            case 6: return String(localized: "每 6 小时")
-            case 72: return String(localized: "每 3 天")
-            default: return String(localized: "每天")
-            }
-        }()
+        let modeText: String = iCloudAutomatic
+            ? BackupIntervalFormatter.iCloudLabel(forHours: iCloudIntervalHours)
+            : String(localized: "手动")
         if let latest = store.records.first {
             if latest.uploadError != nil {
                 return String(localized: "\(modeText) · 上传失败")
@@ -335,6 +318,16 @@ struct CloudBackupPage: View {
     }
 
     // MARK: - 凭据、自动触发与本地恢复校验
+
+    private func handleWebDAVTargetFieldChange(endpoint: String, username: String, isEndpoint: Bool) {
+        let changed = isEndpoint
+            ? webDAVCredentialState.handleEndpointChange(endpoint, username: username)
+            : webDAVCredentialState.handleUsernameChange(username, endpoint: endpoint)
+        if changed, !viewModel.isVerifiedScopeMatching(endpoint: endpoint, username: username) {
+            viewModel.clearWebDAVRemoteState()
+        }
+        WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
+    }
 
     private func loadCredentialsIfNeeded() {
         webDAVCredentialState.loadInitial(

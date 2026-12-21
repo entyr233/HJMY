@@ -1443,8 +1443,24 @@ struct WebDAVServerDraftState: Equatable, Sendable {
     }
 }
 
-/// 统一规范化 WebDAV 连接作用域（含匿名连接），并在切换服务器目录或账号时强制暂停自动上传。
+extension Notification.Name {
+    static let webDAVConnectionTargetDidChange = Notification.Name("mtsk.webdav.connectionTargetDidChange")
+}
+
+/// 统一规范化 WebDAV 连接作用域（含匿名连接），并在切换服务器目录或账号时强制暂停自动上传、清理旧调度时间与通知远端状态失效。
 enum WebDAVConnectionChangeGuard {
+    struct ConnectionChangeResult: Equatable, Sendable {
+        let targetChanged: Bool
+        let didPauseAutoSync: Bool
+        let didChangeSchedule: Bool
+        let previousEndpoint: String
+        let previousUsername: String
+        let previousAutoSync: Bool?
+        let previousLastAutoSyncAt: Double?
+        let previousScopeKey: String
+        let newScopeKey: String
+    }
+
     static func normalizedScopeKey(endpoint: String, username: String) -> String {
         let canonicalDirectory = WebDAVBackupClient.canonicalDirectoryURLString(from: endpoint)
             ?? endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1462,17 +1478,11 @@ enum WebDAVConnectionChangeGuard {
             != normalizedScopeKey(endpoint: newEndpoint, username: newUsername)
     }
 
-    /// 应用新的 WebDAV 连接设置：缺失字段（`nil`）保留本机现值；当目录或账号实质变更时，
-    /// 先记录旧凭据范围、关闭自动上传并清除上次自动同步时间。
-    /// 仅修改同步间隔或等价地址不会误停自动上传。
-    /// - Returns: 是否因连接目标变更而暂停了自动上传。
-    @discardableResult
-    static func applyConnectionChange(
+    static func evaluate(
         endpoint: String? = nil,
         username: String? = nil,
-        intervalHours: Int? = nil,
         in defaults: UserDefaults
-    ) -> Bool {
+    ) -> (currentEndpoint: String, currentUsername: String, resolvedEndpoint: String, resolvedUsername: String, targetChanged: Bool) {
         let currentEndpoint = defaults.string(forKey: "webdav.endpoint") ?? ""
         let currentUsername = defaults.string(forKey: "webdav.username") ?? ""
         let resolvedEndpoint = endpoint ?? currentEndpoint
@@ -1483,15 +1493,55 @@ enum WebDAVConnectionChangeGuard {
             newEndpoint: resolvedEndpoint,
             newUsername: resolvedUsername
         )
-        var didPauseAutoSync = false
-        if targetChanged {
+        return (currentEndpoint, currentUsername, resolvedEndpoint, resolvedUsername, targetChanged)
+    }
+
+    /// 唯一写入顺序：
+    /// 1. 保留旧凭据作用域；
+    /// 2. 若目录或账号实质变化：先暂停自动上传、清理 `webdav.lastAutoSyncAt`，并阻止同包 `incomingAutoSync` 重新开启；
+    /// 3. 再写入新连接字段（缺省 `nil` 保留现值）；
+    /// 4. 实质变化时广播 `.webDAVConnectionTargetDidChange` 使远端列表/预览失效；
+    /// 5. 按需刷新后台调度。
+    @discardableResult
+    static func applyConnectionChange(
+        endpoint: String? = nil,
+        username: String? = nil,
+        intervalHours: Int? = nil,
+        restoreStrategy: String? = nil,
+        incomingAutoSync: Bool? = nil,
+        writeFalseAutoSyncWhenUnset: Bool = false,
+        in defaults: UserDefaults,
+        postTargetChangeNotification: Bool = true,
+        scheduleWhenStandard: Bool = true
+    ) -> ConnectionChangeResult {
+        let plan = evaluate(endpoint: endpoint, username: username, in: defaults)
+        let previousAutoSync = defaults.object(forKey: "webdav.autoSync") as? Bool
+        let previousLastAutoSyncAt = defaults.object(forKey: "webdav.lastAutoSyncAt") as? Double
+        let previousScopeKey = normalizedScopeKey(endpoint: plan.currentEndpoint, username: plan.currentUsername)
+        let newScopeKey = normalizedScopeKey(endpoint: plan.resolvedEndpoint, username: plan.resolvedUsername)
+        let isTouchingAccount = endpoint != nil || username != nil
+
+        if isTouchingAccount || plan.targetChanged {
             WebDAVCredentialStore.rememberLegacyScope(in: defaults)
-            if defaults.bool(forKey: "webdav.autoSync") {
+        }
+
+        var didPauseAutoSync = false
+        var didChangeSchedule = false
+
+        if plan.targetChanged {
+            if previousAutoSync == true {
                 defaults.set(false, forKey: "webdav.autoSync")
                 didPauseAutoSync = true
+                didChangeSchedule = true
+            } else if writeFalseAutoSyncWhenUnset && previousAutoSync != false {
+                defaults.set(false, forKey: "webdav.autoSync")
+                didChangeSchedule = true
             }
-            defaults.removeObject(forKey: "webdav.lastAutoSyncAt")
+            if previousLastAutoSyncAt != nil {
+                defaults.removeObject(forKey: "webdav.lastAutoSyncAt")
+            }
         }
+
         if let endpoint {
             defaults.set(endpoint, forKey: "webdav.endpoint")
         }
@@ -1499,9 +1549,46 @@ enum WebDAVConnectionChangeGuard {
             defaults.set(username, forKey: "webdav.username")
         }
         if let intervalHours {
-            defaults.set(min(168, max(1, intervalHours)), forKey: "webdav.autoSyncIntervalHours")
+            let clamped = min(168, max(1, intervalHours))
+            if defaults.object(forKey: "webdav.autoSyncIntervalHours") as? Int != clamped {
+                didChangeSchedule = true
+            }
+            defaults.set(clamped, forKey: "webdav.autoSyncIntervalHours")
         }
-        return didPauseAutoSync
+        if let restoreStrategy, BackupRestoreMergeStrategy(rawValue: restoreStrategy) != nil {
+            defaults.set(restoreStrategy, forKey: "webdav.restoreStrategy")
+        }
+        if !plan.targetChanged, let incomingAutoSync {
+            if previousAutoSync != incomingAutoSync {
+                didChangeSchedule = true
+            }
+            defaults.set(incomingAutoSync, forKey: "webdav.autoSync")
+        }
+
+        if plan.targetChanged && postTargetChangeNotification {
+            NotificationCenter.default.post(
+                name: .webDAVConnectionTargetDidChange,
+                object: nil,
+                userInfo: ["defaults": defaults, "scopeKey": newScopeKey]
+            )
+        }
+        if scheduleWhenStandard && defaults === UserDefaults.standard && (plan.targetChanged || didChangeSchedule) {
+            Task { @MainActor in
+                WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
+            }
+        }
+
+        return ConnectionChangeResult(
+            targetChanged: plan.targetChanged,
+            didPauseAutoSync: didPauseAutoSync,
+            didChangeSchedule: didChangeSchedule,
+            previousEndpoint: plan.currentEndpoint,
+            previousUsername: plan.currentUsername,
+            previousAutoSync: previousAutoSync,
+            previousLastAutoSyncAt: previousLastAutoSyncAt,
+            previousScopeKey: previousScopeKey,
+            newScopeKey: newScopeKey
+        )
     }
 }
 

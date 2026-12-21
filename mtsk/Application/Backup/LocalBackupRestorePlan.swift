@@ -11,10 +11,13 @@ import Foundation
 
 /// 三种备份来源经格式适配后的统一只读载荷。
 struct NormalizedLocalBackupData: Sendable {
-    let payload: LocalBackupArchivePayload
-    let searchHistoryMode: LocalBackupSearchHistoryRestoreMode
-    let legacyBookmarksArray: [String]?
-    let isLegacyFormat: Bool
+    var payload: LocalBackupArchivePayload
+    var searchHistoryMode: LocalBackupSearchHistoryRestoreMode = .none
+    var legacyBookmarksArray: [String]?
+    var isLegacyFormat = false
+    var sourcesValidated = false
+    var rssSubscriptionCount: Int?
+    var rssArticleCount: Int?
 
     /// 可选资产解析：`.mtskarchive` 从解压目录取文件；旧版 ZIP 从暂存目录取原文件或封面。
     func resolveAssetURL(
@@ -39,6 +42,24 @@ struct NormalizedLocalBackupData: Sendable {
 }
 
 enum LocalBackupRestorePlanBuilder {
+    /// 普通设置模块单一映射表（同时驱动旧包适配、校验、导出清单与恢复写入）。
+    struct OrdinarySettingModuleSpec {
+        let id: LocalBackupItemID
+        let keyPath: WritableKeyPath<LocalBackupArchivePayload, [BackupSettingRecord]?>
+        var label: String { id.title }
+        let emptyReason: String
+
+        var allowedKeys: Set<String> { LocalBackupSettingPartition.settingKeys(for: id) }
+    }
+
+    static let ordinarySettingModules: [OrdinarySettingModuleSpec] = [
+        .init(id: .pageTurnAndGestures, keyPath: \.pageTurnAndGesturesSettings, emptyReason: String(localized: "当前未调整翻页与手势")),
+        .init(id: .comicAndAppearanceSettings, keyPath: \.comicAndAppearanceSettings, emptyReason: String(localized: "当前未调整外观与漫画设置")),
+        .init(id: .bookshelfAndHomeSettings, keyPath: \.bookshelfAndHomeSettings, emptyReason: String(localized: "当前未调整书架与首页设置")),
+        .init(id: .searchSettings, keyPath: \.searchSettings, emptyReason: String(localized: "当前未调整搜索设置")),
+        .init(id: .speechSettings, keyPath: \.speechSettings, emptyReason: String(localized: "当前未调整听书设置"))
+    ]
+
     /// 判断阅读进度条目是否包含真实章节、偏移或有效定位（排除 SQLite 为占位行补齐的全零 `ReaderLocator`）。
     static func hasMeaningfulReadingProgress(_ entry: ReadingProgressEntry) -> Bool {
         if !entry.chapterURL.isEmpty || !entry.chapterTitle.isEmpty || entry.offset > 0 {
@@ -102,31 +123,14 @@ enum LocalBackupRestorePlanBuilder {
 
         if !shelfEntries.isEmpty || !(package.bookData?.bookExtras.isEmpty ?? true)
             || settingsByKey[LocalBackupSettingPartition.bookReadingModeOverrideKey] != nil {
-            let onlineBooks = shelfEntries.map {
-                BackupShelfBookRecord(
-                    bookID: $0.bookID,
-                    bookTitle: $0.bookTitle,
-                    author: $0.author,
-                    coverURL: $0.coverURL,
-                    createdAt: $0.createdAt,
-                    updatedAt: $0.updatedAt
-                )
-            }
-            let extras = (package.bookData?.bookExtras ?? []).map {
-                BackupShelfBookExtraRecord(
-                    bookID: $0.bookID,
-                    customCover: $0.customCover,
-                    customIntro: $0.customIntro,
-                    stopUpdate: $0.stopUpdate,
-                    totalChapterNum: $0.totalChapterNum,
-                    lastCheckTime: $0.lastCheckTime,
-                    customTag: $0.customTag,
-                    extraJSON: $0.extraJSON
-                )
-            }
+            let onlineBooks = shelfEntries.map(BackupShelfBookRecord.init)
+            let shelfBookIDs = Set(shelfEntries.map(\.bookID))
+            let scopedExtras = shelfEntries.isEmpty
+                ? (package.bookData?.bookExtras ?? [])
+                : (package.bookData?.bookExtras ?? []).filter { shelfBookIDs.contains($0.bookID) }
             payload.bookshelf = BackupBookshelfPayload(
                 onlineBooks: onlineBooks,
-                onlineExtras: extras,
+                onlineExtras: scopedExtras.map { BackupShelfBookExtraRecord($0, cover: $0.customCover) },
                 readingModeOverrideJSON: settingsByKey[LocalBackupSettingPartition.bookReadingModeOverrideKey]?.value,
                 localMetadata: []
             )
@@ -147,22 +151,7 @@ enum LocalBackupRestorePlanBuilder {
         }
 
         // 旧包进度和历史分离：只有真正带章节/偏移/定位的条目才归入进度。
-        let onlineProgress = package.readingProgress.compactMap { entry -> BackupOnlineProgressRecord? in
-            let hasProgress = hasMeaningfulReadingProgress(entry)
-            guard hasProgress else { return nil }
-            return BackupOnlineProgressRecord(
-                bookID: entry.bookID,
-                bookTitle: entry.bookTitle,
-                author: entry.author,
-                coverURL: entry.coverURL,
-                chapterURL: entry.chapterURL,
-                chapterTitle: entry.chapterTitle,
-                offset: entry.offset,
-                createdAt: entry.createdAt,
-                updatedAt: entry.updatedAt,
-                locator: entry.locator
-            )
-        }
+        let onlineProgress = package.readingProgress.compactMap(BackupOnlineProgressRecord.init)
         let comicProgress = package.bookData?.comicProgress ?? []
         if !onlineProgress.isEmpty || !comicProgress.isEmpty {
             payload.readingProgress = BackupReadingProgressPayload(
@@ -174,16 +163,7 @@ enum LocalBackupRestorePlanBuilder {
 
         // 阅读历史仅保留展示信息与时间，不夹带章节/偏移/定位。
         if !historyEntries.isEmpty {
-            payload.readingHistory = historyEntries.map {
-                BackupReadingHistoryRecord(
-                    bookID: $0.bookID,
-                    bookTitle: $0.bookTitle,
-                    author: $0.author,
-                    coverURL: $0.coverURL,
-                    createdAt: $0.createdAt,
-                    updatedAt: $0.updatedAt
-                )
-            }
+            payload.readingHistory = historyEntries.map(BackupShelfBookRecord.init)
         }
 
         let allBookmarks = (package.bookData?.bookmarks ?? []) + (package.localBookBookmarks ?? [])
@@ -256,19 +236,16 @@ enum LocalBackupRestorePlanBuilder {
             payload.rssArticles = BackupRSSArticlesPayload(articlesJSON: articlesJSON)
         }
 
-        let pageTurn = package.settings.filter { LocalBackupSettingPartition.pageTurnAndGestureKeys.contains($0.key) }
-        if !pageTurn.isEmpty { payload.pageTurnAndGesturesSettings = pageTurn }
-        let comicAppearance = package.settings.filter { LocalBackupSettingPartition.comicAndAppearanceSettingKeys.contains($0.key) }
-        if !comicAppearance.isEmpty { payload.comicAndAppearanceSettings = comicAppearance }
-        let bookshelfHome = package.settings.filter { LocalBackupSettingPartition.bookshelfAndHomeSettingKeys.contains($0.key) }
-        if !bookshelfHome.isEmpty { payload.bookshelfAndHomeSettings = bookshelfHome }
-        let search = package.settings.filter { LocalBackupSettingPartition.searchSettingKeys.contains($0.key) }
-        if !search.isEmpty { payload.searchSettings = search }
-        let speech = package.settings.filter {
-            LocalBackupSettingPartition.speechSettingKeys.contains($0.key)
-                && !LocalBackupSettingPartition.excludedSensitiveOrTransientKeys.contains($0.key)
+        for spec in ordinarySettingModules {
+            let allowed = spec.allowedKeys
+            let matched = package.settings.filter {
+                allowed.contains($0.key)
+                    && !LocalBackupSettingPartition.excludedSensitiveOrTransientKeys.contains($0.key)
+            }
+            if !matched.isEmpty {
+                payload[keyPath: spec.keyPath] = matched
+            }
         }
-        if !speech.isEmpty { payload.speechSettings = speech }
 
         if settingsByKey["webdav.endpoint"] != nil
             || settingsByKey["webdav.username"] != nil
@@ -322,31 +299,11 @@ enum LocalBackupRestorePlanBuilder {
                 let name = URL(fileURLWithPath: path).lastPathComponent
                 return name.isEmpty ? nil : "books/\(book.id)/cover/\(name)"
             }
-            localMetadata.append(BackupLocalBookShelfMetadataRecord(
-                id: book.id,
-                title: book.title,
-                author: book.author,
-                tags: book.tags,
-                introduction: book.introduction,
-                txtChapterPattern: book.txtChapterPattern,
-                txtChapterTitleReplacement: book.txtChapterTitleReplacement,
-                fanjianMode: book.fanjianMode,
-                customCoverArchivePath: coverArchivePath
-            ))
+            localMetadata.append(BackupLocalBookShelfMetadataRecord(book, coverPath: coverArchivePath))
             if let groupID = book.groupID?.trimmingCharacters(in: .whitespacesAndNewlines), !groupID.isEmpty {
                 groupAssignments.append(BackupBookGroupAssignment(scope: .local, bookID: book.id, groupID: groupID))
             }
-            if book.lastReadAt != nil || book.chapterIndex > 0 || book.progression > 0 {
-                localProgress.append(BackupLocalProgressRecord(
-                    bookID: book.id,
-                    chapterIndex: book.chapterIndex,
-                    progression: book.progression,
-                    lastReadAt: book.lastReadAt,
-                    lastResourcePath: book.lastResourcePath,
-                    textOffset: book.textOffset,
-                    comicPageOffset: book.comicPageOffset
-                ))
-            }
+            if let progress = BackupLocalProgressRecord(book) { localProgress.append(progress) }
         }
 
         payload.localBookOriginals = originals
@@ -378,53 +335,71 @@ enum LocalBackupRestorePlanBuilder {
         )
     }
 
-    /// 在进入恢复预览前统一校验所有模块的结构、设置白名单、范围与业务约束。
-    static func validateBeforePreview(_ normalized: NormalizedLocalBackupData) throws {
-        let payload = normalized.payload
-        let rejectUnknown = !normalized.isLegacyFormat
+    /// 在进入恢复预览前完成一次规范化校验，并返回已规范化的载荷与预计算计数（避免下游重复校验和重复解码 RSS）。
+    static func validateAndNormalize(_ input: NormalizedLocalBackupData) throws -> NormalizedLocalBackupData {
+        var result = input
+        let rejectUnknown = !input.isLegacyFormat
 
-        if let sources = payload.sources, !sources.isEmpty {
-            _ = try BackupPackage.validatedSources(sources, environment: .current)
+        if let sources = result.payload.sources, !sources.isEmpty {
+            result.payload.sources = try BackupPackage.validatedSources(sources, environment: .current)
+            result.sourcesValidated = true
         }
-        let settingChecks: [([BackupSettingRecord]?, Set<String>)] = [
-            (payload.currentLayout?.settings, LocalBackupSettingPartition.currentLayoutKeys),
-            (payload.layoutPresetsSettings, LocalBackupSettingPartition.layoutPresetsKeys),
-            (payload.readingColors?.settings, LocalBackupSettingPartition.readingColorKeys),
-            (payload.pageTurnAndGesturesSettings, LocalBackupSettingPartition.pageTurnAndGestureKeys),
-            (payload.comicAndAppearanceSettings, LocalBackupSettingPartition.comicAndAppearanceSettingKeys),
-            (payload.bookshelfAndHomeSettings, LocalBackupSettingPartition.bookshelfAndHomeSettingKeys),
-            (payload.searchSettings, LocalBackupSettingPartition.searchSettingKeys),
-            (payload.speechSettings, LocalBackupSettingPartition.speechSettingKeys)
-        ]
-        for (records, allowed) in settingChecks {
-            if let records {
-                let validated = try LocalBackupSettingPartition.validateSettingRecords(
-                    records,
-                    allowedKeys: allowed,
-                    rejectUnknownKeys: rejectUnknown
-                )
-                for record in validated {
-                    if record.key == ReaderLayoutPresetStore.storageKey,
-                       !ReaderLayoutPresetStore.validateSerializedLibrary(record.value) {
-                        throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的个人排版方案库数据无效。"))
-                    }
-                    if record.key == ReaderTapZoneConfiguration.key,
-                       !ReaderTapZoneConfiguration.isValidRawValue(record.value) {
-                        throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的点击区域配置无效。"))
-                    }
-                    if record.key == BookshelfRowCustomizationStore.storageKey,
-                       !BookshelfRowCustomizationStore.isValidImportRecord(record.value) {
-                        throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的书架自定义配置无效。"))
-                    }
+
+        func validateRecords(_ records: [BackupSettingRecord], allowed: Set<String>) throws -> [BackupSettingRecord] {
+            let validated = try LocalBackupSettingPartition.validateSettingRecords(
+                records,
+                allowedKeys: allowed,
+                rejectUnknownKeys: rejectUnknown
+            )
+            for record in validated {
+                if record.key == ReaderLayoutPresetStore.storageKey,
+                   !ReaderLayoutPresetStore.validateSerializedLibrary(record.value) {
+                    throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的个人排版方案库数据无效。"))
+                }
+                if record.key == ReaderTapZoneConfiguration.key,
+                   !ReaderTapZoneConfiguration.isValidRawValue(record.value) {
+                    throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的点击区域配置无效。"))
+                }
+                if record.key == BookshelfRowCustomizationStore.storageKey,
+                   !BookshelfRowCustomizationStore.isValidImportRecord(record.value) {
+                    throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的书架自定义配置无效。"))
+                }
+            }
+            return validated
+        }
+
+        if var layout = result.payload.currentLayout {
+            layout.settings = try validateRecords(layout.settings, allowed: LocalBackupSettingPartition.currentLayoutKeys)
+            result.payload.currentLayout = layout
+        }
+        if let presets = result.payload.layoutPresetsSettings {
+            result.payload.layoutPresetsSettings = try validateRecords(presets, allowed: LocalBackupSettingPartition.layoutPresetsKeys)
+        }
+        if var colors = result.payload.readingColors {
+            colors.settings = try validateRecords(colors.settings, allowed: LocalBackupSettingPartition.readingColorKeys)
+            result.payload.readingColors = colors
+        }
+        for spec in ordinarySettingModules {
+            if let records = result.payload[keyPath: spec.keyPath] {
+                result.payload[keyPath: spec.keyPath] = try validateRecords(records, allowed: spec.allowedKeys)
+            }
+        }
+
+        if let onlineExtras = result.payload.bookshelf?.onlineExtras {
+            for extra in onlineExtras {
+                guard let coverPath = extra.customCoverArchivePath else { continue }
+                guard coverPath.hasPrefix("covers/online/"),
+                      LocalBackupArchiveWriter.isSafeArchivePath(coverPath) else {
+                    throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的在线书封面路径无效：\(coverPath)"))
                 }
             }
         }
-        if let overrideJSON = payload.bookshelf?.readingModeOverrideJSON,
+        if let overrideJSON = result.payload.bookshelf?.readingModeOverrideJSON,
            !overrideJSON.isEmpty,
            !BookReadingModeOverrideStore.isValidBackupJSON(overrideJSON) {
-            throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的单书阅读模式配置无效。"))
+            throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的书源阅读模式配置无效。"))
         }
-        if let dav = payload.webDAVConnection {
+        if let dav = result.payload.webDAVConnection {
             if let endpoint = dav.endpoint {
                 let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty, URL(string: trimmed) == nil {
@@ -437,18 +412,21 @@ enum LocalBackupRestorePlanBuilder {
         }
         let rssDecoder = JSONDecoder()
         rssDecoder.dateDecodingStrategy = .iso8601
-        if let subs = payload.rssSubscriptions {
+        if let subs = result.payload.rssSubscriptions {
             guard let data = subs.subscriptionsJSON.data(using: .utf8),
-                  (try? rssDecoder.decode([RSSSubscription].self, from: data)) != nil else {
+                  let decoded = try? rssDecoder.decode([RSSSubscription].self, from: data) else {
                 throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的 RSS 订阅数据已损坏。"))
             }
+            result.rssSubscriptionCount = decoded.count
         }
-        if let articles = payload.rssArticles {
+        if let articles = result.payload.rssArticles {
             guard let data = articles.articlesJSON.data(using: .utf8),
-                  (try? rssDecoder.decode([RSSArticleRecord].self, from: data)) != nil else {
+                  let decoded = try? rssDecoder.decode([RSSArticleRecord].self, from: data) else {
                 throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的 RSS 文章数据已损坏。"))
             }
+            result.rssArticleCount = decoded.count
         }
+        return result
     }
 
     // MARK: - 描述与影响预览（唯一规则源）
@@ -530,18 +508,16 @@ enum LocalBackupRestorePlanBuilder {
             ))
         }
         if let subs = payload.rssSubscriptions {
-            let count = decodeCount([RSSSubscription].self, from: subs.subscriptionsJSON)
+            let count = data.rssSubscriptionCount ?? decodeCount([RSSSubscription].self, from: subs.subscriptionsJSON)
             list.append(LocalBackupItemDescriptor(id: .rssSubscriptions, countText: count.map { String(localized: "\($0) 个") }))
         }
         if let articles = payload.rssArticles {
-            let count = decodeCount([RSSArticleRecord].self, from: articles.articlesJSON)
+            let count = data.rssArticleCount ?? decodeCount([RSSArticleRecord].self, from: articles.articlesJSON)
             list.append(LocalBackupItemDescriptor(id: .rssArticles, countText: count.map { String(localized: "\($0) 篇") }))
         }
-        if payload.pageTurnAndGesturesSettings != nil { list.append(LocalBackupItemDescriptor(id: .pageTurnAndGestures)) }
-        if payload.comicAndAppearanceSettings != nil { list.append(LocalBackupItemDescriptor(id: .comicAndAppearanceSettings)) }
-        if payload.bookshelfAndHomeSettings != nil { list.append(LocalBackupItemDescriptor(id: .bookshelfAndHomeSettings)) }
-        if payload.searchSettings != nil { list.append(LocalBackupItemDescriptor(id: .searchSettings)) }
-        if payload.speechSettings != nil { list.append(LocalBackupItemDescriptor(id: .speechSettings)) }
+        for spec in ordinarySettingModules where payload[keyPath: spec.keyPath] != nil {
+            list.append(LocalBackupItemDescriptor(id: spec.id))
+        }
         if payload.webDAVConnection != nil { list.append(LocalBackupItemDescriptor(id: .webDAVSettings)) }
         if let originals = payload.localBookOriginals {
             let bytes = originals.reduce(Int64(0)) { $0 + $1.bytes }
@@ -612,6 +588,21 @@ enum LocalBackupRestorePlanBuilder {
             ))
         }
 
+        if valid.contains(.bookshelf),
+           let overrideJSON = prepared.normalized.payload.bookshelf?.readingModeOverrideJSON,
+           let preview = BookReadingModeOverrideStore.previewMergeBackupJSON(overrideJSON, in: userDefaults),
+           preview.hasIncomingEntries {
+            var detail = String(localized: "会涉及书源阅读模式偏好：预计合并 \(preview.mergedCount) 项，未涉及书源与旧版单书键保持不变。")
+            if !preview.conflicts.isEmpty {
+                detail += String(localized: "另有 \(preview.conflicts.count) 个书源存在冲突，将保留本机设置。")
+            }
+            impacts.append(LocalBackupRestoreImpactItem(
+                title: String(localized: "书源阅读模式"),
+                detail: detail,
+                isWarning: !preview.conflicts.isEmpty
+            ))
+        }
+
         if valid.contains(.readingHistory), !valid.contains(.readingProgress) {
             impacts.append(LocalBackupRestoreImpactItem(
                 title: String(localized: "阅读历史"),
@@ -633,17 +624,15 @@ enum LocalBackupRestorePlanBuilder {
             ))
         }
 
-        if valid.contains(.webDAVSettings), let dav = prepared.normalized.payload.webDAVConnection {
-            let currentEndpoint = userDefaults.string(forKey: "webdav.endpoint") ?? ""
-            let currentUsername = userDefaults.string(forKey: "webdav.username") ?? ""
-            let targetChanged = WebDAVConnectionChangeGuard.didConnectionTargetChange(
-                currentEndpoint: currentEndpoint,
-                currentUsername: currentUsername,
-                newEndpoint: dav.endpoint ?? currentEndpoint,
-                newUsername: dav.username ?? currentUsername
+        if valid.contains(.webDAVSettings),
+           let dav = prepared.normalized.payload.webDAVConnection {
+            let plan = WebDAVConnectionChangeGuard.evaluate(
+                endpoint: dav.endpoint,
+                username: dav.username,
+                in: userDefaults
             )
             let autoSyncOn = userDefaults.bool(forKey: "webdav.autoSync")
-            if targetChanged && autoSyncOn {
+            if plan.targetChanged && autoSyncOn {
                 impacts.append(LocalBackupRestoreImpactItem(
                     title: String(localized: "WebDAV 连接设置"),
                     detail: String(localized: "服务器或账号将发生变更。为避免误传数据，恢复后将暂停自动备份，请重新验证密码后再手动开启。"),
@@ -653,7 +642,7 @@ enum LocalBackupRestorePlanBuilder {
                 impacts.append(LocalBackupRestoreImpactItem(
                     title: String(localized: "WebDAV 连接设置"),
                     detail: String(localized: "仅更新服务器地址、用户名与间隔，不含密码，也不会自动开启同步。"),
-                    isWarning: targetChanged
+                    isWarning: plan.targetChanged
                 ))
             }
         }
@@ -734,5 +723,49 @@ enum LocalBackupRestorePlanBuilder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode(type, from: data))?.count
+    }
+}
+
+// 新归档与旧包共用字段映射，书架和历史均不携带阅读位置。
+extension BackupShelfBookRecord {
+    init(_ entry: ReadingProgressEntry) {
+        self.init(bookID: entry.bookID, bookTitle: entry.bookTitle, author: entry.author,
+                  coverURL: entry.coverURL, createdAt: entry.createdAt, updatedAt: entry.updatedAt)
+    }
+}
+
+extension BackupShelfBookExtraRecord {
+    init(_ entry: BookExtraEntry, cover: String?, coverPath: String? = nil) {
+        self.init(bookID: entry.bookID, customCover: cover, customIntro: entry.customIntro,
+                  stopUpdate: entry.stopUpdate, totalChapterNum: entry.totalChapterNum,
+                  lastCheckTime: entry.lastCheckTime, customTag: entry.customTag,
+                  extraJSON: entry.extraJSON, customCoverArchivePath: coverPath)
+    }
+}
+
+extension BackupOnlineProgressRecord {
+    init?(_ entry: ReadingProgressEntry) {
+        guard LocalBackupRestorePlanBuilder.hasMeaningfulReadingProgress(entry) else { return nil }
+        self.init(bookID: entry.bookID, bookTitle: entry.bookTitle, author: entry.author,
+                  coverURL: entry.coverURL, chapterURL: entry.chapterURL, chapterTitle: entry.chapterTitle,
+                  offset: entry.offset, createdAt: entry.createdAt, updatedAt: entry.updatedAt, locator: entry.locator)
+    }
+}
+
+extension BackupLocalProgressRecord {
+    init?(_ book: LocalBook) {
+        guard book.lastReadAt != nil || book.chapterIndex > 0 || book.progression > 0 else { return nil }
+        self.init(bookID: book.id, chapterIndex: book.chapterIndex, progression: book.progression,
+                  lastReadAt: book.lastReadAt, lastResourcePath: book.lastResourcePath,
+                  textOffset: book.textOffset, comicPageOffset: book.comicPageOffset)
+    }
+}
+
+extension BackupLocalBookShelfMetadataRecord {
+    init(_ book: LocalBook, coverPath: String?) {
+        self.init(id: book.id, title: book.title, author: book.author, tags: book.tags,
+                  introduction: book.introduction, txtChapterPattern: book.txtChapterPattern,
+                  txtChapterTitleReplacement: book.txtChapterTitleReplacement,
+                  fanjianMode: book.fanjianMode, customCoverArchivePath: coverPath)
     }
 }

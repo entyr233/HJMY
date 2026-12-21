@@ -96,6 +96,7 @@ struct BackupShelfBookExtraRecord: Codable, Equatable, Sendable {
     let lastCheckTime: Date
     let customTag: String?
     let extraJSON: String?
+    let customCoverArchivePath: String?
 }
 
 /// 书籍所属分组映射（同时兼容在线书与本地书）。
@@ -203,12 +204,12 @@ struct BackupGlobalAppearanceColorRecord: Codable, Equatable, Sendable {
 }
 
 struct BackupReadingColorsPayload: Codable, Equatable, Sendable {
-    let settings: [BackupSettingRecord]
+    var settings: [BackupSettingRecord]
     let globalAppearanceColors: BackupGlobalAppearanceColorRecord?
 }
 
 struct BackupCurrentLayoutPayload: Codable, Equatable, Sendable {
-    let settings: [BackupSettingRecord]
+    var settings: [BackupSettingRecord]
     let fontDisplayName: String?
     let globalDayLayoutJSON: String?
     let globalNightLayoutJSON: String?
@@ -218,19 +219,7 @@ struct BackupWebDAVConnectionRecord: Codable, Equatable, Sendable {
     let endpoint: String?
     let username: String?
     let autoSyncIntervalHours: Int?
-    let restoreStrategy: String?
-
-    init(
-        endpoint: String?,
-        username: String?,
-        autoSyncIntervalHours: Int?,
-        restoreStrategy: String? = nil
-    ) {
-        self.endpoint = endpoint
-        self.username = username
-        self.autoSyncIntervalHours = autoSyncIntervalHours
-        self.restoreStrategy = restoreStrategy
-    }
+    var restoreStrategy: String? = nil
 }
 
 /// 本地书籍原件最小清单：仅含导入与定位原文件所需字段，不含进度、分组和封面。
@@ -274,16 +263,9 @@ struct BackupRSSArticlesPayload: Codable, Equatable, Sendable {
 }
 
 /// 阅读历史记录（仅含书籍识别信息、必要展示信息与阅读时间，严禁携带章节、偏移或定位字段）。
-struct BackupReadingHistoryRecord: Codable, Equatable, Sendable {
-    let bookID: String
-    let bookTitle: String
-    let author: String
-    let coverURL: String
-    let createdAt: Date
-    let updatedAt: Date
-}
+typealias BackupReadingHistoryRecord = BackupShelfBookRecord
 
-/// 21 个独立模块的可选载荷。未选择项在导出时必须为 `nil`，绝不写入文件。
+/// 22 个独立模块的可选载荷。未选择项在导出时必须为 `nil`，绝不写入文件。
 struct LocalBackupArchivePayload: Codable, Sendable {
     var bookshelf: BackupBookshelfPayload?
     var bookshelfGroups: BackupBookshelfGroupsPayload?
@@ -312,30 +294,21 @@ struct LocalBackupArchivePayload: Codable, Sendable {
 
     /// 实际出现在载荷中的模块集合。
     var presentItems: [LocalBackupItemID] {
-        var items: [LocalBackupItemID] = []
-        if bookshelf != nil { items.append(.bookshelf) }
-        if bookshelfGroups != nil { items.append(.bookshelfGroups) }
-        if readingProgress != nil { items.append(.readingProgress) }
-        if readingHistory != nil { items.append(.readingHistory) }
-        if bookmarks != nil { items.append(.bookmarks) }
-        if highlights != nil { items.append(.highlights) }
-        if notes != nil { items.append(.notes) }
-        if customFonts != nil { items.append(.customFonts) }
-        if currentLayout != nil { items.append(.currentLayout) }
-        if layoutPresetsSettings != nil { items.append(.layoutPresets) }
-        if readingColors != nil { items.append(.readingColors) }
-        if sources != nil { items.append(.sources) }
-        if searchHistory != nil { items.append(.searchHistory) }
-        if rssSubscriptions != nil { items.append(.rssSubscriptions) }
-        if rssArticles != nil { items.append(.rssArticles) }
-        if pageTurnAndGesturesSettings != nil { items.append(.pageTurnAndGestures) }
-        if comicAndAppearanceSettings != nil { items.append(.comicAndAppearanceSettings) }
-        if bookshelfAndHomeSettings != nil { items.append(.bookshelfAndHomeSettings) }
-        if searchSettings != nil { items.append(.searchSettings) }
-        if speechSettings != nil { items.append(.speechSettings) }
-        if webDAVConnection != nil { items.append(.webDAVSettings) }
-        if localBookOriginals != nil { items.append(.localBookOriginals) }
-        return items
+        let checks: [(LocalBackupItemID, Bool)] = [
+            (.bookshelf, bookshelf != nil), (.bookshelfGroups, bookshelfGroups != nil),
+            (.readingProgress, readingProgress != nil), (.readingHistory, readingHistory != nil),
+            (.bookmarks, bookmarks != nil), (.highlights, highlights != nil),
+            (.notes, notes != nil), (.customFonts, customFonts != nil),
+            (.currentLayout, currentLayout != nil), (.layoutPresets, layoutPresetsSettings != nil),
+            (.readingColors, readingColors != nil), (.sources, sources != nil),
+            (.searchHistory, searchHistory != nil), (.rssSubscriptions, rssSubscriptions != nil),
+            (.rssArticles, rssArticles != nil), (.pageTurnAndGestures, pageTurnAndGesturesSettings != nil),
+            (.comicAndAppearanceSettings, comicAndAppearanceSettings != nil),
+            (.bookshelfAndHomeSettings, bookshelfAndHomeSettings != nil),
+            (.searchSettings, searchSettings != nil), (.speechSettings, speechSettings != nil),
+            (.webDAVSettings, webDAVConnection != nil), (.localBookOriginals, localBookOriginals != nil)
+        ]
+        return checks.compactMap { $0.1 ? $0.0 : nil }
     }
 }
 
@@ -520,7 +493,6 @@ enum LocalBackupArchiveReader {
             }
 
             // 校验清单中每个文件的存在性、字节数与 SHA-256。
-            var actualFileEntries: [String: ICloudBackupPackage.Entry] = [:]
             for (path, expected) in manifest.files {
                 try Task.checkCancellation()
                 guard LocalBackupArchiveWriter.isSafeArchivePath(path) else {
@@ -535,7 +507,6 @@ enum LocalBackupArchiveReader {
                 guard actual == expected else {
                     throw LocalBackupArchiveError.invalidArchive(String(localized: "备份文件校验失败，可能已损坏：\(path)"))
                 }
-                actualFileEntries[path] = actual
             }
 
             let payloadURL = staging.appendingPathComponent(LocalBackupArchiveFormat.payloadFileName)
@@ -556,9 +527,8 @@ enum LocalBackupArchiveReader {
             }
 
             // 校验资产引用、归属、无多余未引用文件，以及记录声明的 bytes/sha256 与清单一致。
-            try validateReferencedAssets(payload: payload, manifestFiles: actualFileEntries)
-            // 在返回预览前完成全部模块设置白名单、类型、范围和重复键校验。
-            try validatePayloadSettingsAndStructuredFields(payload)
+            try validateReferencedAssets(payload: payload, manifestFiles: manifest.files)
+            try validateStructuredFields(payload)
 
             return ValidatedLocalBackupArchive(
                 manifest: manifest,
@@ -590,51 +560,57 @@ enum LocalBackupArchiveReader {
     ) throws {
         var referenced = Set<String>([LocalBackupArchiveFormat.payloadFileName])
 
-        if let fonts = payload.customFonts {
-            for font in fonts {
-                guard font.archivePath.hasPrefix("fonts/"),
-                      LocalBackupArchiveWriter.isSafeArchivePath(font.archivePath),
-                      referenced.insert(font.archivePath).inserted else {
-                    throw LocalBackupArchiveError.invalidArchive(String(localized: "字体资源路径无效或重复：\(font.archivePath)"))
-                }
-                guard let entry = manifestFiles[font.archivePath],
-                      entry.bytes == font.bytes,
-                      entry.sha256 == font.sha256,
-                      entry.bytes <= LocalBackupArchiveFormat.maximumFontFileBytes else {
-                    throw LocalBackupArchiveError.invalidArchive(String(localized: "字体资源校验信息不匹配：\(font.title)"))
-                }
+        func checkHashedAsset(
+            path: String,
+            prefix: String,
+            bytes: Int64,
+            sha256: String,
+            limit: Int64,
+            label: String
+        ) throws {
+            guard path.hasPrefix(prefix),
+                  LocalBackupArchiveWriter.isSafeArchivePath(path),
+                  referenced.insert(path).inserted else {
+                throw LocalBackupArchiveError.invalidArchive(String(localized: "\(label)路径无效或重复：\(path)"))
+            }
+            guard let entry = manifestFiles[path],
+                  entry.bytes == bytes, entry.sha256 == sha256, entry.bytes <= limit else {
+                throw LocalBackupArchiveError.invalidArchive(String(localized: "\(label)校验信息不匹配：\(path)"))
             }
         }
 
-        if let originals = payload.localBookOriginals {
-            for book in originals {
-                guard book.archivePath.hasPrefix("books/"),
-                      LocalBackupArchiveWriter.isSafeArchivePath(book.archivePath),
-                      referenced.insert(book.archivePath).inserted else {
-                    throw LocalBackupArchiveError.invalidArchive(String(localized: "本地书原件路径无效或重复：\(book.archivePath)"))
-                }
-                guard let entry = manifestFiles[book.archivePath],
-                      entry.bytes == book.bytes,
-                      entry.sha256 == book.sha256,
-                      entry.bytes <= Int64(LocalBook.maximumImportBytes) else {
-                    throw LocalBackupArchiveError.invalidArchive(String(localized: "本地书原件校验信息不匹配：\(book.title)"))
-                }
+        for font in payload.customFonts ?? [] {
+            try checkHashedAsset(
+                path: font.archivePath, prefix: "fonts/", bytes: font.bytes,
+                sha256: font.sha256, limit: LocalBackupArchiveFormat.maximumFontFileBytes,
+                label: String(localized: "字体资源")
+            )
+        }
+        for book in payload.localBookOriginals ?? [] {
+            try checkHashedAsset(
+                path: book.archivePath, prefix: "books/", bytes: book.bytes,
+                sha256: book.sha256, limit: Int64(LocalBook.maximumImportBytes),
+                label: String(localized: "本地书原件")
+            )
+        }
+        func checkCover(_ path: String, online: Bool) throws {
+            guard path.hasPrefix("covers/"), path.hasPrefix("covers/online/") == online,
+                  LocalBackupArchiveWriter.isSafeArchivePath(path) else {
+                throw LocalBackupArchiveError.invalidArchive(String(localized: "封面路径无效：\(path)"))
+            }
+            // 在线书可以共用同一张按内容去重的封面。
+            guard referenced.insert(path).inserted || online else {
+                throw LocalBackupArchiveError.invalidArchive(String(localized: "本地书封面路径重复：\(path)"))
+            }
+            guard let entry = manifestFiles[path], entry.bytes > 0, entry.bytes <= assetByteLimit(for: path) else {
+                throw LocalBackupArchiveError.invalidArchive(String(localized: "封面文件缺失或超出上限：\(path)"))
             }
         }
-
-        if let localMeta = payload.bookshelf?.localMetadata {
-            for meta in localMeta {
-                guard let coverPath = meta.customCoverArchivePath else { continue }
-                guard coverPath.hasPrefix("covers/"),
-                      LocalBackupArchiveWriter.isSafeArchivePath(coverPath),
-                      referenced.insert(coverPath).inserted else {
-                    throw LocalBackupArchiveError.invalidArchive(String(localized: "本地书封面路径无效或重复：\(coverPath)"))
-                }
-                guard let entry = manifestFiles[coverPath],
-                      entry.bytes <= 20 * 1024 * 1024 else {
-                    throw LocalBackupArchiveError.invalidArchive(String(localized: "本地书封面文件缺失或超出上限：\(coverPath)"))
-                }
-            }
+        for book in payload.bookshelf?.localMetadata ?? [] {
+            if let path = book.customCoverArchivePath { try checkCover(path, online: false) }
+        }
+        for extra in payload.bookshelf?.onlineExtras ?? [] {
+            if let path = extra.customCoverArchivePath { try checkCover(path, online: true) }
         }
 
         let extraFiles = Set(manifestFiles.keys).subtracting(referenced)
@@ -643,13 +619,9 @@ enum LocalBackupArchiveReader {
         }
     }
 
-    private static func validatePayloadSettingsAndStructuredFields(_ payload: LocalBackupArchivePayload) throws {
+    /// 归档层仅保留容器/结构/边界/时间戳校验；设置白名单、范围、WebDAV 与 RSS 业务校验统一在 `LocalBackupRestorePlanBuilder.validateAndNormalize` 执行一次。
+    private static func validateStructuredFields(_ payload: LocalBackupArchivePayload) throws {
         if let layout = payload.currentLayout {
-            _ = try LocalBackupSettingPartition.validateSettingRecords(
-                layout.settings,
-                allowedKeys: LocalBackupSettingPartition.currentLayoutKeys,
-                rejectUnknownKeys: true
-            )
             if let dayJSON = layout.globalDayLayoutJSON, !isJSONObjectDictionary(dayJSON) {
                 throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的日间排版数据已损坏。"))
             }
@@ -657,128 +629,52 @@ enum LocalBackupArchiveReader {
                 throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的夜间排版数据已损坏。"))
             }
         }
-        if let presetSettings = payload.layoutPresetsSettings {
-            _ = try LocalBackupSettingPartition.validateSettingRecords(
-                presetSettings,
-                allowedKeys: LocalBackupSettingPartition.layoutPresetsKeys,
-                rejectUnknownKeys: true
-            )
-        }
-        if let colors = payload.readingColors {
-            _ = try LocalBackupSettingPartition.validateSettingRecords(
-                colors.settings,
-                allowedKeys: LocalBackupSettingPartition.readingColorKeys,
-                rejectUnknownKeys: true
-            )
-        }
-        if let items = payload.pageTurnAndGesturesSettings {
-            _ = try LocalBackupSettingPartition.validateSettingRecords(
-                items,
-                allowedKeys: LocalBackupSettingPartition.pageTurnAndGestureKeys,
-                rejectUnknownKeys: true
-            )
-        }
-        if let items = payload.comicAndAppearanceSettings {
-            _ = try LocalBackupSettingPartition.validateSettingRecords(
-                items,
-                allowedKeys: LocalBackupSettingPartition.comicAndAppearanceSettingKeys,
-                rejectUnknownKeys: true
-            )
-        }
-        if let items = payload.bookshelfAndHomeSettings {
-            _ = try LocalBackupSettingPartition.validateSettingRecords(
-                items,
-                allowedKeys: LocalBackupSettingPartition.bookshelfAndHomeSettingKeys,
-                rejectUnknownKeys: true
-            )
-        }
-        if let items = payload.searchSettings {
-            _ = try LocalBackupSettingPartition.validateSettingRecords(
-                items,
-                allowedKeys: LocalBackupSettingPartition.searchSettingKeys,
-                rejectUnknownKeys: true
-            )
-        }
-        if let items = payload.speechSettings {
-            _ = try LocalBackupSettingPartition.validateSettingRecords(
-                items,
-                allowedKeys: LocalBackupSettingPartition.speechSettingKeys,
-                rejectUnknownKeys: true
-            )
-        }
-        if let dav = payload.webDAVConnection {
-            if let endpoint = dav.endpoint {
-                let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty, URL(string: trimmed) == nil {
-                    throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的 WebDAV 地址无效。"))
-                }
-            }
-            if let interval = dav.autoSyncIntervalHours, !(1...168).contains(interval) {
-                throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的 WebDAV 同步间隔超出有效范围。"))
+        for font in payload.customFonts ?? [] {
+            let ext = font.fileExtension.lowercased()
+            guard !font.postScriptName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !font.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  ["ttf", "otf", "ttc"].contains(ext) else {
+                throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的字体元数据无效：\(font.title)"))
             }
         }
-        if let fonts = payload.customFonts {
-            for font in fonts {
-                let ext = font.fileExtension.lowercased()
-                guard !font.postScriptName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      !font.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      ["ttf", "otf", "ttc"].contains(ext) else {
-                    throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的字体元数据无效：\(font.title)"))
-                }
+        for book in payload.localBookOriginals ?? [] {
+            guard !book.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  LocalBook.Format(rawValue: book.formatRaw) != nil,
+                  book.importedAt.timeIntervalSince1970.isFinite else {
+                throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的本地书原件元数据无效：\(book.title)"))
             }
         }
-        if let originals = payload.localBookOriginals {
-            for book in originals {
-                guard !book.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      LocalBook.Format(rawValue: book.formatRaw) != nil,
-                      book.importedAt.timeIntervalSince1970.isFinite else {
-                    throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的本地书原件元数据无效：\(book.title)"))
-                }
+        for entry in payload.readingHistory ?? [] {
+            guard !entry.bookID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  entry.createdAt.timeIntervalSince1970.isFinite,
+                  entry.updatedAt.timeIntervalSince1970.isFinite else {
+                throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的阅读历史数据无效。"))
             }
         }
-        if let history = payload.readingHistory {
-            for entry in history {
-                guard !entry.bookID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      entry.createdAt.timeIntervalSince1970.isFinite,
-                      entry.updatedAt.timeIntervalSince1970.isFinite else {
-                    throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的阅读历史数据无效。"))
-                }
+        for entry in payload.bookmarks ?? [] {
+            guard !entry.bookID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  entry.pageIndex >= 0,
+                  entry.createdAt.timeIntervalSince1970.isFinite,
+                  entry.updatedAt.timeIntervalSince1970.isFinite else {
+                throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的书签数据无效。"))
             }
         }
-        if let bookmarks = payload.bookmarks {
-            for entry in bookmarks {
-                guard !entry.bookID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      entry.pageIndex >= 0,
-                      entry.createdAt.timeIntervalSince1970.isFinite,
-                      entry.updatedAt.timeIntervalSince1970.isFinite else {
-                    throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的书签数据无效。"))
-                }
+        for entry in payload.highlights ?? [] {
+            guard !entry.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !entry.bookID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  entry.chapterIndex >= 0, entry.utf16Location >= 0, entry.utf16Length >= 0,
+                  entry.createdAt.timeIntervalSince1970.isFinite,
+                  entry.updatedAt.timeIntervalSince1970.isFinite else {
+                throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的划线数据无效。"))
             }
         }
-        if let highlights = payload.highlights {
-            for entry in highlights {
-                guard !entry.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      !entry.bookID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      entry.chapterIndex >= 0,
-                      entry.utf16Location >= 0,
-                      entry.utf16Length >= 0,
-                      entry.createdAt.timeIntervalSince1970.isFinite,
-                      entry.updatedAt.timeIntervalSince1970.isFinite else {
-                    throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的划线数据无效。"))
-                }
-            }
-        }
-        if let notes = payload.notes {
-            for entry in notes {
-                guard !entry.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      !entry.bookID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      entry.chapterIndex >= 0,
-                      entry.utf16Location >= 0,
-                      entry.utf16Length >= 0,
-                      entry.createdAt.timeIntervalSince1970.isFinite,
-                      entry.updatedAt.timeIntervalSince1970.isFinite else {
-                    throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的笔记数据无效。"))
-                }
+        for entry in payload.notes ?? [] {
+            guard !entry.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !entry.bookID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  entry.chapterIndex >= 0, entry.utf16Location >= 0, entry.utf16Length >= 0,
+                  entry.createdAt.timeIntervalSince1970.isFinite,
+                  entry.updatedAt.timeIntervalSince1970.isFinite else {
+                throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的笔记数据无效。"))
             }
         }
         if let searchHistory = payload.searchHistory {
@@ -787,32 +683,10 @@ enum LocalBackupArchiveReader {
                 throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的搜索历史超出限制。"))
             }
         }
-        if let bookshelf = payload.bookshelf,
-           let overrideJSON = bookshelf.readingModeOverrideJSON,
-           !overrideJSON.isEmpty,
-           !isJSONObjectDictionary(overrideJSON) {
-            throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的单书阅读模式配置已损坏。"))
-        }
-        if let groups = payload.bookshelfGroups,
-           let customJSON = groups.customGroupsJSON,
-           !customJSON.isEmpty {
+        if let customJSON = payload.bookshelfGroups?.customGroupsJSON, !customJSON.isEmpty {
             guard let data = customJSON.data(using: .utf8),
                   (try? JSONSerialization.jsonObject(with: data)) != nil else {
                 throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的书架分组数据已损坏。"))
-            }
-        }
-        let rssDecoder = JSONDecoder()
-        rssDecoder.dateDecodingStrategy = .iso8601
-        if let subs = payload.rssSubscriptions {
-            guard let data = subs.subscriptionsJSON.data(using: .utf8),
-                  (try? rssDecoder.decode([RSSSubscription].self, from: data)) != nil else {
-                throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的 RSS 订阅数据已损坏。"))
-            }
-        }
-        if let articles = payload.rssArticles {
-            guard let data = articles.articlesJSON.data(using: .utf8),
-                  (try? rssDecoder.decode([RSSArticleRecord].self, from: data)) != nil else {
-                throw LocalBackupArchiveError.invalidArchive(String(localized: "备份中的 RSS 文章数据已损坏。"))
             }
         }
     }

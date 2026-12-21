@@ -3,7 +3,7 @@
 //  mtsk
 //
 //  本地选择性备份与恢复协调器：
-//  - 统计 21 项真实数量、体积与读取失败状态；
+//  - 统计 22 项真实数量、体积与读取失败状态；
 //  - 按需采集已勾选模块写入 `.mtskarchive` 单文件容器（读取失败立即终止，不生成残缺成功包）；
 //  - 调用 `LocalBackupRestorePlanBuilder` 统一适配与预览三种备份格式；
 //  - 调用 `LocalBackupModuleWriter` 执行单路径写入与部分失败报告。
@@ -161,6 +161,7 @@ struct LocalBackupRestoreReport: Equatable, Sendable {
     var warnings: [String] = []
     var missingFontNames: [String] = []
     var conflictingFontNames: [String] = []
+    var conflictingReadingModeSourceIDs: [String] = []
     var skippedMissingBookItems: Int = 0
     var skippedMissingSubscriptionArticles: Int = 0
     var failedItems: [String] = []
@@ -169,6 +170,7 @@ struct LocalBackupRestoreReport: Equatable, Sendable {
         let hasIssues = !failedItems.isEmpty
             || !missingFontNames.isEmpty
             || !conflictingFontNames.isEmpty
+            || !conflictingReadingModeSourceIDs.isEmpty
             || skippedMissingBookItems > 0
             || skippedMissingSubscriptionArticles > 0
         if !failedItems.isEmpty && writtenItemCount == 0 {
@@ -222,6 +224,8 @@ final class LocalBackupCoordinator {
     private let appLogger: AppLogger?
     private let rssStoreFactory: @MainActor (UserDefaults) -> RSSSubscriptionStore
     private let deviceClass: ReaderLayoutPreset.DeviceClass?
+    private let customCoversRootURL: URL
+    private let readingModeOverrideStore: BookReadingModeOverrideStore?
 
     init(
         sourceRepository: any SourceRepositoryProtocol,
@@ -235,7 +239,9 @@ final class LocalBackupCoordinator {
         premiumGate: PremiumGate? = nil,
         appLogger: AppLogger? = nil,
         rssStoreFactory: @escaping @MainActor (UserDefaults) -> RSSSubscriptionStore = { RSSSubscriptionStore(userDefaults: $0) },
-        deviceClass: ReaderLayoutPreset.DeviceClass? = nil
+        deviceClass: ReaderLayoutPreset.DeviceClass? = nil,
+        customCoversRootURL: URL = BookCustomCoverFiles.root,
+        readingModeOverrideStore: BookReadingModeOverrideStore? = nil
     ) {
         self.sourceRepository = sourceRepository
         self.progressRepository = progressRepository
@@ -249,6 +255,8 @@ final class LocalBackupCoordinator {
         self.appLogger = appLogger
         self.rssStoreFactory = rssStoreFactory
         self.deviceClass = deviceClass
+        self.customCoversRootURL = customCoversRootURL
+        self.readingModeOverrideStore = readingModeOverrideStore
     }
 
     // MARK: - 1. 导出清单统计（区分真实空集与读取失败）
@@ -329,111 +337,97 @@ final class LocalBackupCoordinator {
 
         var descriptors: [LocalBackupItemDescriptor] = []
 
-        func appendFailure(_ id: LocalBackupItemID, _ error: Error) {
-            descriptors.append(LocalBackupItemDescriptor(
-                id: id,
-                isSelectable: false,
-                unavailableReason: String(localized: "读取失败：\(error.localizedDescription)")
-            ))
+        // 每个选项只读取自己的依赖，读取失败与有效空列表分别展示。
+        func describe(_ id: LocalBackupItemID, _ make: () throws -> LocalBackupItemDescriptor) {
+            do {
+                descriptors.append(try make())
+            } catch {
+                descriptors.append(.init(id: id, isSelectable: false,
+                    unavailableReason: String(localized: "读取失败：\(error.localizedDescription)")))
+            }
         }
 
-        func appendCount(_ id: LocalBackupItemID, count: Int, unit: String, emptyReason: String) {
-            descriptors.append(LocalBackupItemDescriptor(
-                id: id,
-                countText: count > 0 ? "\(count) \(unit)" : nil,
-                isSelectable: count > 0,
-                unavailableReason: count > 0 ? nil : emptyReason
-            ))
+        func countItem(_ id: LocalBackupItemID, _ unit: String, _ emptyReason: String, count: () throws -> Int) {
+            describe(id) {
+                let value = try count()
+                return .init(id: id, countText: value > 0 ? "\(value) \(unit)" : nil,
+                             isSelectable: value > 0, unavailableReason: value > 0 ? nil : emptyReason)
+            }
         }
 
-        // 书架（同时核对在线进度、书籍扩展资料与本地书库读取状态）
-        if case .failure(let error) = progressResult {
-            appendFailure(.bookshelf, error)
-        } else if case .failure(let error) = extrasResult {
-            appendFailure(.bookshelf, error)
-        } else if case .failure(let error) = localBooksResult {
-            appendFailure(.bookshelf, error)
-        } else if let progress = try? progressResult.get(),
-                  let localBooks = try? localBooksResult.get() {
-            var missingCoverCount = 0
+        describe(.bookshelf) {
+            let progress = try progressResult.get()
+            let extras = try extrasResult.get()
+            let localBooks = try localBooksResult.get()
+            var missingLocalCoverCount = 0
             if let localLibrary {
                 for book in localBooks {
                     guard let cover = book.customCoverPath else { continue }
                     let bookDir = localLibrary.rootURL.appendingPathComponent(book.id, isDirectory: true)
                     guard let coverURL = try? LocalBookFiles.resource(cover, in: bookDir),
                           FileManager.default.fileExists(atPath: coverURL.path) else {
-                        missingCoverCount += 1
+                        missingLocalCoverCount += 1
                         continue
                     }
                 }
             }
-            if missingCoverCount > 0 {
-                descriptors.append(LocalBackupItemDescriptor(
-                    id: .bookshelf,
-                    isSelectable: false,
-                    unavailableReason: String(localized: "有 \(missingCoverCount) 本本地书自定义封面缺失，无法完整导出")
-                ))
-            } else {
-                let shelfCount = progress.filter(\.isInBookshelf).count
-                appendCount(.bookshelf, count: shelfCount + localBooks.count, unit: String(localized: "本"), emptyReason: String(localized: "书架暂无书籍"))
+            let shelfBookIDs = Set(progress.filter(\.isInBookshelf).map(\.bookID))
+            let shelfExtras = extras.filter { shelfBookIDs.contains($0.bookID) }
+            var missingOnlineCoverCount = 0
+            var seenOnlineCoverPaths = Set<String>()
+            var onlineCoverBytes: Int64 = 0
+            for extra in shelfExtras {
+                guard let cover = trimmedNonEmptyString(extra.customCover),
+                      BookCustomCoverFiles.remoteAddress(cover) == nil else { continue }
+                guard let coverURL = BookCustomCoverFiles.url(for: cover, in: customCoversRootURL),
+                      let size = Self.regularFileBytes(at: coverURL),
+                      size <= 20 * 1024 * 1024 else {
+                    missingOnlineCoverCount += 1
+                    continue
+                }
+                if seenOnlineCoverPaths.insert(coverURL.path).inserted {
+                    onlineCoverBytes += size
+                }
             }
+            if missingLocalCoverCount > 0 {
+                return .init(id: .bookshelf, isSelectable: false,
+                    unavailableReason: String(localized: "有 \(missingLocalCoverCount) 本本地书自定义封面缺失，无法完整导出"))
+            }
+            if missingOnlineCoverCount > 0 {
+                return .init(id: .bookshelf, isSelectable: false,
+                    unavailableReason: String(localized: "有 \(missingOnlineCoverCount) 本在线书自定义封面缺失或超出上限，无法完整导出"))
+            }
+            let totalCount = shelfBookIDs.count + localBooks.count
+            return .init(id: .bookshelf, countText: totalCount > 0 ? String(localized: "\(totalCount) 本") : nil,
+                         estimatedBytes: onlineCoverBytes, hasExactByteSize: onlineCoverBytes > 0,
+                         isSelectable: totalCount > 0, unavailableReason: totalCount > 0 ? nil : String(localized: "书架暂无书籍"))
         }
 
-        // 书架分组
-        if case .failure(let error) = extrasResult {
-            appendFailure(.bookshelfGroups, error)
-        } else if case .failure(let error) = localBooksResult {
-            appendFailure(.bookshelfGroups, error)
-        } else if let extras = try? extrasResult.get(),
-                  let localBooks = try? localBooksResult.get() {
-            let onlineAssign = extras.filter { !($0.groupID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }.count
-            let localAssign = localBooks.filter { !($0.groupID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }.count
-            let ok = !groups.isEmpty || onlineAssign + localAssign > 0
-            descriptors.append(LocalBackupItemDescriptor(
-                id: .bookshelfGroups,
-                countText: groups.isEmpty ? nil : String(localized: "\(groups.count) 组"),
-                isSelectable: ok,
-                unavailableReason: ok ? nil : String(localized: "暂无自定义分组")
-            ))
+        describe(.bookshelfGroups) {
+            let extras = try extrasResult.get()
+            let localBooks = try localBooksResult.get()
+            let available = !groups.isEmpty || extras.contains { trimmedNonEmptyString($0.groupID) != nil }
+                || localBooks.contains { trimmedNonEmptyString($0.groupID) != nil }
+            return .init(id: .bookshelfGroups, countText: groups.isEmpty ? nil : String(localized: "\(groups.count) 组"),
+                         isSelectable: available, unavailableReason: available ? nil : String(localized: "暂无自定义分组"))
         }
-
-        // 阅读进度
-        if case .failure(let error) = progressResult {
-            appendFailure(.readingProgress, error)
-        } else if case .failure(let error) = comicsResult {
-            appendFailure(.readingProgress, error)
-        } else if case .failure(let error) = localBooksResult {
-            appendFailure(.readingProgress, error)
-        } else {
-            let online = ((try? progressResult.get()) ?? []).filter(LocalBackupRestorePlanBuilder.hasMeaningfulReadingProgress).count
-            let comic = ((try? comicsResult.get()) ?? []).count
-            let local = ((try? localBooksResult.get()) ?? []).filter { $0.lastReadAt != nil || $0.chapterIndex > 0 || $0.progression > 0 }.count
-            appendCount(.readingProgress, count: online + comic + local, unit: String(localized: "条"), emptyReason: String(localized: "暂无阅读进度"))
+        countItem(.readingProgress, String(localized: "条"), String(localized: "暂无阅读进度")) {
+            let online = try progressResult.get().lazy.filter(LocalBackupRestorePlanBuilder.hasMeaningfulReadingProgress).count
+            let comic = try comicsResult.get().count
+            let local = try localBooksResult.get().lazy.compactMap(BackupLocalProgressRecord.init).count
+            return online + comic + local
         }
-
-        // 阅读历史
-        if case .failure(let error) = progressResult {
-            appendFailure(.readingHistory, error)
-        } else {
-            let count = ((try? progressResult.get()) ?? []).filter { !$0.isInBookshelf }.count
-            appendCount(.readingHistory, count: count, unit: String(localized: "条"), emptyReason: String(localized: "暂无未入架的阅读历史"))
+        countItem(.readingHistory, String(localized: "条"), String(localized: "暂无未入架的阅读历史")) {
+            try progressResult.get().lazy.filter { !$0.isInBookshelf }.count
         }
-
-        // 书签
-        if case .failure(let error) = bookmarksResult {
-            appendFailure(.bookmarks, error)
-        } else {
-            appendCount(.bookmarks, count: ((try? bookmarksResult.get()) ?? []).count, unit: String(localized: "条"), emptyReason: String(localized: "暂无书签"))
+        countItem(.bookmarks, String(localized: "条"), String(localized: "暂无书签")) {
+            try bookmarksResult.get().count
         }
-
-        // 划线与笔记
-        if case .failure(let error) = annotationsResult {
-            appendFailure(.highlights, error)
-            appendFailure(.notes, error)
-        } else {
-            let all = (try? annotationsResult.get()) ?? []
-            appendCount(.highlights, count: all.count, unit: String(localized: "处"), emptyReason: String(localized: "暂无划线"))
-            appendCount(.notes, count: all.filter(\.hasNote).count, unit: String(localized: "条"), emptyReason: String(localized: "暂无笔记"))
+        countItem(.highlights, String(localized: "处"), String(localized: "暂无划线")) {
+            try annotationsResult.get().count
+        }
+        countItem(.notes, String(localized: "条"), String(localized: "暂无笔记")) {
+            try annotationsResult.get().lazy.filter(\.hasNote).count
         }
 
         // 自定义字体
@@ -486,44 +480,24 @@ final class LocalBackupCoordinator {
             unavailableReason: hasColors ? nil : String(localized: "当前未自定义阅读配色")
         ))
 
-        // 书源
-        if case .failure(let error) = sourcesResult {
-            appendFailure(.sources, error)
-        } else {
-            appendCount(.sources, count: ((try? sourcesResult.get()) ?? []).count, unit: String(localized: "个"), emptyReason: String(localized: "暂无书源"))
+        countItem(.sources, String(localized: "个"), String(localized: "暂无书源")) {
+            try sourcesResult.get().count
+        }
+        countItem(.searchHistory, String(localized: "条"), String(localized: "暂无搜索历史")) { searchCount }
+        countItem(.rssSubscriptions, String(localized: "个"), String(localized: "暂无 RSS 订阅")) {
+            try rssSubsResult.get().count
+        }
+        countItem(.rssArticles, String(localized: "篇"), String(localized: "暂无已保存文章")) {
+            try rssArticlesResult.get().count
         }
 
-        // 搜索历史
-        appendCount(.searchHistory, count: searchCount, unit: String(localized: "条"), emptyReason: String(localized: "暂无搜索历史"))
-
-        // RSS
-        switch rssSubsResult {
-        case .failure(let error):
-            appendFailure(.rssSubscriptions, error)
-        case .success(let subs):
-            appendCount(.rssSubscriptions, count: subs.count, unit: String(localized: "个"), emptyReason: String(localized: "暂无 RSS 订阅"))
-        }
-        switch rssArticlesResult {
-        case .failure(let error):
-            appendFailure(.rssArticles, error)
-        case .success(let articles):
-            appendCount(.rssArticles, count: articles.count, unit: String(localized: "篇"), emptyReason: String(localized: "暂无已保存文章"))
-        }
-
-        // 其余设置项
-        let simpleSettings: [(LocalBackupItemID, Set<String>, String)] = [
-            (.pageTurnAndGestures, LocalBackupSettingPartition.pageTurnAndGestureKeys, String(localized: "当前未调整翻页与手势")),
-            (.comicAndAppearanceSettings, LocalBackupSettingPartition.comicAndAppearanceSettingKeys, String(localized: "当前未调整外观与漫画设置")),
-            (.bookshelfAndHomeSettings, LocalBackupSettingPartition.bookshelfAndHomeSettingKeys, String(localized: "当前未调整书架与首页设置")),
-            (.searchSettings, LocalBackupSettingPartition.searchSettingKeys, String(localized: "当前未调整搜索设置")),
-            (.speechSettings, LocalBackupSettingPartition.speechSettingKeys, String(localized: "当前未调整听书设置"))
-        ]
-        for (itemID, keys, emptyReason) in simpleSettings {
-            let exists = hasAnySettingKey(in: keys)
+        // 其余设置项（由 `LocalBackupRestorePlanBuilder.ordinarySettingModules` 统一驱动）
+        for spec in LocalBackupRestorePlanBuilder.ordinarySettingModules {
+            let exists = hasAnySettingKey(in: spec.allowedKeys)
             descriptors.append(LocalBackupItemDescriptor(
-                id: itemID,
+                id: spec.id,
                 isSelectable: exists,
-                unavailableReason: exists ? nil : emptyReason
+                unavailableReason: exists ? nil : spec.emptyReason
             ))
         }
 
@@ -535,11 +509,8 @@ final class LocalBackupCoordinator {
             unavailableReason: hasWebDAV ? nil : String(localized: "尚未配置 WebDAV 服务器")
         ))
 
-        // 本地书籍原件
-        if case .failure(let error) = localBooksResult {
-            appendFailure(.localBookOriginals, error)
-        } else {
-            let localBooks = (try? localBooksResult.get()) ?? []
+        describe(.localBookOriginals) {
+            let localBooks = try localBooksResult.get()
             var validLocalBooks = 0
             var missingLocalBooks = 0
             var totalBytes: Int64 = 0
@@ -560,7 +531,7 @@ final class LocalBackupCoordinator {
             let reason: String? = missingLocalBooks > 0
                 ? String(localized: "有 \(missingLocalBooks) 本本地书原文件缺失，无法完整打包")
                 : (validLocalBooks == 0 ? String(localized: "未导入本地书籍原件") : nil)
-            descriptors.append(LocalBackupItemDescriptor(
+            return .init(
                 id: .localBookOriginals,
                 countText: validLocalBooks > 0 ? String(localized: "\(validLocalBooks) 本") : nil,
                 detailText: validLocalBooks > 0 ? String(localized: "EPUB、PDF 和 TXT，共 \(Self.formatBytes(totalBytes))") : nil,
@@ -568,7 +539,7 @@ final class LocalBackupCoordinator {
                 hasExactByteSize: selectable,
                 isSelectable: selectable,
                 unavailableReason: reason
-            ))
+            )
         }
 
         return LocalBackupExportInventory(descriptors: descriptors, failedReasons: failedReasons)
@@ -620,34 +591,31 @@ final class LocalBackupCoordinator {
         }
 
         if selectedItems.contains(.bookshelf) {
-            let onlineBooks = allProgress.filter(\.isInBookshelf).map {
-                BackupShelfBookRecord(
-                    bookID: $0.bookID,
-                    bookTitle: $0.bookTitle,
-                    author: $0.author,
-                    coverURL: $0.coverURL,
-                    createdAt: $0.createdAt,
-                    updatedAt: $0.updatedAt
-                )
-            }
-            let onlineExtras = allExtras.map { extra -> BackupShelfBookExtraRecord in
-                let safeCover: String? = {
-                    guard let cover = extra.customCover?.lowercased(),
-                          cover.hasPrefix("http://") || cover.hasPrefix("https://") else {
-                        return nil
+            let shelfProgress = allProgress.filter(\.isInBookshelf)
+            let shelfBookIDs = Set(shelfProgress.map(\.bookID))
+            let onlineBooks = shelfProgress.map(BackupShelfBookRecord.init)
+            var addedOnlineCoverPaths = Set<String>()
+            let shelfExtras = allExtras.filter { shelfBookIDs.contains($0.bookID) }
+            let onlineExtras: [BackupShelfBookExtraRecord] = try shelfExtras.map { extra in
+                let remoteCover = BookCustomCoverFiles.remoteAddress(extra.customCover)
+                var coverArchivePath: String?
+                if remoteCover == nil, let name = trimmedNonEmptyString(extra.customCover) {
+                    guard let coverURL = BookCustomCoverFiles.url(for: name, in: customCoversRootURL),
+                          Self.regularFileBytes(at: coverURL) != nil else {
+                        throw LocalBackupArchiveError.missingAsset(String(localized: "在线书自定义封面缺失或文件名无效：\(name)"))
                     }
-                    return extra.customCover
-                }()
-                return BackupShelfBookExtraRecord(
-                    bookID: extra.bookID,
-                    customCover: safeCover,
-                    customIntro: extra.customIntro,
-                    stopUpdate: extra.stopUpdate,
-                    totalChapterNum: extra.totalChapterNum,
-                    lastCheckTime: extra.lastCheckTime,
-                    customTag: extra.customTag,
-                    extraJSON: extra.extraJSON
-                )
+                    let digest = try ICloudBackupPackage.digest(coverURL, limit: 20 * 1024 * 1024)
+                    let archivePath = "covers/online/\(digest.sha256).jpg"
+                    if addedOnlineCoverPaths.insert(archivePath).inserted {
+                        assets.append(LocalBackupAssetFile(
+                            archivePath: archivePath,
+                            sourceURL: coverURL,
+                            maximumBytes: 20 * 1024 * 1024
+                        ))
+                    }
+                    coverArchivePath = archivePath
+                }
+                return BackupShelfBookExtraRecord(extra, cover: remoteCover, coverPath: coverArchivePath)
             }
             var localMetadata: [BackupLocalBookShelfMetadataRecord] = []
             for book in localBooks {
@@ -666,17 +634,7 @@ final class LocalBackupCoordinator {
                     ))
                     coverArchivePath = path
                 }
-                localMetadata.append(BackupLocalBookShelfMetadataRecord(
-                    id: book.id,
-                    title: book.title,
-                    author: book.author,
-                    tags: book.tags,
-                    introduction: book.introduction,
-                    txtChapterPattern: book.txtChapterPattern,
-                    txtChapterTitleReplacement: book.txtChapterTitleReplacement,
-                    fanjianMode: book.fanjianMode,
-                    customCoverArchivePath: coverArchivePath
-                ))
+                localMetadata.append(BackupLocalBookShelfMetadataRecord(book, coverPath: coverArchivePath))
             }
             payload.bookshelf = BackupBookshelfPayload(
                 onlineBooks: onlineBooks,
@@ -705,53 +663,17 @@ final class LocalBackupCoordinator {
         }
 
         if selectedItems.contains(.readingProgress) {
-            let online = allProgress.compactMap { entry -> BackupOnlineProgressRecord? in
-                guard LocalBackupRestorePlanBuilder.hasMeaningfulReadingProgress(entry) else { return nil }
-                return BackupOnlineProgressRecord(
-                    bookID: entry.bookID,
-                    bookTitle: entry.bookTitle,
-                    author: entry.author,
-                    coverURL: entry.coverURL,
-                    chapterURL: entry.chapterURL,
-                    chapterTitle: entry.chapterTitle,
-                    offset: entry.offset,
-                    createdAt: entry.createdAt,
-                    updatedAt: entry.updatedAt,
-                    locator: entry.locator
-                )
-            }
+            let online = allProgress.compactMap(BackupOnlineProgressRecord.init)
             guard let comicRepo = bookDataStore?.comicProgress else {
                 throw LocalBackupArchiveError.invalidArchive(String(localized: "漫画进度仓库不可用，无法导出阅读进度。"))
             }
             let comics = try await comicRepo.fetchAll()
-            let local = localBooks.compactMap { book -> BackupLocalProgressRecord? in
-                guard book.lastReadAt != nil || book.chapterIndex > 0 || book.progression > 0 else { return nil }
-                return BackupLocalProgressRecord(
-                    bookID: book.id,
-                    chapterIndex: book.chapterIndex,
-                    progression: book.progression,
-                    lastReadAt: book.lastReadAt,
-                    lastResourcePath: book.lastResourcePath,
-                    textOffset: book.textOffset,
-                    comicPageOffset: book.comicPageOffset
-                )
-            }
+            let local = localBooks.compactMap(BackupLocalProgressRecord.init)
             payload.readingProgress = BackupReadingProgressPayload(online: online, comic: comics, local: local)
         }
 
         if selectedItems.contains(.readingHistory) {
-            payload.readingHistory = allProgress
-                .filter { !$0.isInBookshelf }
-                .map {
-                    BackupReadingHistoryRecord(
-                        bookID: $0.bookID,
-                        bookTitle: $0.bookTitle,
-                        author: $0.author,
-                        coverURL: $0.coverURL,
-                        createdAt: $0.createdAt,
-                        updatedAt: $0.updatedAt
-                    )
-                }
+            payload.readingHistory = allProgress.filter { !$0.isInBookshelf }.map(BackupShelfBookRecord.init)
         }
 
         if selectedItems.contains(.bookmarks) {
@@ -810,7 +732,7 @@ final class LocalBackupCoordinator {
 
         let globalSplit = hasGlobalAppearanceSplit()
         if selectedItems.contains(.currentLayout) {
-            let settings = collectSettings(for: LocalBackupSettingPartition.currentLayoutKeys)
+            let settings = BackupPreferenceCodec.collectRecords(for: LocalBackupSettingPartition.currentLayoutKeys, from: userDefaults)
             let fontName = userDefaults.string(forKey: "tr_fontName")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let displayName = appearanceLibrary?.fonts.first(where: { $0.postScriptName == fontName })?.title
             payload.currentLayout = BackupCurrentLayoutPayload(
@@ -836,7 +758,7 @@ final class LocalBackupCoordinator {
         }
         if selectedItems.contains(.readingColors) {
             payload.readingColors = BackupReadingColorsPayload(
-                settings: collectSettings(for: LocalBackupSettingPartition.readingColorKeys),
+                settings: BackupPreferenceCodec.collectRecords(for: LocalBackupSettingPartition.readingColorKeys, from: userDefaults),
                 globalAppearanceColors: globalSplit.colors
             )
         }
@@ -861,20 +783,8 @@ final class LocalBackupCoordinator {
             payload.rssArticles = BackupRSSArticlesPayload(articlesJSON: json)
         }
 
-        if selectedItems.contains(.pageTurnAndGestures) {
-            payload.pageTurnAndGesturesSettings = collectSettings(for: LocalBackupSettingPartition.pageTurnAndGestureKeys)
-        }
-        if selectedItems.contains(.comicAndAppearanceSettings) {
-            payload.comicAndAppearanceSettings = collectSettings(for: LocalBackupSettingPartition.comicAndAppearanceSettingKeys)
-        }
-        if selectedItems.contains(.bookshelfAndHomeSettings) {
-            payload.bookshelfAndHomeSettings = collectSettings(for: LocalBackupSettingPartition.bookshelfAndHomeSettingKeys)
-        }
-        if selectedItems.contains(.searchSettings) {
-            payload.searchSettings = collectSettings(for: LocalBackupSettingPartition.searchSettingKeys)
-        }
-        if selectedItems.contains(.speechSettings) {
-            payload.speechSettings = collectSettings(for: LocalBackupSettingPartition.speechSettingKeys)
+        for spec in LocalBackupRestorePlanBuilder.ordinarySettingModules where selectedItems.contains(spec.id) {
+            payload[keyPath: spec.keyPath] = BackupPreferenceCodec.collectRecords(for: spec.allowedKeys, from: userDefaults)
         }
         if selectedItems.contains(.webDAVSettings) {
             let endpoint = userDefaults.string(forKey: "webdav.endpoint")?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -928,7 +838,7 @@ final class LocalBackupCoordinator {
         try FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
 
         let formatter = DateFormatter()
-        formatter.dateFormat = BackupConstants.dateFormat
+        formatter.dateFormat = BackupSettingFormatLimits.dateFormat
         formatter.locale = Locale(identifier: "en_US_POSIX")
         let destinationURL = stagingDirectory.appendingPathComponent(
             "mtsk-backup-\(formatter.string(from: Date())).\(LocalBackupArchiveFormat.fileExtension)"
@@ -968,6 +878,21 @@ final class LocalBackupCoordinator {
         try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
         let stagedFile = stagingDir.appendingPathComponent(fileName)
 
+        func prepareArchive(_ archive: ValidatedLocalBackupArchive) throws -> PreparedLocalBackupRestore {
+            let normalized = try LocalBackupRestorePlanBuilder.validateAndNormalize(
+                LocalBackupRestorePlanBuilder.adaptArchive(archive)
+            )
+            return PreparedLocalBackupRestore(
+                fileName: fileName,
+                exportedAt: archive.manifest.exportedAt,
+                sourceFormat: .archive,
+                descriptors: LocalBackupRestorePlanBuilder.buildDescriptors(for: normalized),
+                normalized: normalized,
+                archive: archive,
+                stagingDirectoryToCleanup: stagingDir
+            )
+        }
+
         do {
             let isZip = try await Task.detached(priority: .userInitiated) {
                 try BackupFileLoader.copyCoordinatedFile(from: pickedURL, to: stagedFile)
@@ -979,17 +904,7 @@ final class LocalBackupCoordinator {
                     let archive = try await Task.detached(priority: .userInitiated) {
                         try LocalBackupArchiveReader.readAndValidateArchive(at: stagedFile)
                     }.value
-                    let normalized = LocalBackupRestorePlanBuilder.adaptArchive(archive)
-                    try LocalBackupRestorePlanBuilder.validateBeforePreview(normalized)
-                    return PreparedLocalBackupRestore(
-                        fileName: fileName,
-                        exportedAt: archive.manifest.exportedAt,
-                        sourceFormat: .archive,
-                        descriptors: LocalBackupRestorePlanBuilder.buildDescriptors(for: normalized),
-                        normalized: normalized,
-                        archive: archive,
-                        stagingDirectoryToCleanup: stagingDir
-                    )
+                    return try prepareArchive(archive)
                 }
 
                 // 兼容检查旧版 `LocalBookArchive` ZIP（解包一次并随 PreparedLocalBackupRestore 释放）
@@ -1010,8 +925,9 @@ final class LocalBackupCoordinator {
                               manifest.books.count <= LocalBookArchive.maximumBooks else {
                             throw LocalBackupArchiveError.invalidArchive(String(localized: "本地书库备份文件已损坏或版本不受支持。"))
                         }
-                        let normalized = LocalBackupRestorePlanBuilder.adaptLegacyLocalBooksZip(manifest: manifest)
-                        try LocalBackupRestorePlanBuilder.validateBeforePreview(normalized)
+                        let normalized = try LocalBackupRestorePlanBuilder.validateAndNormalize(
+                            LocalBackupRestorePlanBuilder.adaptLegacyLocalBooksZip(manifest: manifest)
+                        )
                         let descriptors = LocalBackupRestorePlanBuilder.buildDescriptors(for: normalized)
                         guard !descriptors.isEmpty else {
                             throw LocalBackupArchiveError.invalidArchive(String(localized: "备份文件中没有可恢复的本地书籍。"))
@@ -1036,17 +952,7 @@ final class LocalBackupCoordinator {
                 if let archive = try? await Task.detached(priority: .userInitiated, operation: {
                     try LocalBackupArchiveReader.readAndValidateArchive(at: stagedFile)
                 }).value {
-                    let normalized = LocalBackupRestorePlanBuilder.adaptArchive(archive)
-                    try LocalBackupRestorePlanBuilder.validateBeforePreview(normalized)
-                    return PreparedLocalBackupRestore(
-                        fileName: fileName,
-                        exportedAt: archive.manifest.exportedAt,
-                        sourceFormat: .archive,
-                        descriptors: LocalBackupRestorePlanBuilder.buildDescriptors(for: normalized),
-                        normalized: normalized,
-                        archive: archive,
-                        stagingDirectoryToCleanup: stagingDir
-                    )
+                    return try prepareArchive(archive)
                 }
                 throw LocalBackupArchiveError.invalidArchive(String(localized: "无法识别这个 ZIP 文件。普通压缩包和书架整本导出 ZIP 不能作为恢复备份。"))
             }
@@ -1063,8 +969,9 @@ final class LocalBackupCoordinator {
             let (package, _) = try await Task.detached(priority: .userInitiated) {
                 try MeViewModel.inspectBackup(from: data)
             }.value
-            let normalized = LocalBackupRestorePlanBuilder.adaptLegacyPackage(package)
-            try LocalBackupRestorePlanBuilder.validateBeforePreview(normalized)
+            let normalized = try LocalBackupRestorePlanBuilder.validateAndNormalize(
+                LocalBackupRestorePlanBuilder.adaptLegacyPackage(package)
+            )
             let descriptors = LocalBackupRestorePlanBuilder.buildDescriptors(for: normalized)
             guard !descriptors.isEmpty else {
                 throw LocalBackupArchiveError.invalidArchive(String(localized: "备份文件中没有可恢复的数据。"))
@@ -1113,7 +1020,9 @@ final class LocalBackupCoordinator {
             userDefaults: userDefaults,
             appearanceLibrary: appearanceLibrary,
             rssStoreFactory: rssStoreFactory,
-            deviceClass: deviceClass
+            deviceClass: deviceClass,
+            customCoversRootURL: customCoversRootURL,
+            readingModeOverrideStore: readingModeOverrideStore
         )
         let report = await writer.restore(prepared: prepared, selectedItems: validSelection)
         appLogger?.log("local backup restore done: outcome=\(report.outcome) failed=\(report.failedItems.count)", category: .backup)
@@ -1121,45 +1030,6 @@ final class LocalBackupCoordinator {
     }
 
     // MARK: - 辅助工具
-
-    private func collectSettings(for keys: Set<String>) -> [BackupSettingRecord] {
-        var result: [BackupSettingRecord] = []
-        for key in keys.sorted() {
-            guard let kind = LocalBackupSettingPartition.settingKind(for: key),
-                  let object = userDefaults.object(forKey: key) else {
-                continue
-            }
-            switch kind {
-            case .string:
-                guard let value = object as? String else { continue }
-                result.append(BackupSettingRecord(key: key, kind: kind, value: value))
-            case .bool:
-                guard let number = object as? NSNumber,
-                      CFGetTypeID(number) == CFBooleanGetTypeID() else { continue }
-                result.append(BackupSettingRecord(key: key, kind: kind, value: number.boolValue ? "true" : "false"))
-            case .int:
-                guard let number = object as? NSNumber,
-                      CFGetTypeID(number) != CFBooleanGetTypeID() else { continue }
-                let objCType = String(cString: number.objCType)
-                guard objCType != "d", objCType != "f" else { continue }
-                result.append(BackupSettingRecord(key: key, kind: kind, value: String(number.intValue)))
-            case .double:
-                guard let number = object as? NSNumber,
-                      CFGetTypeID(number) != CFBooleanGetTypeID(),
-                      number.doubleValue.isFinite else { continue }
-                result.append(BackupSettingRecord(key: key, kind: kind, value: String(number.doubleValue)))
-            case .stringArray:
-                guard let value = object as? [String],
-                      let data = try? JSONEncoder().encode(value),
-                      let json = String(data: data, encoding: .utf8) else { continue }
-                result.append(BackupSettingRecord(key: key, kind: kind, value: json))
-            case .data:
-                guard let data = object as? Data else { continue }
-                result.append(BackupSettingRecord(key: key, kind: kind, value: data.base64EncodedString()))
-            }
-        }
-        return result
-    }
 
     private func hasAnySettingKey(in keys: Set<String>) -> Bool {
         keys.contains { userDefaults.object(forKey: $0) != nil }

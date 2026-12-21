@@ -288,7 +288,7 @@ struct ReplaySourceWorkflowUseCase {
         }
 
         var chapterListURL: String?
-        var bookContext = legadoBookContext(from: pickedItem)
+        var bookContext = SourceProbeBookContext.search(pickedItem)
         do {
             let (detail, report) = try await runner.runBookDetail(
                 source: normalized,
@@ -297,7 +297,8 @@ struct ReplaySourceWorkflowUseCase {
             )
             if let listURL = detail.chapterListUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !listURL.isEmpty {
                 chapterListURL = listURL
-                bookContext = legadoBookContext(from: pickedItem, detail: detail, chapterListURL: listURL)
+                bookContext = SourceProbeBookContext.catalog(bookContext, detail: detail, chapterListURL: listURL)
+                bookContext["tocHtml"] = trimmedNonEmptyString(detail.tocHtml)
                 stages.append(
                     SourceWorkflowStageResult(
                         stage: "detail",
@@ -522,90 +523,6 @@ struct ReplaySourceWorkflowUseCase {
             return "JS 失效"
         }
         return fallback
-    }
-
-    private func legadoBookContext(from item: SearchBookItem?) -> [String: String] {
-        guard let item else { return [:] }
-        var book = [
-            "bookUrl": item.detailUrl,
-            "bookName": item.bookName,
-            "name": item.bookName,
-            "title": item.bookName,
-            "author": item.author ?? ""
-        ]
-        if let detailRequestUrl = item.detailRequestUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !detailRequestUrl.isEmpty {
-            book["detailRequestUrl"] = detailRequestUrl
-        }
-        if let cover = item.cover?.trimmingCharacters(in: .whitespacesAndNewlines), !cover.isEmpty {
-            book["coverUrl"] = cover
-            book["cover"] = cover
-        }
-        if let desc = item.desc?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
-            book["intro"] = desc
-            book["desc"] = desc
-        }
-        if let category = item.category?.trimmingCharacters(in: .whitespacesAndNewlines), !category.isEmpty {
-            book["kind"] = category
-            book["category"] = category
-        }
-        if let lastChapterTitle = item.lastChapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !lastChapterTitle.isEmpty {
-            book["latestChapterTitle"] = lastChapterTitle
-            book["lastChapterTitle"] = lastChapterTitle
-        }
-        if let infoHtml = item.infoHtml?.trimmingCharacters(in: .whitespacesAndNewlines), !infoHtml.isEmpty {
-            book["infoHtml"] = infoHtml
-        }
-        return book.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    }
-
-    private func legadoBookContext(
-        from item: SearchBookItem?,
-        detail: BookDetailModel,
-        chapterListURL: String
-    ) -> [String: String] {
-        var book = legadoBookContext(from: item)
-        let detailURL = (detail.url ?? item?.detailUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !detailURL.isEmpty {
-            book["bookUrl"] = detailURL
-            book["url"] = detailURL
-        }
-        let tocURL = chapterListURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !tocURL.isEmpty {
-            book["tocUrl"] = tocURL
-            book["chapterListUrl"] = tocURL
-        }
-        let title = detail.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !title.isEmpty {
-            book["bookName"] = title
-            book["name"] = title
-            book["title"] = title
-        }
-        if let author = detail.author?.trimmingCharacters(in: .whitespacesAndNewlines), !author.isEmpty {
-            book["author"] = author
-        }
-        if let cover = detail.cover?.trimmingCharacters(in: .whitespacesAndNewlines), !cover.isEmpty {
-            book["coverUrl"] = cover
-            book["cover"] = cover
-        }
-        if let desc = detail.desc?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
-            book["intro"] = desc
-            book["desc"] = desc
-        }
-        if let category = detail.category?.trimmingCharacters(in: .whitespacesAndNewlines), !category.isEmpty {
-            book["kind"] = category
-            book["category"] = category
-        }
-        if let lastChapterTitle = detail.lastChapterTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !lastChapterTitle.isEmpty {
-            book["latestChapterTitle"] = lastChapterTitle
-            book["lastChapterTitle"] = lastChapterTitle
-        }
-        if let infoHtml = detail.infoHtml?.trimmingCharacters(in: .whitespacesAndNewlines), !infoHtml.isEmpty {
-            book["infoHtml"] = infoHtml
-        }
-        if let tocHtml = detail.tocHtml?.trimmingCharacters(in: .whitespacesAndNewlines), !tocHtml.isEmpty {
-            book["tocHtml"] = tocHtml
-        }
-        return book.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     private func chapterURLContinuity(firstURL: String?, secondURL: String?) -> String? {

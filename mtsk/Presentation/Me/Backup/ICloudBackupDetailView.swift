@@ -279,45 +279,16 @@ struct ICloudBackupDetailView: View {
         }()
         let scopeText = includesBooks ? String(localized: "含本地书原件") : String(localized: "不含本地书原件")
 
-        return HStack(spacing: AppSpacing.compact) {
-            Button {
-                Task { await openPreview(for: record) }
-            } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(record.modifiedAt.formatted(date: .abbreviated, time: .shortened))
-                        .font(.body)
-                        .foregroundStyle(Color.skin(.primaryText))
-                        .monospacedDigit()
-                    Text("\(uploadStatus) · \(scopeText)")
-                        .font(.footnote)
-                        .foregroundStyle(record.uploadError != nil ? AppPalette.error : Color.skin(.secondaryText))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Menu {
-                Button {
-                    Task { await openPreview(for: record) }
-                } label: {
-                    Label("预览并恢复", systemImage: "arrow.down.doc")
-                }
-                Button(role: .destructive) {
-                    deleteCandidate = record
-                } label: {
-                    Label("删除备份", systemImage: "trash")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.body)
-                    .foregroundStyle(Color.skin(.secondaryText))
-                    .frame(minWidth: AppControlMetrics.minimumTouchTarget, minHeight: AppControlMetrics.minimumTouchTarget)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("更多操作")
-        }
+        return BackupRecordActionRow(
+            title: record.modifiedAt.formatted(date: .abbreviated, time: .shortened),
+            subtitle: "\(uploadStatus) · \(scopeText)",
+            subtitleIsError: record.uploadError != nil,
+            previewLabel: String(localized: "预览并恢复"),
+            previewIcon: "arrow.down.doc",
+            deleteLabel: String(localized: "删除备份"),
+            onPreview: { Task { await openPreview(for: record) } },
+            onDelete: { deleteCandidate = record }
+        )
     }
 
     // MARK: - 状态与动作
@@ -343,11 +314,7 @@ struct ICloudBackupDetailView: View {
     }
 
     private func intervalLabel(for hours: Int) -> String {
-        switch hours {
-        case 6: return String(localized: "每 6 小时")
-        case 72: return String(localized: "每 3 天")
-        default: return String(localized: "每天")
-        }
+        BackupIntervalFormatter.iCloudLabel(forHours: hours)
     }
 
     private func refreshStore() async {
@@ -398,9 +365,9 @@ private struct ICloudBackupRecordPreviewSheet: View {
         CompatibleNavigationRoot {
             List {
                 Section {
-                    infoRow(String(localized: "备份时间"), preview.record.modifiedAt.formatted(date: .abbreviated, time: .shortened))
-                    infoRow(String(localized: "上传状态"), preview.record.uploadError ?? (preview.record.isUploaded ? String(localized: "已上传") : String(localized: "等待上传")))
-                    infoRow(String(localized: "本地书原件"), preview.includesLocalBooks ? String(localized: "包含") : String(localized: "未包含"))
+                    BackupKeyValueRow(title: String(localized: "备份时间"), value: preview.record.modifiedAt.formatted(date: .abbreviated, time: .shortened))
+                    BackupKeyValueRow(title: String(localized: "上传状态"), value: preview.record.uploadError ?? (preview.record.isUploaded ? String(localized: "已上传") : String(localized: "等待上传")))
+                    BackupKeyValueRow(title: String(localized: "本地书原件"), value: preview.includesLocalBooks ? String(localized: "包含") : String(localized: "未包含"))
                 } header: {
                     Text("快照信息")
                 }
@@ -431,20 +398,11 @@ private struct ICloudBackupRecordPreviewSheet: View {
                     Button("取消", action: onCancel)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    BackupPrimaryBarButton(title: String(localized: "恢复"), isDisabled: false, action: onConfirm)
+                    Button(action: onConfirm) {
+                        Text("恢复").fontWeight(.semibold)
+                    }
                 }
             }
-        }
-    }
-
-    private func infoRow(_ title: String, _ value: String) -> some View {
-        HStack {
-            Text(title)
-                .foregroundStyle(Color.skin(.primaryText))
-            Spacer()
-            Text(value)
-                .foregroundStyle(Color.skin(.secondaryText))
-                .multilineTextAlignment(.trailing)
         }
     }
 }

@@ -400,19 +400,17 @@ struct BackupPackage: Codable, Sendable {
         let hasCanonicalDiscoverMode = settings.contains { $0.key == "discover.displayMode" }
         return try settings.compactMap { setting in
             let normalizedSetting: BackupSettingRecord
-            if setting.key == "discover.prefersCurated" {
+            if setting.key == AppSettingLegacyNormalizer.legacyDiscoverCuratedKey {
                 guard !hasCanonicalDiscoverMode else { return nil }
-                guard setting.kind == .bool else {
+                guard setting.kind == .bool,
+                      let mapped = AppSettingLegacyNormalizer.discoverModeValue(fromLegacyRaw: setting.value) else {
                     throw ReaderError.storageFailure(String(localized: "备份包含未授权或无效的设置项：\(setting.key)"))
                 }
-                switch setting.value {
-                case "true", "1":
-                    normalizedSetting = BackupSettingRecord(key: "discover.displayMode", kind: .string, value: "curated")
-                case "false", "0":
-                    normalizedSetting = BackupSettingRecord(key: "discover.displayMode", kind: .string, value: "list")
-                default:
-                    throw ReaderError.storageFailure(String(localized: "备份包含未授权或无效的设置项：\(setting.key)"))
-                }
+                normalizedSetting = BackupSettingRecord(
+                    key: AppSettingLegacyNormalizer.canonicalDiscoverModeKey,
+                    kind: .string,
+                    value: mapped
+                )
             } else {
                 // 未知设置键（如来自其他版本或已下线的开关）安全跳过，不写入 UserDefaults，避免整包恢复失败。
                 guard let expectedKind = BackupConstants.settingKinds[setting.key] else {
@@ -585,29 +583,7 @@ struct BackupImportSummary: Identifiable, Equatable, Sendable {
     }
 }
 
-enum BackupConstants {
-    static let version = 2
-    static let maxDataBytes = BackupSettingFormatLimits.maxDataBytes
-    static let webDAVRetainCountKey = "webdav.retainCount"
-    static let defaultWebDAVRetainCount = 10
-    static let maxSourceCount = BackupSettingFormatLimits.maxSourceCount
-    static let maxProgressCount = BackupSettingFormatLimits.maxProgressCount
-    static let maxSearchHistoryCount = BackupSettingFormatLimits.maxSearchHistoryCount
-    static let maxSettingCount = BackupSettingFormatLimits.maxSettingCount
-    static let maxSearchKeywordBytes = BackupSettingFormatLimits.maxSearchKeywordBytes
-    static let maxSettingValueBytes = BackupSettingFormatLimits.maxSettingValueBytes
-    static let maxRSSArticlesValueBytes = BackupSettingFormatLimits.maxRSSArticlesValueBytes
-    static let maxTotalSettingValueBytes = BackupSettingFormatLimits.maxTotalSettingValueBytes
-    static let maxStringArrayCount = BackupSettingFormatLimits.maxStringArrayCount
-    static let lastBackupAtKey = "mtsk.backup.lastExportAt"
-    static let webDAVHistoryKey = "webdav.sync.history"
-    static let webDAVRetryQueueKey = "webdav.retry.queue"
-    static let dateFormat = BackupSettingFormatLimits.dateFormat
-    static let rssSubscriptionsKey = BackupSettingFormatLimits.rssSubscriptionsKey
-    static let rssArticlesKey = BackupSettingFormatLimits.rssArticlesKey
-
-    static let settingKinds: [String: BackupSettingKind] = BackupSettingFormatLimits.settingKinds
-}
+typealias BackupConstants = BackupSettingFormatLimits
 
 enum MeDestination: String, CaseIterable, Identifiable, Hashable, Codable, Sendable {
     case readerSettings
@@ -1058,6 +1034,11 @@ final class MeViewModel: ObservableObject {
     private let now: () -> Date
     private var shouldCancelBookshelfBatchExport = false
     private var bookshelfExportBookTask: Task<ReaderExportDocument, Error>?
+    private var webDAVTargetObservers: [NSObjectProtocol] = []
+
+    deinit {
+        webDAVTargetObservers.forEach(NotificationCenter.default.removeObserver)
+    }
 
     init(
         sourceRepository: SQLiteSourceRepository,
@@ -1097,6 +1078,51 @@ final class MeViewModel: ObservableObject {
         self.appearanceLibrary = appearanceLibrary
         self.webDAVOperations = webDAVOperations
         self.now = now
+        let targetObserver = NotificationCenter.default.addObserver(
+            forName: .webDAVConnectionTargetDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let changedDefaults = note.userInfo?["defaults"] as? UserDefaults
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard changedDefaults == nil || changedDefaults === self.userDefaults else { return }
+                let ep = self.userDefaults.string(forKey: "webdav.endpoint") ?? ""
+                let user = self.userDefaults.string(forKey: "webdav.username") ?? ""
+                if !self.isVerifiedScopeMatching(endpoint: ep, username: user) {
+                    self.clearWebDAVRemoteState()
+                }
+            }
+        }
+        let importObserver = NotificationCenter.default.addObserver(
+            forName: .appConfigurationDidImport,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let changedDefaults = note.userInfo?[ConfigTransferService.defaultsUserInfoKey] as? UserDefaults
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard changedDefaults == nil || changedDefaults === self.userDefaults else { return }
+                let ep = self.userDefaults.string(forKey: "webdav.endpoint") ?? ""
+                let user = self.userDefaults.string(forKey: "webdav.username") ?? ""
+                if !self.isVerifiedScopeMatching(endpoint: ep, username: user) {
+                    self.clearWebDAVRemoteState()
+                }
+            }
+        }
+        let resetObserver = NotificationCenter.default.addObserver(
+            forName: .appConfigurationDidReset,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let changedDefaults = note.userInfo?[ConfigTransferService.defaultsUserInfoKey] as? UserDefaults
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard changedDefaults == nil || changedDefaults === self.userDefaults else { return }
+                self.clearWebDAVRemoteState()
+            }
+        }
+        webDAVTargetObservers = [targetObserver, importObserver, resetObserver]
     }
 
     func loadSummary() async {
@@ -2467,24 +2493,12 @@ final class MeViewModel: ObservableObject {
         }
 
         var globalAppearanceFallback = BackupGlobalAppearanceRestoreFallback()
-        let previousWebDAVEndpoint = userDefaults.string(forKey: "webdav.endpoint") ?? ""
-        let previousWebDAVUsername = userDefaults.string(forKey: "webdav.username") ?? ""
         if !package.settings.isEmpty {
-            globalAppearanceFallback = try Self.applyBackupSettings(
+            globalAppearanceFallback = try BackupSettingsTransfer.apply(
                 package.settings,
                 userDefaults: userDefaults,
                 appearanceLibrary: appearanceLibrary
             )
-            let updatedWebDAVEndpoint = userDefaults.string(forKey: "webdav.endpoint") ?? ""
-            let updatedWebDAVUsername = userDefaults.string(forKey: "webdav.username") ?? ""
-            if WebDAVConnectionChangeGuard.didConnectionTargetChange(
-                currentEndpoint: previousWebDAVEndpoint,
-                currentUsername: previousWebDAVUsername,
-                newEndpoint: updatedWebDAVEndpoint,
-                newUsername: updatedWebDAVUsername
-            ) {
-                clearWebDAVRemoteState()
-            }
         }
 
         let localNotes = package.localBookAnnotations ?? []
@@ -2810,115 +2824,11 @@ final class MeViewModel: ObservableObject {
         appearanceLibrary: ReaderAppearanceLibrary? = nil,
         migrationSafeArea: UIEdgeInsets? = nil
     ) throws -> [BackupSettingRecord] {
-        let resolvedAppearanceLibrary = appearanceLibrary ?? (userDefaults === UserDefaults.standard ? .shared : nil)
-        if userDefaults.object(forKey: ReaderPreferencesStore.widgetTitleTopKey) != nil
-            || userDefaults.object(forKey: ReaderPreferencesStore.widgetBottomKey) != nil {
-            ReaderPreferencesStore.migrateWidgetVerticalMarginsToRelative(
-                defaults: userDefaults,
-                safeAreaInsets: migrationSafeArea
-            )
-        }
-        ReaderLongPressSelectionPreference.migrateLegacyTrialKeyIfNeeded(defaults: userDefaults)
-        var settings: [BackupSettingRecord] = BackupConstants.settingKinds.compactMap { entry in
-            let key = entry.key
-            let kind = entry.value
-            guard key != "r_popGestureType",
-                  key != "reader.typography.titleParagraphSpacing",
-                  key != BackupConstants.rssSubscriptionsKey,
-                  key != BackupConstants.rssArticlesKey else {
-                return nil
-            }
-            guard let object = userDefaults.object(forKey: key) else { return nil }
-
-            switch kind {
-            case .string:
-                guard let value = object as? String else { return nil }
-                if key == ReaderPreferencesStore.globalAppearanceStorageKey,
-                   let result = ReaderPreferencesStore.decodeAppearanceProfileWithMigrationInfo(
-                       defaults: userDefaults,
-                       key: key,
-                       migrationSafeArea: migrationSafeArea
-                   ) {
-                    let stamped = ReaderPreferencesStore.stampingCustomThemeIDs(
-                        on: result.profile,
-                        using: resolvedAppearanceLibrary
-                    )
-                    let shouldReencode = stamped != result.profile
-                        || (result.didBackfillLegacyFields && !result.hasDeferredVerticalWidgetMigration)
-                    if shouldReencode,
-                       let encoded = try? JSONEncoder().encode(stamped),
-                       let json = String(data: encoded, encoding: .utf8) {
-                        return BackupSettingRecord(key: key, kind: kind, value: json)
-                    }
-                }
-                if key == ReaderLayoutPresetStore.storageKey,
-                   (migrationSafeArea != nil || ReaderViewportLayout.currentWindowSafeAreaInsetsIfAvailable() != nil),
-                   let migrated = ReaderLayoutPresetStore.migrateStoredLibraryIfNeeded(
-                       in: userDefaults,
-                       migrationSafeArea: migrationSafeArea
-                   ),
-                   let json = ReaderLayoutPresetStore.encodeSerializedLibrary(migrated) {
-                    return BackupSettingRecord(key: key, kind: kind, value: json)
-                }
-                if key == ReaderTapZoneConfiguration.key,
-                   !ReaderTapZoneConfiguration.isValidRawValue(value) {
-                    return BackupSettingRecord(
-                        key: key,
-                        kind: kind,
-                        value: ReaderTapZoneConfiguration(rawValue: value).rawValue
-                    )
-                }
-                return BackupSettingRecord(key: key, kind: kind, value: value)
-            case .bool:
-                let value = (object as? Bool) ?? ((object as? NSNumber)?.boolValue)
-                guard let value else { return nil }
-                return BackupSettingRecord(key: key, kind: kind, value: value ? "true" : "false")
-            case .int:
-                let value = (object as? Int) ?? ((object as? NSNumber)?.intValue)
-                guard let value else { return nil }
-                return BackupSettingRecord(key: key, kind: kind, value: String(value))
-            case .double:
-                let value = (object as? Double) ?? ((object as? NSNumber)?.doubleValue)
-                guard let value else { return nil }
-                return BackupSettingRecord(key: key, kind: kind, value: String(value))
-            case .stringArray:
-                guard let value = object as? [String],
-                      let data = try? JSONEncoder().encode(value),
-                      let json = String(data: data, encoding: .utf8) else {
-                    return nil
-                }
-                return BackupSettingRecord(key: key, kind: kind, value: json)
-            case .data:
-                guard let data = object as? Data else { return nil }
-                return BackupSettingRecord(key: key, kind: kind, value: data.base64EncodedString())
-            }
-        }
-
-        if userDefaults.object(forKey: "reader.typography.titleBottomSpacing") == nil,
-           let legacyTitleObject = userDefaults.object(forKey: "reader.typography.titleParagraphSpacing"),
-           let legacyValue = (legacyTitleObject as? Double) ?? (legacyTitleObject as? NSNumber)?.doubleValue {
-            settings.append(BackupSettingRecord(
-                key: "reader.typography.titleBottomSpacing",
-                kind: .double,
-                value: String(ReaderTypographyLimits.clamped(legacyValue, to: ReaderTypographyLimits.titleSpacingInput))
-            ))
-        }
-
-        let rssStore = RSSSubscriptionStore(userDefaults: userDefaults)
-        let subscriptions = try rssStore.loadSubscriptionsResult().get()
-        let articles = try rssStore.loadArticlesResult().get()
-        let encoder = JSONEncoder.rssBackupEncoder
-        settings.append(BackupSettingRecord(
-            key: BackupConstants.rssSubscriptionsKey,
-            kind: .string,
-            value: String(decoding: try encoder.encode(subscriptions), as: UTF8.self)
-        ))
-        settings.append(BackupSettingRecord(
-            key: BackupConstants.rssArticlesKey,
-            kind: .string,
-            value: String(decoding: try encoder.encode(articles), as: UTF8.self)
-        ))
-        return settings.sorted { $0.key < $1.key }
+        try BackupSettingsTransfer.collect(
+            userDefaults: userDefaults,
+            appearanceLibrary: appearanceLibrary,
+            migrationSafeArea: migrationSafeArea.map { BackupVerticalSafeArea(top: $0.top, bottom: $0.bottom) }
+        )
     }
 
     @discardableResult
@@ -2929,207 +2839,13 @@ final class MeViewModel: ObservableObject {
         appearanceLibrary: ReaderAppearanceLibrary? = nil,
         migrationSafeArea: UIEdgeInsets? = nil
     ) throws -> BackupGlobalAppearanceRestoreFallback {
-        let rssSubscriptions = try decodeRSSBackupValue(
-            [RSSSubscription].self,
-            key: BackupConstants.rssSubscriptionsKey,
-            settings: settings
+        try BackupSettingsTransfer.apply(
+            settings,
+            userDefaults: userDefaults,
+            speechProfileStore: speechProfileStore,
+            appearanceLibrary: appearanceLibrary,
+            migrationSafeArea: migrationSafeArea.map { BackupVerticalSafeArea(top: $0.top, bottom: $0.bottom) }
         )
-        let rssArticles = try decodeRSSBackupValue(
-            [RSSArticleRecord].self,
-            key: BackupConstants.rssArticlesKey,
-            settings: settings
-        )
-        let ordinarySettings = settings.filter {
-            $0.key != BackupConstants.rssSubscriptionsKey && $0.key != BackupConstants.rssArticlesKey
-        }
-        if ordinarySettings.contains(where: { $0.key == "discover.displayMode" }) {
-            userDefaults.removeObject(forKey: "discover.prefersCurated")
-        }
-        let hasWebDAVTargetSetting = ordinarySettings.contains(where: {
-            $0.key == "webdav.endpoint" || $0.key == "webdav.username"
-        })
-        let previousWebDAVEndpoint = userDefaults.string(forKey: "webdav.endpoint") ?? ""
-        let previousWebDAVUsername = userDefaults.string(forKey: "webdav.username") ?? ""
-        let incomingWebDAVEndpoint = ordinarySettings.last(where: { $0.key == "webdav.endpoint" })?.value ?? previousWebDAVEndpoint
-        let incomingWebDAVUsername = ordinarySettings.last(where: { $0.key == "webdav.username" })?.value ?? previousWebDAVUsername
-        let webDAVTargetChanged = hasWebDAVTargetSetting
-            && WebDAVConnectionChangeGuard.didConnectionTargetChange(
-                currentEndpoint: previousWebDAVEndpoint,
-                currentUsername: previousWebDAVUsername,
-                newEndpoint: incomingWebDAVEndpoint,
-                newUsername: incomingWebDAVUsername
-            )
-        if hasWebDAVTargetSetting {
-            WebDAVCredentialStore.rememberLegacyScope(in: userDefaults)
-        }
-        if webDAVTargetChanged {
-            userDefaults.set(false, forKey: "webdav.autoSync")
-            userDefaults.removeObject(forKey: "webdav.lastAutoSyncAt")
-        }
-        let speechKeys = Set(ordinarySettings.lazy.map(\.key).filter { $0.hasPrefix("tr_speech") })
-        // Load the live profile store before writing legacy endpoint settings.
-        let speechProfiles = speechKeys.isEmpty ? nil
-            : (speechProfileStore ?? (userDefaults === UserDefaults.standard ? .shared : nil))
-        let resolvedAppearanceLibrary = appearanceLibrary ?? (userDefaults === UserDefaults.standard ? .shared : nil)
-        var globalAppearanceFallback = BackupGlobalAppearanceRestoreFallback()
-        let comicKey = ReaderPopGestureMode.comicPopGestureKey
-        if !ordinarySettings.contains(where: { $0.key == comicKey }),
-           let legacy = ordinarySettings.first(where: { $0.key == "r_popGestureType" }),
-           let mode = Int(legacy.value) {
-            userDefaults.set(mode, forKey: comicKey)
-        }
-        let titleTopKey = "reader.typography.titleTopSpacing"
-        let titleBottomKey = "reader.typography.titleBottomSpacing"
-        if !ordinarySettings.contains(where: { $0.key == titleBottomKey }),
-           let legacy = ordinarySettings.first(where: { $0.key == "reader.typography.titleParagraphSpacing" }),
-           let spacing = Double(legacy.value) {
-            userDefaults.set(
-                ReaderTypographyLimits.clamped(spacing, to: ReaderTypographyLimits.titleSpacingInput),
-                forKey: titleBottomKey
-            )
-            if !ordinarySettings.contains(where: { $0.key == titleTopKey }) {
-                userDefaults.set(ReaderTypographyLimits.defaultTitleTopSpacing, forKey: titleTopKey)
-            }
-        }
-        let resolvedRestoreSafeArea = ordinarySettings.isEmpty
-            ? nil
-            : (migrationSafeArea ?? ReaderViewportLayout.currentWindowSafeAreaInsets())
-        let backupHasRelativeVerticalMargins = ordinarySettings.last(where: {
-            $0.key == ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey
-        })?.value == "true"
-        let backupHasVerticalWidgetKeys = ordinarySettings.contains(where: {
-            $0.key == ReaderPreferencesStore.widgetTitleTopKey
-                || $0.key == ReaderPreferencesStore.widgetBottomKey
-        })
-        let localWasRelativeBeforeRestore = userDefaults.bool(
-            forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey
-        )
-        // 若本机尚未完成旧版垂直边距迁移，先在合并备份前迁移本机原有旧值，
-        // 这样后续仅换算备份里实际出现的字段时，既不会改写本机已迁移字段，也不会遗漏本机未迁移旧字段。
-        if let resolvedRestoreSafeArea,
-           backupHasVerticalWidgetKeys || backupHasRelativeVerticalMargins {
-            ReaderPreferencesStore.migrateWidgetVerticalMarginsToRelative(
-                defaults: userDefaults,
-                safeAreaInsets: resolvedRestoreSafeArea
-            )
-        }
-        var hasGlobalAppearanceSetting = false
-        for item in ordinarySettings where item.key != "r_popGestureType" && item.key != "reader.typography.titleParagraphSpacing" {
-            if webDAVTargetChanged && (item.key == "webdav.autoSync" || item.key == "webdav.lastAutoSyncAt") {
-                continue
-            }
-            if item.key == ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey {
-                // 不重置已完成迁移的共用版本标记，避免重新换算未包含在备份中的本机字段。
-                if item.value == "true" {
-                    userDefaults.set(true, forKey: item.key)
-                } else if !localWasRelativeBeforeRestore && !backupHasVerticalWidgetKeys {
-                    userDefaults.set(false, forKey: item.key)
-                }
-                continue
-            }
-            switch item.kind {
-            case .string:
-                userDefaults.set(item.value, forKey: item.key)
-            case .bool:
-                userDefaults.set(item.value == "true", forKey: item.key)
-            case .int:
-                if let value = Int(item.value) {
-                    userDefaults.set(value, forKey: item.key)
-                }
-            case .double:
-                if let value = Double(item.value) {
-                    if !backupHasRelativeVerticalMargins,
-                       let safeArea = resolvedRestoreSafeArea,
-                       let migrated = ReaderPreferencesStore.migratedLegacyVerticalWidgetMarginValue(
-                           forKey: item.key,
-                           rawValue: value,
-                           safeAreaInsets: safeArea
-                       ) {
-                        userDefaults.set(migrated, forKey: item.key)
-                    } else {
-                        userDefaults.set(value, forKey: item.key)
-                    }
-                }
-            case .stringArray:
-                if let data = item.value.data(using: .utf8),
-                   let value = try? JSONDecoder().decode([String].self, from: data) {
-                    userDefaults.set(value, forKey: item.key)
-                }
-            case .data:
-                if let data = Data(base64Encoded: item.value) {
-                    userDefaults.set(data, forKey: item.key)
-                }
-            }
-            if item.key == ReaderPreferencesStore.globalAppearanceStorageKey {
-                hasGlobalAppearanceSetting = true
-            }
-        }
-        if backupHasVerticalWidgetKeys {
-            userDefaults.set(true, forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey)
-        }
-        if let resolvedRestoreSafeArea {
-            if hasGlobalAppearanceSetting {
-                if let result = ReaderPreferencesStore.decodeAppearanceProfileWithMigrationInfo(
-                    defaults: userDefaults,
-                    key: ReaderPreferencesStore.globalAppearanceStorageKey,
-                    migrationSafeArea: resolvedRestoreSafeArea
-                ) {
-                    let reconciled = ReaderPreferencesStore.reconcileGlobalAppearanceForRestore(
-                        result.profile,
-                        using: resolvedAppearanceLibrary
-                    )
-                    globalAppearanceFallback = reconciled.fallback
-                    let shouldPersist = reconciled.profile != result.profile
-                        || (result.didBackfillLegacyFields && !result.hasDeferredVerticalWidgetMigration)
-                    if shouldPersist,
-                       let encoded = try? JSONEncoder().encode(reconciled.profile),
-                       let json = String(data: encoded, encoding: .utf8) {
-                        userDefaults.set(json, forKey: ReaderPreferencesStore.globalAppearanceStorageKey)
-                    }
-                }
-                ReaderPreferencesStore.notifyGlobalAppearanceReloaded(in: userDefaults)
-            }
-            ReaderPreferencesStore.notifyStandardLayoutReloaded(in: userDefaults)
-            if ordinarySettings.contains(where: { $0.key == ReaderLayoutPresetStore.storageKey }) {
-                _ = ReaderLayoutPresetStore.migrateStoredLibraryIfNeeded(
-                    in: userDefaults,
-                    migrationSafeArea: resolvedRestoreSafeArea
-                )
-                ReaderLayoutPresetStore.notifyReloaded(in: userDefaults)
-            }
-        }
-        if rssSubscriptions != nil || rssArticles != nil {
-            let rssStore = RSSSubscriptionStore(userDefaults: userDefaults)
-            let subscriptions = try rssSubscriptions ?? rssStore.loadSubscriptionsResult().get()
-            let articles = try rssArticles ?? rssStore.loadArticlesResult().get()
-            guard rssStore.replaceAll(subscriptions: subscriptions, articles: articles) else {
-                throw ReaderError.storageFailure(String(localized: "RSS 备份恢复失败，原有 RSS 快照已保留。"))
-            }
-        }
-        if ordinarySettings.contains(where: { $0.key == ReaderLongPressSelectionPreference.storageKey }) {
-            userDefaults.removeObject(forKey: ReaderLongPressSelectionPreference.legacyTrialStorageKey)
-        }
-        speechProfiles?.restoreLegacySpeechSettings(keys: speechKeys)
-        if webDAVTargetChanged && userDefaults === UserDefaults.standard {
-            WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
-        }
-        if userDefaults === UserDefaults.standard,
-           ordinarySettings.contains(where: { $0.key == BookReadingModeOverrideStore.storageKey }) {
-            BookReadingModeOverrideStore.shared.reloadFromDefaults()
-        }
-        return globalAppearanceFallback
-    }
-
-    private static func decodeRSSBackupValue<T: Decodable>(
-        _ type: T.Type,
-        key: String,
-        settings: [BackupSettingRecord]
-    ) throws -> T? {
-        guard let value = settings.first(where: { $0.key == key })?.value else { return nil }
-        guard let data = value.data(using: .utf8) else {
-            throw ReaderError.storageFailure(String(localized: "RSS 备份内容编码无效。"))
-        }
-        return try JSONDecoder.rssBackupDecoder.decode(type, from: data)
     }
 }
 
@@ -3140,11 +2856,6 @@ private extension JSONEncoder {
         return encoder
     }
 
-    static var rssBackupEncoder: JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
-    }
 }
 
 private extension JSONDecoder {
@@ -3173,11 +2884,6 @@ private extension JSONDecoder {
         return decoder
     }
 
-    static var rssBackupDecoder: JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
-    }
 }
 
 private extension JSONDecoder {

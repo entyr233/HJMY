@@ -1855,10 +1855,6 @@ private struct ReaderScreen: View {
         ReaderPaginationController.progress(currentPage: currentPage, totalPages: totalPages)
     }
 
-    private var bottomToolbarSafePadding: CGFloat {
-        max(viewportSafeAreaInsets.bottom, 10)
-    }
-
     private var readerToolbarPanelBottomOffset: CGFloat {
         readerBottomChromeHeight + readerSafeAreaBottomInset
     }
@@ -2377,31 +2373,6 @@ private struct ReaderScreen: View {
         ReaderFontPanel(fontOptions: appearance.fontOptions, selectedFontName: readerFontName,
                         fontWeight: preferenceBinding(\.fontWeight), onSelectFont: selectReaderFont,
                         onOpenAppearanceManager: { appearanceManagerMode = .fonts })
-    }
-
-    private var themePanelContent: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: AppSpacing.standard) {
-                backgroundManagementButton
-                panelSection("主题") {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: AppSpacing.standard) {
-                            ForEach(appearance.themeOptions) { theme in
-                                themePreviewButton(for: theme)
-                            }
-                        }
-                        .padding(.vertical, AppSpacing.xSmall)
-                    }
-                }
-
-                Text("主题会同步更新阅读背景、正文颜色和深色模式。")
-                    .appChromeFont(size: 12)
-                    .foregroundStyle(ReadingChromeStyle.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.bottom, AppSpacing.xSmall)
-        }
-        .frame(maxHeight: 180)
     }
 
 
@@ -3799,146 +3770,6 @@ private struct ReaderScreen: View {
         }
     }
 
-    private func fontPreviewButton(for option: ReaderFontOption) -> some View {
-        let isSelected = selectedFontOption.fontName == option.fontName
-        return Button {
-            selectReaderFont(option)
-        } label: {
-            VStack(spacing: AppSpacing.small) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: AppRadius.medium, style: .continuous)
-                        .fill(ReadingChromeStyle.onChrome(isSelected ? 0.13 : 0.08))
-
-                    if let previewImage = option.previewImage {
-                        Image(previewImage)
-                            .resizable()
-                            .scaledToFit()
-                            .padding(AppSpacing.small)
-                    } else {
-                        Text("Aa")
-                            .appChromeFont(size: 27, weight: .semibold)
-                            .foregroundStyle(ReadingChromeStyle.onChrome(0.84))
-                    }
-                }
-                .frame(width: 86, height: 62)
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppRadius.medium, style: .continuous)
-                        .stroke(isSelected ? XiangseStyle.readerAccent : ReadingChromeStyle.onChrome(0.16), lineWidth: isSelected ? 2 : 1)
-                )
-
-                Text(option.title)
-                    .appChromeFont(size: 12, weight: isSelected ? .semibold : .regular)
-                    .foregroundStyle(isSelected ? ReadingChromeStyle.onChrome(1) : ReadingChromeStyle.onChrome(0.66))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-            .frame(width: 88)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func themePreviewButton(for theme: ReaderThemeOption) -> some View {
-        let isSelected = readerTheme.id == theme.id
-        return Button {
-            selectReaderTheme(theme)
-        } label: {
-            VStack(spacing: AppSpacing.small) {
-                ZStack(alignment: .bottomTrailing) {
-                    ReaderThemeTextureView(theme: theme, isThumbnail: true)
-                        .frame(width: 54, height: 54)
-                        .background(theme.fallbackBackgroundColor)
-                        .clipShape(Circle())
-
-                    if isSelected, let selectedAssetName = theme.selectedAssetName {
-                        Image(selectedAssetName)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 18, height: 18)
-                    }
-                }
-                .overlay(
-                    Image("theme_circle")
-                        .resizable()
-                        .scaledToFit()
-                        .opacity(isSelected ? 1 : 0.32)
-                )
-                .frame(width: 54, height: 54)
-                .overlay(alignment: .topTrailing) { ReaderWallpaperBadge(isRequired: theme.requiresProWallpaper) }
-                .shadow(color: Color.black.opacity(0.18), radius: 3, y: 2)
-
-                Text(theme.title)
-                    .appChromeFont(size: 12, weight: isSelected ? .semibold : .regular)
-                    .foregroundStyle(isSelected ? ReadingChromeStyle.onChrome(1) : ReadingChromeStyle.onChrome(0.66))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-            .frame(width: 58)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("reader.wallpaper.option.\(theme.storageIndex)")
-    }
-
-    @ViewBuilder
-    private func panelSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: AppSpacing.compact) {
-            Text(title)
-                .appChromeFont(size: 13, weight: .semibold)
-                .foregroundStyle(ReadingChromeStyle.secondaryText)
-                .accessibilityAddTraits(.isHeader)
-            content()
-        }
-    }
-
-    private func toolActionTile(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: AppSpacing.small) {
-                Image(systemName: systemImage)
-                    .appChromeFont(size: 18, weight: .medium)
-                    .foregroundStyle(Color.orange)
-                Text(title)
-                    .appChromeFont(size: 14, weight: .semibold)
-                    .foregroundStyle(ReadingChromeStyle.onChrome(1))
-                    .multilineTextAlignment(.leading)
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(ReadingChromeStyle.onChrome(0.07))
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func panelLinkRow(title: String, subtitle: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: AppSpacing.compact) {
-                VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
-                    Text(title)
-                        .appChromeFont(size: 15, weight: .semibold)
-                        .foregroundStyle(ReadingChromeStyle.onChrome(1))
-                    Text(subtitle)
-                        .appChromeFont(size: 12)
-                        .foregroundStyle(ReadingChromeStyle.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .appChromeFont(size: 13, weight: .semibold)
-                    .foregroundStyle(ReadingChromeStyle.onChrome(0.4))
-            }
-            .contentShape(Rectangle())
-            .padding(.horizontal, 14)
-            .padding(.vertical, AppSpacing.compact)
-            .background(
-                RoundedRectangle(cornerRadius: AppRadius.large, style: .continuous)
-                    .fill(ReadingChromeStyle.hairline)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
     private func toastOverlay(message: String) -> some View {
         VStack {
             Spacer()
@@ -3970,24 +3801,6 @@ private struct ReaderScreen: View {
                 message: "如果章节、目录或换章失败，阅读器会尽量保留当前可读正文，并给出重试正文、重试目录、打开目录、复制诊断等下一步操作。"
             )
         ]
-    }
-
-    private var fontManagementButton: some View {
-        Button("导入与管理字体", systemImage: "square.and.arrow.down") {
-            appearanceManagerMode = .fonts
-        }
-        .appChromeFont(size: 14).foregroundStyle(ReaderSettingsStyle.accent)
-        .padding(AppSpacing.compact).frame(maxWidth: .infinity)
-        .accessibilityIdentifier("reader.appearance.manage")
-    }
-
-    private var backgroundManagementButton: some View {
-        Button("导入与管理自定义背景", systemImage: "square.and.arrow.down") {
-            appearanceManagerMode = .backgrounds
-        }
-        .appChromeFont(size: 14).foregroundStyle(ReaderSettingsStyle.accent)
-        .padding(AppSpacing.compact).frame(maxWidth: .infinity)
-        .accessibilityIdentifier("reader.appearance.manageBackgrounds")
     }
 
     private func openBookAppearanceEditor() {
@@ -4032,18 +3845,6 @@ private struct ReaderScreen: View {
 
     private var readerQuickThemeChoices: [ReaderQuickThemeChoice] {
         ReaderQuickThemeChoice.shortcuts(current: readerTheme)
-    }
-
-    private var readerChromeTitle: String {
-        let trimmedBookTitle = viewModel.bookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedBookTitle.isEmpty {
-            return trimmedBookTitle
-        }
-        return visibleChapterTitle
-    }
-
-    private var selectedFontOption: ReaderFontOption {
-        appearance.fontOptions.first(where: { $0.fontName == readerFontName }) ?? ReaderFontOption.presets[0]
     }
 
     private var readerFontName: String {
@@ -5911,10 +5712,6 @@ private struct ReaderScreen: View {
         }
     }
 
-    private func scheduleTutorialHintIfNeeded() {
-        // 取消正文就绪时自动弹出阅读提示与引导浮层，不主动打扰阅读
-    }
-
     private var readerTextUpdateKey: String {
         "\(viewModel.currentChapter.id)|\(viewModel.contentRevision)|\(effectiveFanjianMode)"
     }
@@ -6405,37 +6202,6 @@ private struct ReaderScreen: View {
             )
             if let request { slideLoad.finish(request, success: success) }
         }
-    }
-
-    private func handleReachEdge(
-        side: ReaderAdjacentChapterSide,
-        targetIndex: Int?,
-        exhaustedMessage: String,
-        preparedMessage: String
-    ) async {
-        guard !viewModel.isLoading else { return }
-        let sourceIndex = visibleChapterIndex
-        guard let targetIndex else {
-            await showToast(exhaustedMessage)
-            return
-        }
-        let request = ReaderEdgeRecenterRequest(
-            side: side,
-            sourceChapterIndex: sourceIndex,
-            targetChapterIndex: targetIndex
-        )
-        guard pendingEdgeRecenter != request else {
-            logReaderPageEvent("edgeRecenter suppressed side=\(side) target=\(targetIndex)")
-            return
-        }
-        pendingEdgeRecenter = request
-        logReaderEvent("interaction reach\(side == .previous ? "Leading" : "Trailing")Edge target=\(targetIndex)")
-        await viewModel.recenterPageWindow(around: targetIndex)
-        if pendingEdgeRecenter == request {
-            pendingEdgeRecenter = nil
-        }
-        guard visibleChapterIndex == sourceIndex else { return }
-        await showToast(preparedMessage)
     }
 
     private func readableChapterIndex(before index: Int) -> Int? {

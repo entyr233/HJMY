@@ -73,6 +73,23 @@ enum BookReadingModeOverride: String, CaseIterable, Identifiable, Codable, Hasha
     }
 }
 
+struct BookReadingModeOverrideConflict: Equatable, Sendable {
+    let sourceID: String
+    /// 本机该书源的有效模式；旧版单书键存在多种不同模式时为 `nil`。
+    let localMode: BookReadingModeOverride?
+    let incomingMode: BookReadingModeOverride
+}
+
+struct BookReadingModeOverrideMergeResult: Equatable, Sendable {
+    let mergedMap: [String: BookReadingModeOverride]
+    let mergedCount: Int
+    let unchangedCount: Int
+    let conflicts: [BookReadingModeOverrideConflict]
+
+    var didChange: Bool { mergedCount > 0 }
+    var hasIncomingEntries: Bool { mergedCount > 0 || unchangedCount > 0 || !conflicts.isEmpty }
+}
+
 /// 保持在 MainActor 上读写 UserDefaults，与 `BookRuntimeKindStore` 一致，避免后台写锁与 SwiftUI 观察者死锁。
 @MainActor
 final class BookReadingModeOverrideStore: ObservableObject {
@@ -162,7 +179,106 @@ final class BookReadingModeOverrideStore: ObservableObject {
 
     /// 校验备份 JSON 格式是否合法。
     nonisolated static func isValidBackupJSON(_ raw: String) -> Bool {
-        decodeJSON(raw) != nil
+        decodeNormalizedBackupJSON(raw) != nil
+    }
+
+    /// 解析并规范化备份中的阅读模式表（书源级键与旧版 v1 单书键）；拒绝非法模式、空键或规范化后冲突的重复项。
+    nonisolated static func decodeNormalizedBackupJSON(_ raw: String) -> [String: BookReadingModeOverride]? {
+        guard let data = raw.data(using: .utf8),
+              let rawMap = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return nil
+        }
+        var result: [String: BookReadingModeOverride] = [:]
+        result.reserveCapacity(rawMap.count)
+        for (rawKey, rawValue) in rawMap {
+            guard let mode = BookReadingModeOverride.fromPersistedRawValue(rawValue) else {
+                return nil
+            }
+            let normalizedKey: String?
+            if let separator = rawKey.firstIndex(of: "\u{1f}") {
+                let sourcePart = String(rawKey[..<separator])
+                let idPart = String(rawKey[rawKey.index(after: separator)...])
+                normalizedKey = canonicalKey(sourceID: sourcePart, identifier: idPart)
+            } else {
+                normalizedKey = canonicalSourceKey(sourceID: rawKey)
+            }
+            guard let key = normalizedKey else { return nil }
+            if let existing = result[key], existing != mode {
+                return nil
+            }
+            result[key] = mode
+        }
+        return result
+    }
+
+    /// 计算将备份 JSON 合并到本机表后的结果：
+    /// 保留未涉及的书源与旧版单书键；缺省、空白或 `{}` 不清空任何数据；同源冲突默认保留本机并报告。
+    nonisolated static func merge(
+        existingJSON: String?,
+        incomingJSON: String?
+    ) -> BookReadingModeOverrideMergeResult? {
+        let existing = existingJSON.flatMap(decodeJSON) ?? [:]
+        let raw = incomingJSON?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let incoming = decodeNormalizedBackupJSON(raw.isEmpty ? "{}" : raw) else { return nil }
+
+        // 按书源索引本机旧单书记录，区分没有记录、模式一致和模式混合。
+        var legacyModes: [String: Set<BookReadingModeOverride>] = [:]
+        for (key, mode) in existing {
+            guard let separator = key.firstIndex(of: "\u{1f}") else { continue }
+            legacyModes[String(key[..<separator]), default: []].insert(mode)
+        }
+
+        var merged = existing
+        var unchanged = 0
+        var conflicts: [String: BookReadingModeOverrideConflict] = [:]
+        // 书源键是该源所有旧单书键的前缀，排序后优先处理。
+        for (key, mode) in incoming.sorted(by: { $0.key < $1.key }) {
+            let source = String(key.prefix { $0 != "\u{1f}" })
+            let local = existing[source] ?? existing[key]
+            if local == nil, merged[source] != nil { continue }
+
+            let modes = legacyModes[source]
+            let uniform = modes?.count == 1 ? modes?.first : nil
+            let effective = local ?? uniform
+            let wouldOverrideLocalBooks = key == source && modes != nil
+            let conflictsWithFallback = uniform != nil && uniform != mode
+            if local == nil && !wouldOverrideLocalBooks && !conflictsWithFallback {
+                merged[key] = mode
+            } else if effective == mode {
+                unchanged += 1
+            } else if conflicts[source] == nil {
+                conflicts[source] = BookReadingModeOverrideConflict(
+                    sourceID: source, localMode: effective, incomingMode: mode
+                )
+            }
+        }
+        return BookReadingModeOverrideMergeResult(
+            mergedMap: merged,
+            mergedCount: merged.count - existing.count,
+            unchangedCount: unchanged,
+            conflicts: conflicts.values.sorted { $0.sourceID < $1.sourceID }
+        )
+    }
+
+    /// 只读预览合并结果（供恢复确认页使用）。
+    nonisolated static func previewMergeBackupJSON(
+        _ rawJSON: String?,
+        in defaults: UserDefaults
+    ) -> BookReadingModeOverrideMergeResult? {
+        merge(existingJSON: defaults.string(forKey: storageKey), incomingJSON: rawJSON)
+    }
+
+    /// 将备份阅读模式表按合并语义写入 `defaults`；无变更时不写盘、不递增版本号。
+    @discardableResult
+    func mergeBackupJSON(_ rawJSON: String?) -> BookReadingModeOverrideMergeResult? {
+        let existingJSON = defaults.string(forKey: Self.storageKey)
+        guard let result = Self.merge(existingJSON: existingJSON, incomingJSON: rawJSON) else {
+            return nil
+        }
+        if result.didChange {
+            persist(result.mergedMap)
+        }
+        return result
     }
 
     /// 规范化书源级键。

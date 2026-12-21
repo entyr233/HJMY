@@ -21,13 +21,20 @@ struct LocalBackupModuleWriter {
     let appearanceLibrary: ReaderAppearanceLibrary?
     var rssStoreFactory: @MainActor (UserDefaults) -> RSSSubscriptionStore = { RSSSubscriptionStore(userDefaults: $0) }
     var deviceClass: ReaderLayoutPreset.DeviceClass? = nil
+    var customCoversRootURL: URL = BookCustomCoverFiles.root
+    var readingModeOverrideStore: BookReadingModeOverrideStore? = nil
 
     private struct RestoreExecutionState {
         var report = LocalBackupRestoreReport()
         var didChangeBookshelf = false
         var didChangeSettings = false
+        var didChangeGlobalAppearance = false
+        var didChangeLayoutPresets = false
         var restoredLocalBookIDs = Set<String>()
-        var restoredOnlineBookIDs = Set<String>()
+        /// 任务内惰性在线索引：全量恢复至多全表读取 1 次，纯设置恢复 0 次；仅在写入成功后回写缓存。
+        var onlineEntriesByID: [String: ReadingProgressEntry]? = nil
+        var onlineBookIDs: Set<String>? = nil
+        var localKnownBookIDs: Set<String>? = nil
     }
 
     private struct PendingAnnotationFieldState: Codable, Equatable {
@@ -85,15 +92,14 @@ struct LocalBackupModuleWriter {
         // 3. 书源
         if validSelection.contains(.sources), let sources = payload.sources {
             await runModule(label: String(localized: "书源"), state: &state) { state in
-                try await restoreSources(sources, into: &state.report)
+                try await restoreSources(sources, alreadyValidated: normalized.sourcesValidated, into: &state.report)
             }
         }
 
         // 4. 书架（不改阅读位置、分组、书签和笔记）
         if validSelection.contains(.bookshelf), let shelf = payload.bookshelf {
             await runModule(label: String(localized: "书架"), state: &state) { state in
-                let ids = try await restoreBookshelf(shelf, resolveAsset: resolveAsset, state: &state)
-                state.restoredOnlineBookIDs.formUnion(ids)
+                try await restoreBookshelf(shelf, resolveAsset: resolveAsset, state: &state)
             }
         }
 
@@ -107,11 +113,7 @@ struct LocalBackupModuleWriter {
         // 6. 书架分组（同时处理在线与本地，不改封面和进度）
         if validSelection.contains(.bookshelfGroups), let groupsPayload = payload.bookshelfGroups {
             await runModule(label: String(localized: "书架分组"), state: &state) { state in
-                try await restoreBookshelfGroups(
-                    groupsPayload,
-                    extraOnlineIDs: state.restoredOnlineBookIDs,
-                    state: &state
-                )
+                try await restoreBookshelfGroups(groupsPayload, state: &state)
             }
         }
 
@@ -125,12 +127,10 @@ struct LocalBackupModuleWriter {
         // 8. 书签与划线/笔记分别独立执行，书签数据库异常不得中断无依赖的划线/笔记恢复。
         if validSelection.contains(.bookmarks) {
             await runModule(label: String(localized: "书签"), state: &state) { state in
-                let knownBookIDs = try await currentKnownBookIDs(
-                    extraLocalIDs: state.restoredLocalBookIDs,
-                    extraOnlineIDs: state.restoredOnlineBookIDs
-                )
+                let bookmarks = payload.bookmarks ?? []
+                let knownBookIDs: Set<String> = bookmarks.isEmpty ? [] : try await currentKnownBookIDs(state: &state)
                 try await restoreBookmarks(
-                    payload.bookmarks ?? [],
+                    bookmarks,
                     legacyBookmarksArray: normalized.legacyBookmarksArray,
                     knownBookIDs: knownBookIDs,
                     into: &state.report
@@ -139,10 +139,7 @@ struct LocalBackupModuleWriter {
         }
         if validSelection.contains(.highlights) || validSelection.contains(.notes) {
             await runModule(label: String(localized: "划线与笔记"), state: &state) { state in
-                let knownBookIDs = try await currentKnownBookIDs(
-                    extraLocalIDs: state.restoredLocalBookIDs,
-                    extraOnlineIDs: state.restoredOnlineBookIDs
-                )
+                let knownBookIDs = try await currentKnownBookIDs(state: &state)
                 try await restoreHighlightsAndNotes(
                     highlights: validSelection.contains(.highlights) ? payload.highlights : nil,
                     notes: validSelection.contains(.notes) ? payload.notes : nil,
@@ -155,10 +152,13 @@ struct LocalBackupModuleWriter {
         // 9. 当前排版
         if validSelection.contains(.currentLayout), let layoutPayload = payload.currentLayout {
             await runModule(label: String(localized: "当前排版"), state: &state) { state in
-                let changed = try applyCurrentLayout(layoutPayload, isLegacy: normalized.isLegacyFormat, into: &state.report)
+                let changed = try applyCurrentLayout(layoutPayload, into: &state.report)
                 if changed {
                     state.didChangeSettings = true
                     state.report.writtenItemCount += 1
+                    if layoutPayload.globalDayLayoutJSON != nil || layoutPayload.globalNightLayoutJSON != nil {
+                        state.didChangeGlobalAppearance = true
+                    }
                 }
             }
         }
@@ -166,12 +166,13 @@ struct LocalBackupModuleWriter {
         // 10. 我的排版方案（只恢复方案库，不切换当前排版）
         if validSelection.contains(.layoutPresets), let presetSettings = payload.layoutPresetsSettings {
             await runModule(label: String(localized: "我的排版方案"), state: &state) { state in
-                _ = try MeViewModel.applyBackupSettings(
+                _ = try BackupSettingsTransfer.apply(
                     presetSettings,
                     userDefaults: userDefaults,
-                    appearanceLibrary: appearanceLibrary
+                    appearanceLibrary: appearanceLibrary,
+                    emitNotifications: false
                 )
-                ReaderLayoutPresetStore.notifyReloaded(in: userDefaults)
+                state.didChangeLayoutPresets = true
                 state.didChangeSettings = true
                 state.report.writtenItemCount += 1
                 state.report.summaryLines.append(String(localized: "我的排版方案：已恢复（未切换当前排版）"))
@@ -181,10 +182,13 @@ struct LocalBackupModuleWriter {
         // 11. 阅读配色（绝不使用备份中未选中的排版作为回退）
         if validSelection.contains(.readingColors), let colorsPayload = payload.readingColors {
             await runModule(label: String(localized: "阅读配色"), state: &state) { state in
-                let changed = try applyReadingColors(colorsPayload, isLegacy: normalized.isLegacyFormat, into: &state.report)
+                let changed = try applyReadingColors(colorsPayload, into: &state.report)
                 if changed {
                     state.didChangeSettings = true
                     state.report.writtenItemCount += 1
+                    if colorsPayload.globalAppearanceColors != nil {
+                        state.didChangeGlobalAppearance = true
+                    }
                 }
             }
         }
@@ -211,53 +215,44 @@ struct LocalBackupModuleWriter {
             }
         }
 
-        // 14. 独立设置组（统一走 `MeViewModel.applyBackupSettings`，复用旧键迁移与关联仓库同步）
-        let settingGroups: [(LocalBackupItemID, [BackupSettingRecord]?, String)] = [
-            (.pageTurnAndGestures, payload.pageTurnAndGesturesSettings, String(localized: "翻页和手势")),
-            (.comicAndAppearanceSettings, payload.comicAndAppearanceSettings, String(localized: "外观与漫画设置")),
-            (.bookshelfAndHomeSettings, payload.bookshelfAndHomeSettings, String(localized: "书架和首页设置")),
-            (.searchSettings, payload.searchSettings, String(localized: "搜索设置")),
-            (.speechSettings, payload.speechSettings, String(localized: "听书设置"))
-        ]
-        for (itemID, validatedItems, label) in settingGroups {
-            guard validSelection.contains(itemID), let validatedItems else { continue }
-            await runModule(label: label, state: &state) { state in
-                _ = try MeViewModel.applyBackupSettings(
+        // 14. 独立设置组（统一走 `BackupSettingsTransfer.apply`，由末尾一次性发出通知）
+        for spec in LocalBackupRestorePlanBuilder.ordinarySettingModules {
+            guard validSelection.contains(spec.id),
+                  let validatedItems = payload[keyPath: spec.keyPath] else { continue }
+            await runModule(label: spec.label, state: &state) { state in
+                _ = try BackupSettingsTransfer.apply(
                     validatedItems,
                     userDefaults: userDefaults,
-                    appearanceLibrary: appearanceLibrary
+                    appearanceLibrary: appearanceLibrary,
+                    emitNotifications: false
                 )
-                if itemID == .speechSettings {
+                if spec.id == .speechSettings {
                     state.report.summaryLines.append(String(localized: "听书设置：已恢复（未包含鉴权与密码）"))
                 } else {
-                    state.report.summaryLines.append(String(localized: "\(label)：已恢复"))
+                    state.report.summaryLines.append(String(localized: "\(spec.label)：已恢复"))
                 }
                 state.report.writtenItemCount += 1
                 state.didChangeSettings = true
             }
         }
 
-        // 15. WebDAV 连接设置（缺失字段保留现值；目标实质变更时强制暂停自动上传）
+        // 15. WebDAV 连接设置（缺失字段保留现值；目标实质变更时强制暂停自动上传并使远端状态失效）
         if validSelection.contains(.webDAVSettings), let dav = payload.webDAVConnection {
             await runModule(label: String(localized: "WebDAV 连接设置"), state: &state) { state in
-                let didPauseAutoSync = WebDAVConnectionChangeGuard.applyConnectionChange(
+                let change = WebDAVConnectionChangeGuard.applyConnectionChange(
                     endpoint: dav.endpoint,
                     username: dav.username,
                     intervalHours: dav.autoSyncIntervalHours,
+                    restoreStrategy: dav.restoreStrategy,
                     in: userDefaults
                 )
-                if let strategyRaw = dav.restoreStrategy,
-                   BackupRestoreMergeStrategy(rawValue: strategyRaw) != nil {
-                    userDefaults.set(strategyRaw, forKey: "webdav.restoreStrategy")
-                }
-                if userDefaults === UserDefaults.standard {
-                    WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
-                }
                 state.didChangeSettings = true
                 state.report.writtenItemCount += 1
-                if didPauseAutoSync {
+                if change.didPauseAutoSync {
                     state.report.warnings.append(String(localized: "检测到 WebDAV 服务器或账号变化，已暂停自动备份，请重新验证密码后再手动开启。"))
                     state.report.summaryLines.append(String(localized: "WebDAV 连接设置：已更新并暂停自动备份"))
+                } else if change.targetChanged {
+                    state.report.summaryLines.append(String(localized: "WebDAV 连接设置：服务器或账号已变更，已清理旧远端状态"))
                 } else {
                     state.report.summaryLines.append(String(localized: "WebDAV 连接设置：已更新（不含密码，未自动开启同步）"))
                 }
@@ -272,7 +267,18 @@ struct LocalBackupModuleWriter {
             NotificationCenter.default.post(name: .bookshelfDidChange, object: nil)
         }
         if state.didChangeSettings {
-            NotificationCenter.default.post(name: .appConfigurationDidImport, object: nil)
+            if state.didChangeGlobalAppearance {
+                ReaderPreferencesStore.notifyGlobalAppearanceReloaded(in: userDefaults)
+            }
+            if state.didChangeLayoutPresets {
+                ReaderLayoutPresetStore.notifyReloaded(in: userDefaults)
+            }
+            ReaderPreferencesStore.notifyStandardLayoutReloaded(in: userDefaults)
+            NotificationCenter.default.post(
+                name: .appConfigurationDidImport,
+                object: nil,
+                userInfo: [ConfigTransferService.defaultsUserInfoKey: userDefaults]
+            )
         }
         state.report.finalizeOutcome()
         return state.report
@@ -391,9 +397,12 @@ struct LocalBackupModuleWriter {
 
     private func restoreSources(
         _ sources: [StoredSource],
+        alreadyValidated: Bool,
         into report: inout LocalBackupRestoreReport
     ) async throws {
-        let validated = try BackupPackage.validatedSources(sources, environment: .current)
+        let validated = alreadyValidated
+            ? sources
+            : try BackupPackage.validatedSources(sources, environment: .current)
         let localSources = try await sourceRepository.fetchAll()
         let localByAlias = Dictionary(localSources.map { ($0.alias, $0) }, uniquingKeysWith: { _, latest in latest })
         var count = 0
@@ -420,14 +429,53 @@ struct LocalBackupModuleWriter {
         }
     }
 
+    private func preserve(_ existing: String?, fallback: String) -> String {
+        guard let existing, !existing.isEmpty else { return fallback }
+        return existing
+    }
+
+    /// 书架和历史共用展示字段，已有章节和定位只能由进度模块更新。
+    private func mergeBook(
+        _ record: BackupShelfBookRecord,
+        addToShelf: Bool,
+        state: inout RestoreExecutionState
+    ) async throws -> Bool {
+        let existing = state.onlineEntriesByID?[record.bookID]
+        var updatedAt = existing?.updatedAt ?? (addToShelf ? Date(timeIntervalSince1970: 0) : record.updatedAt)
+        if !addToShelf, let existing {
+            let needsDisplayFill = (existing.bookTitle.isEmpty && !record.bookTitle.isEmpty)
+                || (existing.author.isEmpty && !record.author.isEmpty)
+                || (existing.coverURL.isEmpty && !record.coverURL.isEmpty)
+            let canAdvanceTime = !existing.isInBookshelf && record.updatedAt > existing.updatedAt
+                && !LocalBackupRestorePlanBuilder.hasMeaningfulReadingProgress(existing)
+            guard needsDisplayFill || canAdvanceTime else { return false }
+            if canAdvanceTime { updatedAt = record.updatedAt }
+        }
+        let createdAt = existing?.createdAt ?? record.createdAt
+        let entry = ReadingProgressEntry(
+            bookID: record.bookID,
+            bookTitle: preserve(existing?.bookTitle, fallback: record.bookTitle),
+            author: preserve(existing?.author, fallback: record.author),
+            coverURL: preserve(existing?.coverURL, fallback: record.coverURL),
+            coverLocalPath: existing?.coverLocalPath ?? "",
+            chapterURL: existing?.chapterURL ?? "",
+            chapterTitle: existing?.chapterTitle ?? "",
+            offset: existing?.offset ?? 0,
+            createdAt: addToShelf ? createdAt : min(createdAt, record.createdAt),
+            updatedAt: updatedAt,
+            locator: existing?.locator,
+            isInBookshelf: addToShelf || existing?.isInBookshelf == true
+        )
+        try await saveOnlineEntry(entry, state: &state)
+        return true
+    }
+
     private func restoreBookshelf(
         _ shelf: BackupBookshelfPayload,
         resolveAsset: (String) -> URL?,
         state: inout RestoreExecutionState
-    ) async throws -> Set<String> {
-        let progressLimit = max(50_000, try await progressRepository.count())
-        let existingProgress = try await progressRepository.fetchAll(limit: progressLimit)
-        let existingByID = Dictionary(existingProgress.map { ($0.bookID, $0) }, uniquingKeysWith: { _, latest in latest })
+    ) async throws {
+        if !shelf.onlineBooks.isEmpty { try await loadOnlineEntries(state: &state) }
         var restoredOnlineIDs = Set<String>()
         var localUpdated = 0
         defer {
@@ -441,53 +489,65 @@ struct LocalBackupModuleWriter {
         }
 
         for book in shelf.onlineBooks {
-            let entry: ReadingProgressEntry
-            if let existing = existingByID[book.bookID] {
-                entry = ReadingProgressEntry(
-                    bookID: existing.bookID,
-                    bookTitle: existing.bookTitle.isEmpty ? book.bookTitle : existing.bookTitle,
-                    author: existing.author.isEmpty ? book.author : existing.author,
-                    coverURL: existing.coverURL.isEmpty ? book.coverURL : existing.coverURL,
-                    coverLocalPath: existing.coverLocalPath,
-                    chapterURL: existing.chapterURL,
-                    chapterTitle: existing.chapterTitle,
-                    offset: existing.offset,
-                    createdAt: existing.createdAt,
-                    updatedAt: existing.updatedAt,
-                    locator: existing.locator,
-                    isInBookshelf: true
-                )
-            } else {
-                entry = ReadingProgressEntry(
-                    bookID: book.bookID,
-                    bookTitle: book.bookTitle,
-                    author: book.author,
-                    coverURL: book.coverURL,
-                    coverLocalPath: "",
-                    chapterURL: "",
-                    chapterTitle: "",
-                    offset: 0,
-                    createdAt: book.createdAt,
-                    updatedAt: Date(timeIntervalSince1970: 0),
-                    locator: nil,
-                    isInBookshelf: true
-                )
-            }
-            try await progressRepository.saveReplacingNewer(entry)
+            _ = try await mergeBook(book, addToShelf: true, state: &state)
             restoredOnlineIDs.insert(book.bookID)
         }
 
         if !shelf.onlineExtras.isEmpty {
             if let extrasRepo = bookDataStore?.bookExtras {
+                let fm = FileManager.default
+                let changesCovers = shelf.onlineExtras.contains { $0.customCoverArchivePath != nil || $0.customCover != nil }
+                let previous = changesCovers ? (try? await extrasRepo.fetchAll()) : nil
+                var previousCovers: [String: String] = [:]
+                for entry in previous ?? [] { previousCovers[entry.bookID] = entry.customCover }
+                var replacedCovers = Set<String>()
+
                 for extra in shelf.onlineExtras {
-                    try await extrasRepo.update(bookID: extra.bookID) { current in
-                        current.customCover = extra.customCover
-                        current.customIntro = extra.customIntro
-                        current.stopUpdate = extra.stopUpdate
-                        current.totalChapterNum = extra.totalChapterNum
-                        current.lastCheckTime = extra.lastCheckTime
-                        current.customTag = extra.customTag
-                        current.extraJSON = extra.extraJSON
+                    var createdCoverURL: URL?
+                    do {
+                        if let path = extra.customCoverArchivePath {
+                            guard let source = resolveAsset(path) else {
+                                throw LocalBackupArchiveError.missingAsset(String(localized: "在线书自定义封面附件缺失"))
+                            }
+                            let root = customCoversRootURL
+                            createdCoverURL = try await Task.detached(priority: .userInitiated) {
+                                let raw = try ICloudBackupPackage.readBounded(source, maximumBytes: 20 * 1024 * 1024)
+                                let data = try BookCoverImage.prepare(raw)
+                                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                                let target = root.appendingPathComponent(UUID().uuidString + ".jpg")
+                                try data.write(to: target, options: .atomic)
+                                return target
+                            }.value
+                        }
+                        let replacement = createdCoverURL?.lastPathComponent ?? BookCustomCoverFiles.remoteAddress(extra.customCover)
+                        try await extrasRepo.update(bookID: extra.bookID) { current in
+                            if let replacement { current.customCover = replacement }
+                            current.customIntro = extra.customIntro
+                            current.stopUpdate = extra.stopUpdate
+                            current.totalChapterNum = extra.totalChapterNum
+                            current.lastCheckTime = extra.lastCheckTime
+                            current.customTag = extra.customTag
+                            current.extraJSON = extra.extraJSON
+                        }
+                        if replacement != nil, let old = previousCovers[extra.bookID] {
+                            replacedCovers.insert(old)
+                        }
+                        if createdCoverURL != nil {
+                            state.report.writtenItemCount += 1
+                            state.didChangeBookshelf = true
+                        }
+                    } catch {
+                        if let createdCoverURL { try? fm.removeItem(at: createdCoverURL) }
+                        state.report.failedItems.append(String(localized: "在线书（\(extra.bookID)）扩展资料恢复失败：\(error.localizedDescription)"))
+                    }
+                }
+                // 只清理本批替换且已无引用的文件。查询失败时保留文件。
+                if !replacedCovers.isEmpty, let current = try? await extrasRepo.fetchAll() {
+                    replacedCovers.subtract(current.compactMap(\.customCover))
+                    for name in replacedCovers {
+                        if let url = BookCustomCoverFiles.url(for: name, in: customCoversRootURL) {
+                            try? fm.removeItem(at: url)
+                        }
                     }
                 }
             } else {
@@ -495,13 +555,30 @@ struct LocalBackupModuleWriter {
             }
         }
 
-        if let overrideJSON = shelf.readingModeOverrideJSON,
-           BookReadingModeOverrideStore.isValidBackupJSON(overrideJSON) {
-            userDefaults.set(overrideJSON, forKey: LocalBackupSettingPartition.bookReadingModeOverrideKey)
-            if userDefaults === UserDefaults.standard {
-                BookReadingModeOverrideStore.shared.reloadFromDefaults()
+        if let overrideJSON = shelf.readingModeOverrideJSON {
+            let store = readingModeOverrideStore
+                ?? (userDefaults === UserDefaults.standard ? .shared : BookReadingModeOverrideStore(defaults: userDefaults))
+            if let result = store.mergeBackupJSON(overrideJSON) {
+                if result.didChange {
+                    state.didChangeSettings = true
+                    state.report.writtenItemCount += result.mergedCount
+                }
+                if !result.conflicts.isEmpty {
+                    let conflictIDs = result.conflicts.map(\.sourceID)
+                    state.report.conflictingReadingModeSourceIDs.append(contentsOf: conflictIDs)
+                    state.report.skippedItemCount += conflictIDs.count
+                    state.report.warnings.append(String(localized: "书源阅读模式有 \(conflictIDs.count) 个书源冲突，已保留本机设置：\(conflictIDs.joined(separator: "、"))"))
+                }
+                if result.didChange || !result.conflicts.isEmpty {
+                    var line = String(localized: "书源阅读模式：合并 \(result.mergedCount) 项")
+                    if !result.conflicts.isEmpty {
+                        line += String(localized: "，冲突保留本机 \(result.conflicts.count) 个书源")
+                    }
+                    state.report.summaryLines.append(line)
+                }
+            } else {
+                state.report.failedItems.append(String(localized: "书源阅读模式配置无效，已保留本机设置"))
             }
-            state.didChangeSettings = true
         }
 
         if let localLibrary, !shelf.localMetadata.isEmpty {
@@ -514,40 +591,41 @@ struct LocalBackupModuleWriter {
                         continue
                     }
                     do {
-                        coverData = try Data(contentsOf: coverURL)
+                        coverData = try ICloudBackupPackage.readBounded(coverURL, maximumBytes: 20 * 1024 * 1024)
                     } catch {
                         state.report.failedItems.append(String(localized: "本地书《\(meta.title)》自定义封面读取失败：\(error.localizedDescription)"))
                         continue
                     }
                 }
-                let applied = try await localLibrary.applyRestoredShelfMetadata(
-                    id: meta.id,
-                    title: meta.title,
-                    author: meta.author,
-                    tags: meta.tags,
-                    introduction: meta.introduction,
-                    txtChapterPattern: meta.txtChapterPattern,
-                    txtChapterTitleReplacement: meta.txtChapterTitleReplacement,
-                    fanjianMode: meta.fanjianMode,
-                    coverData: coverData
-                )
-                if applied { localUpdated += 1 }
+                do {
+                    let applied = try await localLibrary.applyRestoredShelfMetadata(
+                        id: meta.id,
+                        title: meta.title,
+                        author: meta.author,
+                        tags: meta.tags,
+                        introduction: meta.introduction,
+                        txtChapterPattern: meta.txtChapterPattern,
+                        txtChapterTitleReplacement: meta.txtChapterTitleReplacement,
+                        fanjianMode: meta.fanjianMode,
+                        coverData: coverData
+                    )
+                    if applied { localUpdated += 1 }
+                } catch {
+                    state.report.failedItems.append(String(localized: "本地书《\(meta.title)》资料恢复失败：\(error.localizedDescription)"))
+                }
             }
         }
 
         if restoredOnlineIDs.isEmpty && localUpdated == 0 {
             state.report.summaryLines.append(String(localized: "书架：处理在线书籍 0 本"))
         }
-        return restoredOnlineIDs
     }
 
     private func restoreReadingHistory(
         _ history: [BackupReadingHistoryRecord],
         state: inout RestoreExecutionState
     ) async throws {
-        let progressLimit = max(50_000, try await progressRepository.count())
-        let existingProgress = try await progressRepository.fetchAll(limit: progressLimit)
-        let existingByID = Dictionary(existingProgress.map { ($0.bookID, $0) }, uniquingKeysWith: { _, latest in latest })
+        if !history.isEmpty { try await loadOnlineEntries(state: &state) }
         var updatedCount = 0
         defer {
             state.report.writtenItemCount += updatedCount
@@ -558,55 +636,12 @@ struct LocalBackupModuleWriter {
         }
 
         for record in history {
-            if let existing = existingByID[record.bookID] {
-                let hasProgress = LocalBackupRestorePlanBuilder.hasMeaningfulReadingProgress(existing)
-                let needsDisplayFill = (existing.bookTitle.isEmpty && !record.bookTitle.isEmpty)
-                    || (existing.author.isEmpty && !record.author.isEmpty)
-                    || (existing.coverURL.isEmpty && !record.coverURL.isEmpty)
-                let canAdvanceTime = !existing.isInBookshelf && !hasProgress && record.updatedAt > existing.updatedAt
-                guard needsDisplayFill || canAdvanceTime else { continue }
-
-                // 严格保留既有章节、偏移、定位与在架状态；只补空展示字段或在无进度占位行推进阅读时间。
-                let merged = ReadingProgressEntry(
-                    bookID: existing.bookID,
-                    bookTitle: existing.bookTitle.isEmpty ? record.bookTitle : existing.bookTitle,
-                    author: existing.author.isEmpty ? record.author : existing.author,
-                    coverURL: existing.coverURL.isEmpty ? record.coverURL : existing.coverURL,
-                    coverLocalPath: existing.coverLocalPath,
-                    chapterURL: existing.chapterURL,
-                    chapterTitle: existing.chapterTitle,
-                    offset: existing.offset,
-                    createdAt: min(existing.createdAt, record.createdAt),
-                    updatedAt: canAdvanceTime ? record.updatedAt : existing.updatedAt,
-                    locator: existing.locator,
-                    isInBookshelf: existing.isInBookshelf
-                )
-                try await progressRepository.saveReplacingNewer(merged)
-                updatedCount += 1
-            } else {
-                let placeholder = ReadingProgressEntry(
-                    bookID: record.bookID,
-                    bookTitle: record.bookTitle,
-                    author: record.author,
-                    coverURL: record.coverURL,
-                    coverLocalPath: "",
-                    chapterURL: "",
-                    chapterTitle: "",
-                    offset: 0,
-                    createdAt: record.createdAt,
-                    updatedAt: record.updatedAt,
-                    locator: nil,
-                    isInBookshelf: false
-                )
-                try await progressRepository.saveReplacingNewer(placeholder)
-                updatedCount += 1
-            }
+            if try await mergeBook(record, addToShelf: false, state: &state) { updatedCount += 1 }
         }
     }
 
     private func restoreBookshelfGroups(
         _ groupsPayload: BackupBookshelfGroupsPayload,
-        extraOnlineIDs: Set<String>,
         state: inout RestoreExecutionState
     ) async throws {
         var groupCount = 0
@@ -637,33 +672,30 @@ struct LocalBackupModuleWriter {
             }
             groupCount = incomingGroups.count
         }
-        let progressLimit = max(50_000, try await progressRepository.count())
-        let existingOnlineIDs = Set((try await progressRepository.fetchAll(limit: progressLimit)).map(\.bookID))
-            .union(extraOnlineIDs)
-        if let localLibrary, !localLibrary.hasLoadedOnce {
-            try await localLibrary.reloadForBackup()
-        }
         let onlineAssignments = groupsPayload.assignments.filter { $0.scope == .online }
-        if !onlineAssignments.isEmpty, bookDataStore?.bookExtras == nil {
-            state.report.failedItems.append(String(localized: "在线书架分组（数据库不可用）"))
+        let localAssignments = groupsPayload.assignments.filter { $0.scope == .local }
+        if !onlineAssignments.isEmpty {
+            if let extrasRepo = bookDataStore?.bookExtras {
+                let existingOnlineIDs = try await loadOnlineBookIDs(state: &state)
+                for assignment in onlineAssignments {
+                    guard existingOnlineIDs.contains(assignment.bookID) else {
+                        skippedMissing += 1
+                        continue
+                    }
+                    try await extrasRepo.setGroupID(assignment.groupID, bookID: assignment.bookID)
+                    assigned += 1
+                }
+            } else {
+                state.report.failedItems.append(String(localized: "在线书架分组（数据库不可用）"))
+            }
         }
-        for assignment in groupsPayload.assignments {
-            switch assignment.scope {
-            case .online:
-                guard let extrasRepo = bookDataStore?.bookExtras else { continue }
-                guard existingOnlineIDs.contains(assignment.bookID) else {
-                    skippedMissing += 1
-                    continue
-                }
-                try await extrasRepo.setGroupID(assignment.groupID, bookID: assignment.bookID)
-                assigned += 1
-            case .local:
-                guard let localLibrary else {
-                    skippedMissing += 1
-                    continue
-                }
-                let ok = try await localLibrary.applyRestoredGroupID(assignment.groupID, forBookID: assignment.bookID)
-                if ok { assigned += 1 } else { skippedMissing += 1 }
+        if !localAssignments.isEmpty {
+            if let localLibrary {
+                let batch = try await localLibrary.applyRestoredGroupsBatch(localAssignments)
+                assigned += batch.applied
+                skippedMissing += batch.skipped
+            } else {
+                skippedMissing += localAssignments.count
             }
         }
     }
@@ -672,9 +704,7 @@ struct LocalBackupModuleWriter {
         _ progressPayload: BackupReadingProgressPayload,
         state: inout RestoreExecutionState
     ) async throws {
-        let progressLimit = max(50_000, try await progressRepository.count())
-        let existingProgress = try await progressRepository.fetchAll(limit: progressLimit)
-        let existingByID = Dictionary(existingProgress.map { ($0.bookID, $0) }, uniquingKeysWith: { _, latest in latest })
+        if !progressPayload.online.isEmpty { try await loadOnlineEntries(state: &state) }
         var onlineCount = 0
         var comicCount = 0
         var localCount = 0
@@ -690,7 +720,7 @@ struct LocalBackupModuleWriter {
         }
 
         for record in progressPayload.online {
-            let existing = existingByID[record.bookID]
+            let existing = state.onlineEntriesByID?[record.bookID]
             let hasExistingProgress = existing.map(LocalBackupRestorePlanBuilder.hasMeaningfulReadingProgress) ?? false
             // 无既有进度（如仅先恢复了书架或历史占位）时可直接补齐进度；已有进度时仅接收更新版本。
             if let existing, hasExistingProgress, existing.updatedAt >= record.updatedAt {
@@ -699,9 +729,9 @@ struct LocalBackupModuleWriter {
             }
             let entry = ReadingProgressEntry(
                 bookID: record.bookID,
-                bookTitle: (existing?.bookTitle.isEmpty == false) ? existing!.bookTitle : record.bookTitle,
-                author: (existing?.author.isEmpty == false) ? existing!.author : record.author,
-                coverURL: (existing?.coverURL.isEmpty == false) ? existing!.coverURL : record.coverURL,
+                bookTitle: preserve(existing?.bookTitle, fallback: record.bookTitle),
+                author: preserve(existing?.author, fallback: record.author),
+                coverURL: preserve(existing?.coverURL, fallback: record.coverURL),
                 coverLocalPath: existing?.coverLocalPath ?? "",
                 chapterURL: record.chapterURL,
                 chapterTitle: record.chapterTitle,
@@ -711,7 +741,7 @@ struct LocalBackupModuleWriter {
                 locator: record.locator,
                 isInBookshelf: existing?.isInBookshelf ?? false
             )
-            try await progressRepository.saveReplacingNewer(entry)
+            try await saveOnlineEntry(entry, state: &state)
             onlineCount += 1
         }
 
@@ -727,19 +757,9 @@ struct LocalBackupModuleWriter {
         }
 
         if let localLibrary, !progressPayload.local.isEmpty {
-            try await localLibrary.reloadForBackup()
-            for record in progressPayload.local {
-                let ok = try await localLibrary.applyRestoredProgressOnly(
-                    id: record.bookID,
-                    chapterIndex: record.chapterIndex,
-                    progression: record.progression,
-                    resourcePath: record.lastResourcePath,
-                    textOffset: record.textOffset,
-                    comicPageOffset: record.comicPageOffset,
-                    lastReadAt: record.lastReadAt
-                )
-                if ok { localCount += 1 } else { state.report.skippedItemCount += 1 }
-            }
+            let batch = try await localLibrary.applyRestoredProgressBatch(progressPayload.local)
+            localCount += batch.applied
+            state.report.skippedItemCount += batch.skipped
         }
     }
 
@@ -749,7 +769,6 @@ struct LocalBackupModuleWriter {
         knownBookIDs: Set<String>,
         into report: inout LocalBackupRestoreReport
     ) async throws {
-        var didReportRepo = false
         if !items.isEmpty {
             guard let bookDataStore else {
                 report.failedItems.append(String(localized: "书签（书签仓库不可用）"))
@@ -767,7 +786,6 @@ struct LocalBackupModuleWriter {
                 line += String(localized: "，缺书跳过 \(outcome.skippedMissingBookCount) 条")
             }
             report.summaryLines.append(line)
-            didReportRepo = true
         }
         if let legacyBookmarksArray {
             var merged = userDefaults.stringArray(forKey: LocalBackupSettingPartition.legacyBookmarksKey) ?? []
@@ -779,7 +797,7 @@ struct LocalBackupModuleWriter {
             }
             userDefaults.set(merged, forKey: LocalBackupSettingPartition.legacyBookmarksKey)
             report.writtenItemCount += added
-            if !didReportRepo || added > 0 {
+            if items.isEmpty || added > 0 {
                 report.summaryLines.append(String(localized: "书签：合并旧版书签 \(added) 条"))
             }
         }
@@ -950,7 +968,6 @@ struct LocalBackupModuleWriter {
 
     private func applyCurrentLayout(
         _ layoutPayload: BackupCurrentLayoutPayload,
-        isLegacy: Bool,
         into report: inout LocalBackupRestoreReport
     ) throws -> Bool {
         var filtered = layoutPayload.settings
@@ -962,10 +979,11 @@ struct LocalBackupModuleWriter {
             }
         }
         if !filtered.isEmpty {
-            _ = try MeViewModel.applyBackupSettings(
+            _ = try BackupSettingsTransfer.apply(
                 filtered,
                 userDefaults: userDefaults,
-                appearanceLibrary: appearanceLibrary
+                appearanceLibrary: appearanceLibrary,
+                emitNotifications: false
             )
         }
         if layoutPayload.globalDayLayoutJSON != nil || layoutPayload.globalNightLayoutJSON != nil {
@@ -978,10 +996,8 @@ struct LocalBackupModuleWriter {
                 nightLayoutJSON: canonicalLayoutJSON
             ) {
                 userDefaults.set(merged, forKey: LocalBackupSettingPartition.globalAppearanceKey)
-                ReaderPreferencesStore.notifyGlobalAppearanceReloaded(in: userDefaults)
             }
         }
-        ReaderPreferencesStore.notifyStandardLayoutReloaded(in: userDefaults)
         if let fontName = filtered.first(where: { $0.key == "tr_fontName" })?.value {
             NotificationCenter.default.post(
                 name: .readerFontDidChange,
@@ -995,15 +1011,15 @@ struct LocalBackupModuleWriter {
 
     private func applyReadingColors(
         _ colorsPayload: BackupReadingColorsPayload,
-        isLegacy: Bool,
         into report: inout LocalBackupRestoreReport
     ) throws -> Bool {
         let validated = colorsPayload.settings
         if !validated.isEmpty {
-            _ = try MeViewModel.applyBackupSettings(
+            _ = try BackupSettingsTransfer.apply(
                 validated,
                 userDefaults: userDefaults,
-                appearanceLibrary: appearanceLibrary
+                appearanceLibrary: appearanceLibrary,
+                emitNotifications: false
             )
         }
         var didWriteGlobal = false
@@ -1036,7 +1052,6 @@ struct LocalBackupModuleWriter {
                         userDefaults.set(json, forKey: LocalBackupSettingPartition.globalAppearanceKey)
                     }
                 }
-                ReaderPreferencesStore.notifyGlobalAppearanceReloaded(in: userDefaults)
                 didWriteGlobal = true
             } else {
                 report.warnings.append(String(localized: "本机缺少有效的日夜外观排版基准，已跳过写入全局配色方案。"))
@@ -1141,23 +1156,50 @@ struct LocalBackupModuleWriter {
         }
     }
 
-    // MARK: - 辅助工具
+    // MARK: - 任务内惰性索引与辅助工具
 
-    private func currentKnownBookIDs(
-        extraLocalIDs: Set<String>,
-        extraOnlineIDs: Set<String>
-    ) async throws -> Set<String> {
-        var ids = extraOnlineIDs
-        let progressLimit = max(50_000, try await progressRepository.count())
-        let online = try await progressRepository.fetchAll(limit: progressLimit)
-        ids.formUnion(online.map(\.bookID))
-        if let localLibrary {
-            let localBooks = try await localLibrary.snapshotForBackup()
-            for book in localBooks where book.pendingArchiveRestore != true {
-                ids.insert(LocalBookReadAloudSource.bookID(for: book))
-            }
+    private func loadOnlineEntries(state: inout RestoreExecutionState) async throws {
+        guard state.onlineEntriesByID == nil else { return }
+        let limit = max(50_000, try await progressRepository.count())
+        let all = try await progressRepository.fetchAll(limit: limit)
+        state.onlineEntriesByID = Dictionary(all.lazy.map { ($0.bookID, $0) }, uniquingKeysWith: { _, latest in latest })
+        state.onlineBookIDs = nil
+    }
+
+    private func loadOnlineBookIDs(state: inout RestoreExecutionState) async throws -> Set<String> {
+        if let cached = state.onlineBookIDs { return cached }
+        let ids: Set<String>
+        if let entries = state.onlineEntriesByID {
+            ids = Set(entries.keys)
+        } else {
+            ids = try await progressRepository.fetchAllBookIDs()
         }
-        for localID in extraLocalIDs {
+        state.onlineBookIDs = ids
+        return ids
+    }
+
+    private func saveOnlineEntry(_ entry: ReadingProgressEntry, state: inout RestoreExecutionState) async throws {
+        try await progressRepository.saveReplacingNewer(entry)
+        state.onlineEntriesByID?[entry.bookID] = entry
+        state.onlineBookIDs?.insert(entry.bookID)
+    }
+
+    private func currentKnownBookIDs(state: inout RestoreExecutionState) async throws -> Set<String> {
+        var ids = try await loadOnlineBookIDs(state: &state)
+        if state.localKnownBookIDs == nil {
+            var localIDs = Set<String>()
+            if let localLibrary {
+                let localBooks = try await localLibrary.snapshotForBackup()
+                for book in localBooks where book.pendingArchiveRestore != true {
+                    localIDs.insert(LocalBookReadAloudSource.bookID(for: book))
+                }
+            }
+            state.localKnownBookIDs = localIDs
+        }
+        if let cachedLocal = state.localKnownBookIDs {
+            ids.formUnion(cachedLocal)
+        }
+        for localID in state.restoredLocalBookIDs {
             ids.insert(LocalBookReadAloudSource.bookIDPrefix + localID)
             ids.insert(localID)
         }
@@ -1165,51 +1207,26 @@ struct LocalBackupModuleWriter {
     }
 
     private func makeAnnotationEntry(
-        from highlight: BackupHighlightRecord,
-        noteText: String?,
-        createdAt: Date? = nil,
-        updatedAt: Date? = nil
+        from h: BackupHighlightRecord, noteText: String?, createdAt: Date? = nil, updatedAt: Date? = nil
     ) -> BookAnnotationEntry {
         BookAnnotationEntry(
-            id: highlight.id,
-            bookID: highlight.bookID,
-            sourceID: highlight.sourceID,
-            chapterID: highlight.chapterID,
-            chapterURL: highlight.chapterURL,
-            chapterTitle: highlight.chapterTitle,
-            chapterIndex: highlight.chapterIndex,
-            utf16Location: highlight.utf16Location,
-            utf16Length: highlight.utf16Length,
-            quoteText: highlight.quoteText,
-            prefixContext: highlight.prefixContext,
-            suffixContext: highlight.suffixContext,
-            style: highlight.style,
-            color: highlight.color,
-            noteText: noteText,
-            createdAt: createdAt ?? highlight.createdAt,
-            updatedAt: updatedAt ?? highlight.updatedAt
+            id: h.id, bookID: h.bookID, sourceID: h.sourceID, chapterID: h.chapterID,
+            chapterURL: h.chapterURL, chapterTitle: h.chapterTitle, chapterIndex: h.chapterIndex,
+            utf16Location: h.utf16Location, utf16Length: h.utf16Length, quoteText: h.quoteText,
+            prefixContext: h.prefixContext, suffixContext: h.suffixContext,
+            style: h.style, color: h.color, noteText: noteText,
+            createdAt: createdAt ?? h.createdAt, updatedAt: updatedAt ?? h.updatedAt
         )
     }
 
-    private func makeAnnotationEntry(from note: BackupNoteRecord) -> BookAnnotationEntry {
+    private func makeAnnotationEntry(from n: BackupNoteRecord) -> BookAnnotationEntry {
         BookAnnotationEntry(
-            id: note.id,
-            bookID: note.bookID,
-            sourceID: note.sourceID,
-            chapterID: note.chapterID,
-            chapterURL: note.chapterURL,
-            chapterTitle: note.chapterTitle,
-            chapterIndex: note.chapterIndex,
-            utf16Location: note.utf16Location,
-            utf16Length: note.utf16Length,
-            quoteText: note.quoteText,
-            prefixContext: note.prefixContext,
-            suffixContext: note.suffixContext,
-            style: .underline,
-            color: .terracotta,
-            noteText: note.noteText,
-            createdAt: note.createdAt,
-            updatedAt: note.updatedAt
+            id: n.id, bookID: n.bookID, sourceID: n.sourceID, chapterID: n.chapterID,
+            chapterURL: n.chapterURL, chapterTitle: n.chapterTitle, chapterIndex: n.chapterIndex,
+            utf16Location: n.utf16Location, utf16Length: n.utf16Length, quoteText: n.quoteText,
+            prefixContext: n.prefixContext, suffixContext: n.suffixContext,
+            style: .underline, color: .terracotta, noteText: n.noteText,
+            createdAt: n.createdAt, updatedAt: n.updatedAt
         )
     }
 

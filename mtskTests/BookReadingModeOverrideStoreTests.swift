@@ -242,6 +242,59 @@ final class BookReadingModeOverrideStoreTests: XCTestCase {
         XCTAssertFalse(BookReadingModeOverrideStore.isValidBackupJSON("not-json"))
     }
 
+    func testMergePreservesDisjointSourcesLegacyKeysAndEmptyBackups() {
+        // 不相交 A/B 合并，均保留
+        let disjoint = BookReadingModeOverrideStore.merge(
+            existingJSON: #"{"sourceA":"comic"}"#,
+            incomingJSON: #"{"sourceB":"text"}"#
+        )
+        XCTAssertEqual(disjoint?.mergedCount, 1)
+        XCTAssertEqual(disjoint?.conflicts.isEmpty, true)
+        XCTAssertEqual(disjoint?.mergedMap["sourceA"], .comic)
+        XCTAssertEqual(disjoint?.mergedMap["sourceB"], .text)
+
+        // 空表/缺字段不清空本机
+        let empty = BookReadingModeOverrideStore.merge(existingJSON: #"{"sourceA":"comic"}"#, incomingJSON: "{}")
+        XCTAssertEqual(empty?.didChange, false)
+        XCTAssertEqual(empty?.mergedMap["sourceA"], .comic)
+        let missing = BookReadingModeOverrideStore.merge(existingJSON: #"{"sourceA":"comic"}"#, incomingJSON: nil)
+        XCTAssertEqual(missing?.didChange, false)
+        XCTAssertEqual(missing?.mergedMap["sourceA"], .comic)
+
+        // 同源冲突保留本机并报告
+        let conflict = BookReadingModeOverrideStore.merge(
+            existingJSON: #"{"sourceA":"comic"}"#,
+            incomingJSON: #"{"sourceA":"text"}"#
+        )
+        XCTAssertEqual(conflict?.didChange, false)
+        XCTAssertEqual(conflict?.mergedMap["sourceA"], .comic)
+        XCTAssertEqual(conflict?.conflicts.map(\.sourceID), ["sourceA"])
+
+        // 旧版单书键混合：未涉及旧键保留，同源冲突保留本机
+        let mixed = BookReadingModeOverrideStore.merge(
+            existingJSON: "{\"legacyA\\u001fbook1\":\"comic\"}",
+            incomingJSON: "{\"legacyA\":\"text\",\"legacyB\\u001fhttps://example.com/2/\":\"video\"}"
+        )
+        XCTAssertEqual(mixed?.mergedCount, 1)
+        XCTAssertEqual(mixed?.conflicts.map(\.sourceID), ["legacyA"])
+        XCTAssertEqual(mixed?.mergedMap["legacyA\u{1f}book1"], .comic)
+        XCTAssertNil(mixed?.mergedMap["legacyA"])
+        XCTAssertEqual(mixed?.mergedMap[BookReadingModeOverrideStore.canonicalKey(sourceID: "legacyB", identifier: "https://example.com/2/") ?? ""], .video)
+
+        let mixedLocal = BookReadingModeOverrideStore.merge(
+            existingJSON: #"{"a\u001f1":"comic","a\u001f2":"video"}"#,
+            incomingJSON: #"{"a":"text","b\u001f3":"audio","b":"video"}"#
+        )
+        XCTAssertEqual(mixedLocal?.conflicts.map(\.sourceID), ["a"])
+        XCTAssertNil(mixedLocal?.mergedMap["a"])
+        XCTAssertEqual(mixedLocal?.mergedMap["b"], .video)
+        XCTAssertNil(mixedLocal?.mergedMap["b\u{1f}3"])
+        XCTAssertEqual(mixedLocal?.mergedCount, 1)
+
+        // 非法数据拒绝
+        XCTAssertNil(BookReadingModeOverrideStore.merge(existingJSON: #"{"sourceA":"comic"}"#, incomingJSON: #"{"sourceB":"auto"}"#))
+    }
+
     @MainActor
     func testAutomaticSourceTypeIgnoresManualOverrideWhileKeepingConfirmedAndScriptKinds() throws {
         let suiteName = "reading-mode-auto-only-\(UUID().uuidString)"

@@ -2605,11 +2605,6 @@ struct LocalBookReaderView: View {
             onOpenMore: { open(.more) }
         )
     }
-    private var backgroundManagementButton: some View {
-        Button("导入与管理自定义背景", systemImage: "square.and.arrow.down") { appearanceManagerMode = .backgrounds }
-            .padding(AppSpacing.compact).foregroundStyle(ReadingChromeStyle.accent)
-            .accessibilityIdentifier("reader.appearance.manageBackgrounds")
-    }
     private func openBookAppearanceEditor() {
         wallpaperActionTask?.cancel()
         wallpaperActionTask = Task {

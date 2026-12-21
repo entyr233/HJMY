@@ -198,11 +198,7 @@ enum ReaderCatalogOrder {
 
         // An explicit chapter zero is the introduction to this numbered catalog.
         // Repair existing cached orders too, keeping URL identity and parsed rule data.
-        return ([introduction] + ordered.dropLast()).enumerated().map { index, chapter in
-            ChapterItem(sourceID: chapter.sourceID, title: chapter.title, url: chapter.url, baseUrl: chapter.baseUrl,
-                        detailUrl: chapter.detailUrl, bookUrl: chapter.bookUrl, index: index,
-                        isVolume: chapter.isVolume, updateTime: chapter.updateTime, ruleVariables: chapter.ruleVariables)
-        }
+        return ChapterListOrderNormalizer.reindexed([introduction] + ordered.dropLast())
     }
 
     private static func hasChapterNumber(_ number: Int, title: String) -> Bool {

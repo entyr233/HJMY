@@ -412,27 +412,6 @@ struct SpeechRoleSettingsView: View {
         return SpeechCastingVoice.installed(narrator: narrator, profiles: profiles.profiles, fallback: profiles.activeProfile)
     }
 
-    private var chapterRoles: [SpeechRole] {
-        let digest = SpeechRoleConfiguration.chapterDigest(chapterText)
-        let ids = Set(configuration.annotations.filter {
-            $0.sourceID == sourceID && $0.chapterID == selection.chapterID && $0.chapterDigest == digest
-        }.map(\.roleID))
-        return configuration.roles.filter { role in
-            ids.contains(role.id) || role.attributionNames.contains { chapterText.contains($0) }
-        }
-    }
-
-    private func confirmCasting(_ voices: [UUID: String]) throws {
-        var latest = SpeechRoleStore.shared.configuration(for: bookID)
-        var applied = 0
-        for (id, voice) in voices {
-            if latest.confirmOfficialVoice(voice, for: id) { applied += 1 }
-        }
-        if applied > 0 { try SpeechRoleStore.shared.save(latest, for: bookID) }
-        configuration = latest
-        notice = String(localized: "已为 \(applied) 个角色保存音色。")
-    }
-
     private func openAIReview() {
         let latest = SpeechRoleStore.shared.configuration(for: bookID)
         aiReview = SpeechRoleAIReview(chapter: reviewChapter, text: chapterText, configuration: latest)

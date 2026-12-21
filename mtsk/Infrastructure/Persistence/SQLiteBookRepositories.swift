@@ -47,13 +47,15 @@ actor SQLiteBookExtraRepository: BookExtraRepositoryProtocol {
         }
     }
 
-    private nonisolated static func saveStatement(_ entry: BookExtraEntry) -> SQLiteStatement {
-        SQLiteStatement(
-            """
+    nonisolated static func saveStatement(_ entry: BookExtraEntry, insertOnly: Bool = false) -> SQLiteStatement {
+        let insert = """
             INSERT INTO book_extra (
                 book_id, custom_cover, custom_intro, group_id, stop_update,
                 total_chapter_num, last_check_time, custom_tag, extra_json
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """
+        let sql = insertOnly ? insert : """
+            \(insert)
             ON CONFLICT(book_id) DO UPDATE SET
                 custom_cover = excluded.custom_cover,
                 custom_intro = excluded.custom_intro,
@@ -63,7 +65,9 @@ actor SQLiteBookExtraRepository: BookExtraRepositoryProtocol {
                 last_check_time = excluded.last_check_time,
                 custom_tag = excluded.custom_tag,
                 extra_json = excluded.extra_json;
-            """,
+            """
+        return SQLiteStatement(
+            sql,
             bindings: [
                 .text(entry.bookID),
                 optionalText(entry.customCover),

@@ -30,7 +30,13 @@ enum BookCustomCoverFiles {
             .appendingPathComponent("CustomBookCovers", isDirectory: true)
     }
 
-    static func url(for name: String) -> URL? {
+    static func remoteAddress(_ value: String?) -> String? {
+        guard let address = trimmedNonEmptyString(value) else { return nil }
+        let lower = address.lowercased()
+        return lower.hasPrefix("https://") || lower.hasPrefix("http://") ? address : nil
+    }
+
+    static func url(for name: String, in root: URL = Self.root) -> URL? {
         guard name == (name as NSString).lastPathComponent, name.hasSuffix(".jpg") else { return nil }
         return root.appendingPathComponent(name)
     }

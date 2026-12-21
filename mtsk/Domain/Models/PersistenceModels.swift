@@ -311,32 +311,10 @@ enum BookmarkAnchorResolver {
             return exact
         }
 
-        let candidates = matchRanges(of: anchor.quote, in: text)
-        guard !candidates.isEmpty else { return nil }
-        if candidates.count == 1 { return candidates[0].location }
-
-        var best = candidates[0]
-        var bestScore = Int.min
-        for candidate in candidates {
-            var score = 0
-            if !anchor.prefix.isEmpty {
-                let start = max(0, candidate.location - anchor.prefix.utf16.count)
-                let slice = text.substring(with: NSRange(location: start, length: candidate.location - start))
-                score += commonSuffixLength(slice, anchor.prefix) * 10
-            }
-            if !anchor.suffix.isEmpty {
-                let start = NSMaxRange(candidate)
-                let length = min(anchor.suffix.utf16.count, text.length - start)
-                let slice = length > 0 ? text.substring(with: NSRange(location: start, length: length)) : ""
-                score += commonPrefixLength(slice, anchor.suffix) * 10
-            }
-            score -= abs(candidate.location - anchor.utf16Offset) / 32
-            if score > bestScore {
-                bestScore = score
-                best = candidate
-            }
-        }
-        return best.location
+        return TextAnchorMatcher.bestRange(
+            of: anchor.quote, in: text, near: anchor.utf16Offset,
+            prefix: anchor.prefix, suffix: anchor.suffix
+        )?.location
     }
 
     /// 把偏移推进到字素簇起点：落在代理对/组合字中间时退回该字符起始位置。
@@ -364,39 +342,56 @@ enum BookmarkAnchorResolver {
         }
         return offset
     }
+}
 
-    private static func matchRanges(of needle: String, in haystack: NSString) -> [NSRange] {
-        var results: [NSRange] = []
-        var searchStart = 0
-        let totalLength = haystack.length
-        while searchStart < totalLength {
-            let found = haystack.range(
-                of: needle,
-                options: [.literal],
-                range: NSRange(location: searchStart, length: totalLength - searchStart)
-            )
-            guard found.location != NSNotFound, found.length > 0 else { break }
-            results.append(found)
-            searchStart = found.location + max(1, found.length)
-            if results.count >= 64 { break }
+/// 书签与标注使用相同的 UTF-16 距离和前后文评分。等分时保留先出现的候选。
+enum TextAnchorMatcher {
+    static func bestRange(
+        of quote: String, in text: NSString, near offset: Int,
+        prefix: String, suffix: String
+    ) -> NSRange? {
+        let prefixLength = prefix.utf16.count
+        let suffixLength = suffix.utf16.count
+        func score(_ range: NSRange) -> Int {
+            var context = 0
+            if prefixLength > 0 {
+                let start = max(0, range.location - prefixLength)
+                let before = text.substring(with: NSRange(location: start, length: range.location - start))
+                for (actual, expected) in zip(before.reversed(), prefix.reversed()) {
+                    guard actual == expected else { break }
+                    context += 1
+                }
+            }
+            if suffixLength > 0 {
+                let start = NSMaxRange(range)
+                let after = text.substring(with: NSRange(location: start, length: min(suffixLength, text.length - start)))
+                for (actual, expected) in zip(after, suffix) {
+                    guard actual == expected else { break }
+                    context += 1
+                }
+            }
+            return context * 10 - abs(range.location - offset) / 32
         }
-        return results
-    }
 
-    private static func commonPrefixLength(_ lhs: String, _ rhs: String) -> Int {
-        var count = 0
-        for (a, b) in zip(lhs, rhs) {
-            if a == b { count += 1 } else { break }
+        var start = 0
+        var best: NSRange?
+        var bestScore: Int?
+        for _ in 0..<64 {
+            guard start < text.length else { break }
+            let range = text.range(of: quote, options: .literal,
+                                   range: NSRange(location: start, length: text.length - start))
+            guard range.location != NSNotFound, range.length > 0 else { break }
+            start = NSMaxRange(range)
+            guard let previous = best else {
+                best = range
+                continue
+            }
+            let previousScore = bestScore ?? score(previous)
+            let currentScore = score(range)
+            if currentScore > previousScore { best = range }
+            bestScore = max(previousScore, currentScore)
         }
-        return count
-    }
-
-    private static func commonSuffixLength(_ lhs: String, _ rhs: String) -> Int {
-        var count = 0
-        for (a, b) in zip(lhs.reversed(), rhs.reversed()) {
-            if a == b { count += 1 } else { break }
-        }
-        return count
+        return best
     }
 }
 

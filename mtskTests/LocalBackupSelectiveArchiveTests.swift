@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import XCTest
 @testable import mtsk
 
@@ -901,7 +903,7 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
         XCTAssertEqual(fixture.defaults.data(forKey: "reader.dialogueHighlightDefault"), highlightData)
     }
 
-    func testArchiveReaderRejectsManifestMismatchExtraFilesAndCrossModuleKeys() throws {
+    func testRestoreRejectsManifestMismatchCrossModuleKeysAndInvalidRanges() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("ArchiveValidate-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -929,7 +931,11 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
             assets: [],
             to: crossURL
         )
-        XCTAssertThrowsError(try LocalBackupArchiveReader.readAndValidateArchive(at: crossURL))
+        let crossArchive = try LocalBackupArchiveReader.readAndValidateArchive(at: crossURL)
+        defer { crossArchive.cleanup() }
+        XCTAssertThrowsError(try LocalBackupRestorePlanBuilder.validateAndNormalize(
+            LocalBackupRestorePlanBuilder.adaptArchive(crossArchive)
+        ))
 
         // 3. Out-of-range value inside currentLayout.
         var rangePayload = LocalBackupArchivePayload()
@@ -946,7 +952,11 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
             assets: [],
             to: rangeURL
         )
-        XCTAssertThrowsError(try LocalBackupArchiveReader.readAndValidateArchive(at: rangeURL))
+        let rangeArchive = try LocalBackupArchiveReader.readAndValidateArchive(at: rangeURL)
+        defer { rangeArchive.cleanup() }
+        XCTAssertThrowsError(try LocalBackupRestorePlanBuilder.validateAndNormalize(
+            LocalBackupRestorePlanBuilder.adaptArchive(rangeArchive)
+        ))
     }
 
     func testWebDAVConnectionChangeGuardPausesAutoSyncOnlyWhenTargetChanges() {
@@ -966,7 +976,8 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
             intervalHours: 12,
             in: defaults
         )
-        XCTAssertFalse(pausedEquivalent)
+        XCTAssertFalse(pausedEquivalent.targetChanged)
+        XCTAssertFalse(pausedEquivalent.didPauseAutoSync)
         XCTAssertTrue(defaults.bool(forKey: "webdav.autoSync"))
         XCTAssertEqual(defaults.integer(forKey: "webdav.autoSyncIntervalHours"), 12)
 
@@ -976,9 +987,327 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
             username: "bob",
             in: defaults
         )
-        XCTAssertTrue(pausedAccount)
+        XCTAssertTrue(pausedAccount.targetChanged)
+        XCTAssertTrue(pausedAccount.didPauseAutoSync)
         XCTAssertFalse(defaults.bool(forKey: "webdav.autoSync"))
         XCTAssertNil(defaults.object(forKey: "webdav.lastAutoSyncAt"))
+    }
+
+    // MARK: - A1 在线书自定义封面往返
+
+    @MainActor
+    func testOnlineCustomCoverRoundTripScopeAndFailureSafety() async throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("OnlineCoverBackup-\(UUID().uuidString)", isDirectory: true)
+        let sourceCoversDir = tempRoot.appendingPathComponent("source-covers", isDirectory: true)
+        let targetCoversDir = tempRoot.appendingPathComponent("target-covers", isDirectory: true)
+        try fm.createDirectory(at: sourceCoversDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: targetCoversDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let coverAName = "\(UUID().uuidString).jpg"
+        let coverAData = try makeTestJPEGData(red: 210, green: 60, blue: 40)
+        try coverAData.write(to: sourceCoversDir.appendingPathComponent(coverAName), options: .atomic)
+
+        let sourceFixture = try await makeFixture(customCoversRootURL: sourceCoversDir)
+        defer { sourceFixture.cleanup() }
+        let targetFixture = try await makeFixture(customCoversRootURL: targetCoversDir)
+        defer { targetFixture.cleanup() }
+
+        let now = Date(timeIntervalSince1970: 1_730_000_000)
+        // 在架书 A 与换源后的在架书 B 共享同一封面文件
+        try await sourceFixture.container.progressRepository.save(
+            ReadingProgressEntry(
+                bookID: "src::book-a", bookTitle: "在架A", author: "作者A",
+                coverURL: "", coverLocalPath: "", chapterURL: "", chapterTitle: "",
+                offset: 0, createdAt: now, updatedAt: now, locator: nil, isInBookshelf: true
+            )
+        )
+        try await sourceFixture.container.progressRepository.save(
+            ReadingProgressEntry(
+                bookID: "src::book-b", bookTitle: "在架B", author: "作者B",
+                coverURL: "", coverLocalPath: "", chapterURL: "", chapterTitle: "",
+                offset: 0, createdAt: now, updatedAt: now, locator: nil, isInBookshelf: true
+            )
+        )
+        // 非在架历史书 H：不得混入 `.bookshelf` 导出
+        try await sourceFixture.container.progressRepository.save(
+            ReadingProgressEntry(
+                bookID: "src::history-only", bookTitle: "仅历史", author: "作者H",
+                coverURL: "", coverLocalPath: "", chapterURL: "", chapterTitle: "",
+                offset: 0, createdAt: now, updatedAt: now, locator: nil, isInBookshelf: false
+            )
+        )
+        let extrasRepo = try XCTUnwrap(sourceFixture.container.backupBookDataStore?.bookExtras)
+        try await extrasRepo.save(BookExtraEntry(bookID: "src::book-a", customCover: coverAName, customIntro: "简介A", groupID: nil, stopUpdate: false, totalChapterNum: 10, lastCheckTime: now, customTag: nil, extraJSON: nil))
+        try await extrasRepo.save(BookExtraEntry(bookID: "src::book-b", customCover: coverAName, customIntro: "简介B", groupID: nil, stopUpdate: false, totalChapterNum: 20, lastCheckTime: now, customTag: nil, extraJSON: nil))
+        try await extrasRepo.save(BookExtraEntry(bookID: "src::history-only", customCover: "https://example.com/h.jpg", customIntro: "历史简介", groupID: nil, stopUpdate: false, totalChapterNum: 5, lastCheckTime: now, customTag: nil, extraJSON: nil))
+
+        // 1. 导出仅书架：只含在架书扩展资料，共享封面仅打包一次
+        let archiveURL = try await sourceFixture.coordinator.exportBackup(selectedItems: [.bookshelf])
+        defer { removeFileIfExists(archiveURL) }
+
+        let prepared = try await targetFixture.coordinator.inspectRestoreSource(at: archiveURL)
+        defer { prepared.cleanup() }
+        XCTAssertEqual(prepared.normalized.payload.bookshelf?.onlineExtras.count, 2)
+        XCTAssertFalse(prepared.normalized.payload.bookshelf?.onlineExtras.contains { $0.bookID == "src::history-only" } ?? true)
+        let coverPathA = try XCTUnwrap(prepared.normalized.payload.bookshelf?.onlineExtras.first { $0.bookID == "src::book-a" }?.customCoverArchivePath)
+        let coverPathB = try XCTUnwrap(prepared.normalized.payload.bookshelf?.onlineExtras.first { $0.bookID == "src::book-b" }?.customCoverArchivePath)
+        XCTAssertEqual(coverPathA, coverPathB)
+
+        // 2. 空白设备恢复：使用本机新生成的 UUID.jpg 文件名且可读出图片
+        let report = try await targetFixture.coordinator.executeRestore(prepared: prepared, selectedItems: [.bookshelf])
+        XCTAssertEqual(report.outcome, .completed)
+        let targetExtras = try XCTUnwrap(targetFixture.container.backupBookDataStore?.bookExtras)
+        let restoredA = try await targetExtras.fetch(bookID: "src::book-a")
+        let restoredB = try await targetExtras.fetch(bookID: "src::book-b")
+        let restoredCoverA = try XCTUnwrap(restoredA?.customCover)
+        let restoredCoverB = try XCTUnwrap(restoredB?.customCover)
+        XCTAssertNotNil(UUID(uuidString: String(restoredCoverA.dropLast(4))))
+        XCTAssertTrue(fm.fileExists(atPath: targetCoversDir.appendingPathComponent(restoredCoverA).path))
+        XCTAssertTrue(fm.fileExists(atPath: targetCoversDir.appendingPathComponent(restoredCoverB).path))
+
+        // 再次恢复后只清理不再使用的文件，其他书籍共用的封面仍可读取。
+        try await targetExtras.save(BookExtraEntry(bookID: "other", customCover: restoredCoverA))
+        let repeated = try await targetFixture.coordinator.executeRestore(prepared: prepared, selectedItems: [.bookshelf])
+        XCTAssertTrue(repeated.failedItems.isEmpty)
+        XCTAssertTrue(fm.fileExists(atPath: targetCoversDir.appendingPathComponent(restoredCoverA).path))
+        XCTAssertFalse(fm.fileExists(atPath: targetCoversDir.appendingPathComponent(restoredCoverB).path))
+        let replacement = try await targetExtras.fetch(bookID: "src::book-a")
+        let replacementName = try XCTUnwrap(replacement?.customCover)
+
+        // 3. 缺字段/空字符串旧包恢复：保留本机现有封面关联，不得误删
+        var legacyPayload = LocalBackupArchivePayload()
+        legacyPayload.bookshelf = BackupBookshelfPayload(
+            onlineBooks: [],
+            onlineExtras: [
+                BackupShelfBookExtraRecord(bookID: "src::book-a", customCover: nil, customIntro: "更新简介A", stopUpdate: false, totalChapterNum: 11, lastCheckTime: now, customTag: nil, extraJSON: nil, customCoverArchivePath: nil)
+            ],
+            readingModeOverrideJSON: nil,
+            localMetadata: []
+        )
+        let legacyPrepared = PreparedLocalBackupRestore(
+            fileName: "legacy-cover.mtskarchive",
+            exportedAt: now,
+            sourceFormat: .archive,
+            descriptors: LocalBackupRestorePlanBuilder.buildDescriptors(for: NormalizedLocalBackupData(payload: legacyPayload)),
+            normalized: NormalizedLocalBackupData(payload: legacyPayload)
+        )
+        _ = try await targetFixture.coordinator.executeRestore(prepared: legacyPrepared, selectedItems: [.bookshelf])
+        let afterLegacyA = try await targetExtras.fetch(bookID: "src::book-a")
+        XCTAssertEqual(afterLegacyA?.customCover, replacementName)
+        XCTAssertEqual(afterLegacyA?.customIntro, "更新简介A")
+
+        // 4. 声明了附件但文件缺失：明确失败，不能清空现有封面
+        var missingPayload = LocalBackupArchivePayload()
+        missingPayload.bookshelf = BackupBookshelfPayload(
+            onlineBooks: [],
+            onlineExtras: [
+                BackupShelfBookExtraRecord(bookID: "src::book-a", customCover: nil, customIntro: "不应写入", stopUpdate: false, totalChapterNum: 12, lastCheckTime: now, customTag: nil, extraJSON: nil, customCoverArchivePath: "covers/online/missing.jpg")
+            ],
+            readingModeOverrideJSON: nil,
+            localMetadata: []
+        )
+        let missingPrepared = PreparedLocalBackupRestore(
+            fileName: "missing-cover.mtskarchive",
+            exportedAt: now,
+            sourceFormat: .archive,
+            descriptors: LocalBackupRestorePlanBuilder.buildDescriptors(for: NormalizedLocalBackupData(payload: missingPayload)),
+            normalized: NormalizedLocalBackupData(payload: missingPayload)
+        )
+        let missingReport = try await targetFixture.coordinator.executeRestore(prepared: missingPrepared, selectedItems: [.bookshelf])
+        XCTAssertFalse(missingReport.failedItems.isEmpty)
+        let afterMissingA = try await targetExtras.fetch(bookID: "src::book-a")
+        XCTAssertEqual(afterMissingA?.customCover, replacementName)
+
+        // 5. DB 写入失败：清理本次创建的临时封面文件，保留原记录
+        let failingCoverDir = tempRoot.appendingPathComponent("failing-db-covers", isDirectory: true)
+        try fm.createDirectory(at: failingCoverDir, withIntermediateDirectories: true)
+        let failingAssetDir = tempRoot.appendingPathComponent("failing-assets", isDirectory: true)
+        try fm.createDirectory(at: failingAssetDir.appendingPathComponent("covers/online", isDirectory: true), withIntermediateDirectories: true)
+        try coverAData.write(to: failingAssetDir.appendingPathComponent("covers/online/valid.jpg"))
+        var failingPayload = LocalBackupArchivePayload()
+        failingPayload.bookshelf = BackupBookshelfPayload(
+            onlineBooks: [],
+            onlineExtras: [
+                BackupShelfBookExtraRecord(bookID: "src::book-a", customCover: nil, customIntro: nil, stopUpdate: false, totalChapterNum: 1, lastCheckTime: now, customTag: nil, extraJSON: nil, customCoverArchivePath: "covers/online/valid.jpg")
+            ],
+            readingModeOverrideJSON: nil,
+            localMetadata: []
+        )
+        let failingPrepared = PreparedLocalBackupRestore(
+            fileName: "failing-cover.mtskarchive",
+            exportedAt: now,
+            sourceFormat: .archive,
+            descriptors: LocalBackupRestorePlanBuilder.buildDescriptors(for: NormalizedLocalBackupData(payload: failingPayload)),
+            normalized: NormalizedLocalBackupData(payload: failingPayload),
+            legacyLocalBooksStagingURL: failingAssetDir
+        )
+        let failingWriter = LocalBackupModuleWriter(
+            sourceRepository: targetFixture.container.sourceRepository,
+            progressRepository: targetFixture.container.progressRepository,
+            bookDataStore: BackupBookDataStore(
+                comicProgress: FailingComicProgressRepository(),
+                bookmarks: FailingBookmarkRepository(),
+                bookExtras: FailingBookExtraRepository(),
+                annotations: FailingAnnotationRepository()
+            ),
+            saveSearchHistoryUseCase: targetFixture.saveSearchHistory,
+            localLibrary: nil,
+            userDefaults: targetFixture.defaults,
+            appearanceLibrary: nil,
+            customCoversRootURL: failingCoverDir
+        )
+        let failReport = await failingWriter.restore(prepared: failingPrepared, selectedItems: [.bookshelf])
+        XCTAssertFalse(failReport.failedItems.isEmpty)
+        let leftoverFiles = (try? fm.contentsOfDirectory(atPath: failingCoverDir.path)) ?? []
+        XCTAssertTrue(leftoverFiles.isEmpty)
+
+        // 6. 同机导出仅历史不包含书架封面
+        let historyURL = try await sourceFixture.coordinator.exportBackup(selectedItems: [.readingHistory])
+        defer { removeFileIfExists(historyURL) }
+        let historyPrepared = try await targetFixture.coordinator.inspectRestoreSource(at: historyURL)
+        defer { historyPrepared.cleanup() }
+        XCTAssertNil(historyPrepared.normalized.payload.bookshelf)
+    }
+
+    // MARK: - A2 书架恢复合并书源阅读模式
+
+    @MainActor
+    func testBookshelfRestoreMergesReadingModeOverridesAndReportsConflicts() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.cleanup() }
+        let liveStore = BookReadingModeOverrideStore(defaults: fixture.defaults)
+        liveStore.set(.comic, sourceID: "sourceA")
+
+        var backupPayload = LocalBackupArchivePayload()
+        backupPayload.bookshelf = BackupBookshelfPayload(
+            onlineBooks: [],
+            onlineExtras: [],
+            readingModeOverrideJSON: #"{"sourceA":"text","sourceB":"text"}"#,
+            localMetadata: []
+        )
+        let prepared = PreparedLocalBackupRestore(
+            fileName: "reading-mode.mtskarchive",
+            exportedAt: Date(timeIntervalSince1970: 1_730_000_000),
+            sourceFormat: .archive,
+            descriptors: LocalBackupRestorePlanBuilder.buildDescriptors(for: NormalizedLocalBackupData(payload: backupPayload)),
+            normalized: NormalizedLocalBackupData(payload: backupPayload)
+        )
+        let preview = LocalBackupRestorePlanBuilder.makeImpactPreview(for: prepared, selectedItems: [.bookshelf], userDefaults: fixture.defaults)
+        XCTAssertTrue(preview.impacts.contains { $0.title == "书源阅读模式" && $0.isWarning })
+
+        let writer = LocalBackupModuleWriter(
+            sourceRepository: fixture.container.sourceRepository,
+            progressRepository: fixture.container.progressRepository,
+            bookDataStore: fixture.container.backupBookDataStore,
+            saveSearchHistoryUseCase: fixture.saveSearchHistory,
+            localLibrary: nil,
+            userDefaults: fixture.defaults,
+            appearanceLibrary: nil,
+            readingModeOverrideStore: liveStore
+        )
+        let revisionBefore = liveStore.revision
+        let report = await writer.restore(prepared: prepared, selectedItems: [.bookshelf])
+        XCTAssertEqual(report.outcome, .partial)
+        XCTAssertEqual(report.conflictingReadingModeSourceIDs, ["sourceA"])
+        XCTAssertEqual(liveStore.mode(sourceID: "sourceA"), .comic)
+        XCTAssertEqual(liveStore.mode(sourceID: "sourceB"), .text)
+        XCTAssertEqual(liveStore.revision, revisionBefore &+ 1)
+
+        // 冷启动重读一致
+        let coldStore = BookReadingModeOverrideStore(defaults: fixture.defaults)
+        XCTAssertEqual(coldStore.mode(sourceID: "sourceA"), .comic)
+        XCTAssertEqual(coldStore.mode(sourceID: "sourceB"), .text)
+
+        // 重复导入幂等：无新增写入
+        let repeatReport = await writer.restore(prepared: prepared, selectedItems: [.bookshelf])
+        XCTAssertEqual(repeatReport.conflictingReadingModeSourceIDs, ["sourceA"])
+        XCTAssertEqual(repeatReport.writtenItemCount, 0)
+    }
+
+    // MARK: - B1 统一设置注册表与三类示例设置往返
+
+    @MainActor
+    func testAppSettingRegistryChannelScopesAndThreeRepresentativeSettings() throws {
+        // 整机/云端备份作用域保持 136 键不扩张，本地选择性备份不包含损坏的旧别名键 `discover.prefersCurated`
+        XCTAssertEqual(BackupSettingFormatLimits.settingKinds.count, 136)
+        XCTAssertFalse(LocalBackupSettingPartition.allSelectableSettingKeys.contains("discover.prefersCurated"))
+        XCTAssertTrue(LocalBackupSettingPartition.allSelectableSettingKeys.contains("discover.displayMode"))
+        XCTAssertFalse(BackupSettingFormatLimits.settingKinds.keys.contains("bs_autoAddOnRead"))
+
+        // 旧别名归一：发现模式新旧共存时规范键优先；仅旧键时映射为字符串
+        let legacyOnly = try LocalBackupSettingPartition.validateSettingRecords(
+            [BackupSettingRecord(key: "discover.prefersCurated", kind: .bool, value: "true")],
+            allowedKeys: LocalBackupSettingPartition.bookshelfAndHomeSettingKeys,
+            rejectUnknownKeys: true
+        )
+        XCTAssertEqual(legacyOnly, [BackupSettingRecord(key: "discover.displayMode", kind: .string, value: "curated")])
+
+        let coexisting = try LocalBackupSettingPartition.validateSettingRecords(
+            [
+                BackupSettingRecord(key: "discover.prefersCurated", kind: .bool, value: "true"),
+                BackupSettingRecord(key: "discover.displayMode", kind: .string, value: "list")
+            ],
+            allowedKeys: LocalBackupSettingPartition.bookshelfAndHomeSettingKeys,
+            rejectUnknownKeys: true
+        )
+        XCTAssertEqual(coexisting, [BackupSettingRecord(key: "discover.displayMode", kind: .string, value: "list")])
+
+        // 显式关闭（false）与书架样式往返（区分缺失与显式 false）
+        let suite = "B1RepresentativeSettings.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(false, forKey: "reader.page.turn.followSystemReduceMotion")
+        defaults.set("cover", forKey: "bookshelf.display.mode")
+        defaults.set("curated", forKey: "discover.displayMode")
+        defaults.set(true, forKey: "discover.prefersCurated")
+
+        let collected = BackupPreferenceCodec.collectRecords(
+            for: ["reader.page.turn.followSystemReduceMotion", "bookshelf.display.mode", "discover.displayMode"],
+            from: defaults
+        )
+        XCTAssertTrue(collected.contains(BackupSettingRecord(key: "reader.page.turn.followSystemReduceMotion", kind: .bool, value: "false")))
+        XCTAssertTrue(collected.contains(BackupSettingRecord(key: "bookshelf.display.mode", kind: .string, value: "cover")))
+        XCTAssertTrue(collected.contains(BackupSettingRecord(key: "discover.displayMode", kind: .string, value: "curated")))
+
+        // 损坏的 discover.displayMode 被拒绝
+        XCTAssertThrowsError(try LocalBackupSettingPartition.validateSettingRecords(
+            [BackupSettingRecord(key: "discover.displayMode", kind: .string, value: "invalid")],
+            allowedKeys: LocalBackupSettingPartition.bookshelfAndHomeSettingKeys,
+            rejectUnknownKeys: true
+        ))
+
+        // 恢复时删除残留旧键 discover.prefersCurated，且显式 false 保留
+        let targetSuite = "B1RepresentativeSettingsTarget.\(UUID().uuidString)"
+        let target = try XCTUnwrap(UserDefaults(suiteName: targetSuite))
+        defer { target.removePersistentDomain(forName: targetSuite) }
+        target.set(true, forKey: "discover.prefersCurated")
+        try BackupSettingsTransfer.apply(collected, userDefaults: target, emitNotifications: false)
+        XCTAssertEqual(target.object(forKey: "reader.page.turn.followSystemReduceMotion") as? Bool, false)
+        XCTAssertEqual(target.string(forKey: "bookshelf.display.mode"), "cover")
+        XCTAssertEqual(target.string(forKey: "discover.displayMode"), "curated")
+        XCTAssertNil(target.object(forKey: "discover.prefersCurated"))
+    }
+
+    // MARK: - D2 单侧旧版全局外观兼容解码
+
+    func testSingleSidedNightLayoutGlobalAppearanceDecodesAndSplits() throws {
+        let nightOnlyJSON = """
+        {
+          "enabled": true,
+          "mode": "system",
+          "day": { "themeIndex": 12 },
+          "night": { "themeIndex": 11, "layout": { "fontSize": 21, "lineSpacing": 10 } }
+        }
+        """
+        let decoded = try JSONDecoder().decode(ReaderBookAppearanceProfile.self, from: Data(nightOnlyJSON.utf8))
+        XCTAssertEqual(decoded.day.layout.fontSize, 21)
+        XCTAssertEqual(decoded.night.layout.fontSize, 21)
+        let split = LocalBackupSettingPartition.splitGlobalAppearanceJSON(nightOnlyJSON)
+        XCTAssertEqual(split.dayLayoutJSON, split.nightLayoutJSON)
+        XCTAssertNotNil(split.dayLayoutJSON)
     }
 
     // MARK: - Fixture
@@ -1005,7 +1334,7 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
     }
 
     @MainActor
-    private func makeFixture() async throws -> Fixture {
+    private func makeFixture(customCoversRootURL: URL = BookCustomCoverFiles.root) async throws -> Fixture {
         let token = UUID().uuidString
         let suiteName = "LocalBackupSelectiveArchiveTests.\(token)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -1033,7 +1362,8 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
             appearanceLibrary: nil,
             premiumGate: premiumGate,
             appLogger: nil,
-            rssStoreFactory: { RSSSubscriptionStore(userDefaults: $0, snapshotURL: rssSnapshotURL) }
+            rssStoreFactory: { RSSSubscriptionStore(userDefaults: $0, snapshotURL: rssSnapshotURL) },
+            customCoversRootURL: customCoversRootURL
         )
 
         let cleanup = {
@@ -1110,4 +1440,40 @@ private struct FailingAnnotationRepository: BookAnnotationRepositoryProtocol {
     func save(_ entry: BookAnnotationEntry) async throws { throw SimulatedReadError.boom }
     func remove(id: String) async throws { throw SimulatedReadError.boom }
     func removeBook(bookID: String) async throws { throw SimulatedReadError.boom }
+}
+
+private struct FailingBookExtraRepository: BookExtraRepositoryProtocol {
+    func fetch(bookID: String) async throws -> BookExtraEntry? { throw SimulatedReadError.boom }
+    func fetchAll() async throws -> [BookExtraEntry] { throw SimulatedReadError.boom }
+    func save(_ entry: BookExtraEntry) async throws { throw SimulatedReadError.boom }
+    func update(bookID: String, _ mutation: @Sendable (inout BookExtraEntry) throws -> Void) async throws -> BookExtraEntry {
+        throw SimulatedReadError.boom
+    }
+    func remove(bookID: String) async throws { throw SimulatedReadError.boom }
+}
+
+private func makeTestJPEGData(red: UInt8, green: UInt8, blue: UInt8) throws -> Data {
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+    guard let context = CGContext(
+        data: nil,
+        width: 8,
+        height: 8,
+        bitsPerComponent: 8,
+        bytesPerRow: 32,
+        space: colorSpace,
+        bitmapInfo: bitmapInfo
+    ) else {
+        throw SimulatedReadError.boom
+    }
+    context.setFillColor(CGColor(red: CGFloat(red) / 255, green: CGFloat(green) / 255, blue: CGFloat(blue) / 255, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+    guard let image = context.makeImage() else { throw SimulatedReadError.boom }
+    let data = NSMutableData()
+    guard let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else {
+        throw SimulatedReadError.boom
+    }
+    CGImageDestinationAddImage(dest, image, nil)
+    guard CGImageDestinationFinalize(dest) else { throw SimulatedReadError.boom }
+    return data as Data
 }

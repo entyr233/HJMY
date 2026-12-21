@@ -1817,6 +1817,18 @@ final class ReaderPreferencesStore: ObservableObject {
     static func decodeAppearanceProfileWithMigrationInfo(
         defaults: UserDefaults,
         key: String,
+        verticalSafeArea: BackupVerticalSafeArea?
+    ) -> (profile: ReaderBookAppearanceProfile, didBackfillLegacyFields: Bool, hasDeferredVerticalWidgetMigration: Bool)? {
+        decodeAppearanceProfileWithMigrationInfo(
+            defaults: defaults,
+            key: key,
+            migrationSafeArea: verticalSafeArea.map { UIEdgeInsets(top: $0.top, left: 0, bottom: $0.bottom, right: 0) }
+        )
+    }
+
+    static func decodeAppearanceProfileWithMigrationInfo(
+        defaults: UserDefaults,
+        key: String,
         migrationSafeArea: UIEdgeInsets? = nil
     ) -> (profile: ReaderBookAppearanceProfile, didBackfillLegacyFields: Bool, hasDeferredVerticalWidgetMigration: Bool)? {
         let decoder = JSONDecoder()
@@ -2174,6 +2186,17 @@ final class ReaderPreferencesStore: ObservableObject {
     @discardableResult
     static func migrateWidgetVerticalMarginsToRelative(
         defaults: UserDefaults,
+        verticalSafeArea: BackupVerticalSafeArea?
+    ) -> Bool {
+        migrateWidgetVerticalMarginsToRelative(
+            defaults: defaults,
+            safeAreaInsets: verticalSafeArea.map { UIEdgeInsets(top: $0.top, left: 0, bottom: $0.bottom, right: 0) }
+        )
+    }
+
+    @discardableResult
+    static func migrateWidgetVerticalMarginsToRelative(
+        defaults: UserDefaults,
         safeAreaInsets: UIEdgeInsets? = nil
     ) -> Bool {
         guard !defaults.bool(forKey: Key.widgetVerticalMarginsAreRelative) else { return false }
@@ -2206,6 +2229,18 @@ final class ReaderPreferencesStore: ObservableObject {
 
     /// 仅对单个旧版绝对坐标垂直边距值执行相对安全基准换算，不改动 `UserDefaults` 中的未包含字段，
     /// 也不重置共用的 `widgetVerticalMarginsAreRelative` 版本标记。
+    nonisolated static func migratedLegacyVerticalWidgetMarginValue(
+        forKey key: String,
+        rawValue: Double,
+        verticalSafeArea: BackupVerticalSafeArea
+    ) -> Double? {
+        migratedLegacyVerticalWidgetMarginValue(
+            forKey: key,
+            rawValue: rawValue,
+            safeAreaInsets: UIEdgeInsets(top: verticalSafeArea.top, left: 0, bottom: verticalSafeArea.bottom, right: 0)
+        )
+    }
+
     nonisolated static func migratedLegacyVerticalWidgetMarginValue(
         forKey key: String,
         rawValue: Double,

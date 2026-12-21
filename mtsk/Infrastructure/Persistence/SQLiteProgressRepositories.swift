@@ -9,12 +9,22 @@
 import Foundation
 
 enum ReadingProgressWritePolicy {
-    case local, restore, cloud
+    case local, restore, cloud, insertOnly
 }
 
 private func readingProgressInsertSQL(_ policy: ReadingProgressWritePolicy) -> String {
+    let insert = """
+        INSERT INTO reading_progress (
+            id, book_id, book_title, author, cover_url, cover_local_path,
+            chapter_url, chapter_title, offset, in_bookshelf, created_at, updated_at,
+            source_id, chapter_id, chapter_index, paragraph_index, text_offset,
+            scroll_offset, page_index, total_pages, progress_percent, reading_mode,
+            font_size, line_height, screen_width, screen_height
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
     let condition: String
     switch policy {
+    case .insertOnly: return insert
     case .local: condition = "WHERE excluded.updated_at >= reading_progress.updated_at"
     case .restore: condition = ""
     case .cloud: condition = "WHERE excluded.updated_at > reading_progress.updated_at"
@@ -23,13 +33,7 @@ private func readingProgressInsertSQL(_ policy: ReadingProgressWritePolicy) -> S
         ? "CASE WHEN excluded.cover_url = reading_progress.cover_url THEN reading_progress.cover_local_path ELSE '' END"
         : "excluded.cover_local_path"
     return """
-        INSERT INTO reading_progress (
-            id, book_id, book_title, author, cover_url, cover_local_path,
-            chapter_url, chapter_title, offset, in_bookshelf, created_at, updated_at,
-            source_id, chapter_id, chapter_index, paragraph_index, text_offset,
-            scroll_offset, page_index, total_pages, progress_percent, reading_mode,
-            font_size, line_height, screen_width, screen_height
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        \(insert)
         ON CONFLICT(id) DO UPDATE SET
             book_id = excluded.book_id,
             book_title = excluded.book_title,
@@ -173,7 +177,8 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
             SELECT p.*, c.chapter_index AS comic_chapter_index, c.chapter_url AS comic_chapter_url,
                 c.page_index AS comic_page_index, c.page_count AS comic_page_count,
                 c.progress_in_page AS comic_progress_in_page, c.mode AS comic_mode,
-                c.updated_at AS comic_updated_at, e.group_id AS shelf_group_id
+                c.updated_at AS comic_updated_at, e.group_id AS shelf_group_id,
+                e.custom_cover, e.stop_update, e.total_chapter_num, e.extra_json
             FROM reading_progress p
             LEFT JOIN comic_reading_progress c ON c.book_id = p.book_id
             LEFT JOIN book_extra e ON e.book_id = p.book_id
@@ -193,9 +198,16 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
                     updatedAt: Date(timeIntervalSince1970: updatedAt)
                 )
             }
-            return BookshelfProgressSnapshot(
-                entry: Self.makeProgressEntry(from: row), comic: comic, groupID: row.optionalString("shelf_group_id")
+            let entry = Self.makeProgressEntry(from: row)
+            let display = BookExtraEntry(
+                bookID: entry.bookID,
+                customCover: row.optionalString("custom_cover"),
+                groupID: row.optionalString("shelf_group_id"),
+                stopUpdate: row.integer("stop_update") != 0,
+                totalChapterNum: Int(row.integer("total_chapter_num")),
+                extraJSON: row.optionalString("extra_json")
             )
+            return BookshelfProgressSnapshot(entry: entry, comic: comic, extra: display)
         }
     }
 
@@ -240,6 +252,11 @@ actor SQLiteProgressRepository: ReadingHistoryRepositoryProtocol {
         let stmt = makeProgressInsertStatement(from: entry, policy: .restore)
         try await database.execute(stmt.sql, bindings: stmt.bindings)
         await didSave?()
+    }
+
+    func fetchAllBookIDs() async throws -> Set<String> {
+        let rows = try await database.query("SELECT id FROM reading_progress;")
+        return Set(rows.map { $0.string("id") })
     }
 
     func remove(bookID: String) async throws {

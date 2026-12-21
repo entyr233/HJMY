@@ -263,6 +263,7 @@ final class TTSProfileStore: ObservableObject {
             defaults: defaults,
             secureStore: secureStore
         )
+        Self.upgradeLegacyMigratedHTTPTTSProfilesIfNeeded(in: &loaded)
         Self.installOfficialProfile(into: &loaded)
         self.profiles = loaded
 
@@ -326,9 +327,10 @@ final class TTSProfileStore: ObservableObject {
         let restored = Self.migrateLegacySpeechSettingsIfNeeded(
             into: &updated,
             defaults: defaults,
-            secureStore: KeychainCredentialStore.shared,
+            secureStore: self.secureStore,
             restoredKeys: keys
         )
+        Self.upgradeLegacyMigratedHTTPTTSProfilesIfNeeded(in: &updated)
         suppressSessionSync = true
         profiles = updated
         if keys.contains(Key.legacySpeechEngine) {
@@ -538,16 +540,22 @@ final class TTSProfileStore: ObservableObject {
         contentType: String,
         voice: String,
         bodyTemplate: String,
-        pitch: Double
+        pitch: Double,
+        legacyTemplate: Bool = false
     ) -> String {
         let endpointLiteral = jsonStringLiteral(endpoint)
         let voiceLiteral = jsonStringLiteral(voice)
         let pitchLiteral = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), pitch)
+        // 旧模板仅用于逐字比对，避免升级时覆盖用户编辑过的脚本。
+        let voiceName = legacyTemplate ? "voice" : "resolvedVoice"
+        let voiceDeclaration = legacyTemplate ? "var voice = \(voiceLiteral);" : """
+        var defaultVoice = \(voiceLiteral);
+        var resolvedVoice = (typeof voice === "string" && voice.trim().length > 0) ? voice : defaultVoice;
+        """
         let commonHeader = """
         @js:
         var endpoint = \(endpointLiteral);
-        var defaultVoice = \(voiceLiteral);
-        var resolvedVoice = (typeof voice === "string" && voice.trim().length > 0) ? voice : defaultVoice;
+        \(voiceDeclaration)
         var rate = Math.min(0.65, Math.max(0.25, 0.45 * (speakSpeed / 10)));
         var pitch = \(pitchLiteral);
         var ratePercent = Math.trunc((rate - 0.45) * 200);
@@ -560,7 +568,7 @@ final class TTSProfileStore: ObservableObject {
             .split("{{pitchPercent}}").join(String(pitchPercent))
             .split("{{voice}}").join(voiceVal);
         }
-        var url = fill(endpoint, encodeURIComponent(String(speakText)), encodeURIComponent(resolvedVoice));
+        var url = fill(endpoint, encodeURIComponent(String(speakText)), encodeURIComponent(\(voiceName)));
         """
 
         if isGet {
@@ -570,7 +578,7 @@ final class TTSProfileStore: ObservableObject {
             return """
             \(commonHeader)
             var sep = url.indexOf("?") >= 0 ? "&" : "?";
-            url = url + sep + "text=" + encodeURIComponent(String(speakText)) + "&rate=" + encodeURIComponent(String(rate)) + "&pitch=" + encodeURIComponent(String(pitch)) + (resolvedVoice ? "&voice=" + encodeURIComponent(resolvedVoice) : "");
+            url = url + sep + "text=" + encodeURIComponent(String(speakText)) + "&rate=" + encodeURIComponent(String(rate)) + "&pitch=" + encodeURIComponent(String(pitch)) + (\(voiceName) ? "&voice=" + encodeURIComponent(\(voiceName)) : "");
             url;
             """
         }
@@ -588,7 +596,7 @@ final class TTSProfileStore: ObservableObject {
         }
         var rawBody = \(bodyLiteral);
         var useXml = \(useXML ? "true" : "false");
-        var body = fill(rawBody, useXml ? escXml(speakText) : escJson(speakText), useXml ? escXml(resolvedVoice) : escJson(resolvedVoice));
+        var body = fill(rawBody, useXml ? escXml(speakText) : escJson(speakText), useXml ? escXml(\(voiceName)) : escJson(\(voiceName)));
         url + "," + JSON.stringify({ method: "POST", body: body });
         """
     }
@@ -601,6 +609,58 @@ final class TTSProfileStore: ObservableObject {
             return "\"\""
         }
         return encoded
+    }
+
+    /// 精确匹配历史版本生成的 `var voice = ...;` 固定音色脚本模板（无任何用户改动），
+    /// 并原地幂等升级为读取运行时 `voice` 的新版脚本。
+    static func upgradedLegacyHTTPURLIfUnmodified(_ rawURL: String) -> String? {
+        let lines = rawURL.split(separator: "\n")
+        func assignment(_ variable: String) -> String? {
+            let prefix = "var \(variable) = "
+            guard let line = lines.first(where: { $0.hasPrefix(prefix) }), line.hasSuffix(";") else { return nil }
+            return String(line.dropFirst(prefix.count).dropLast())
+        }
+        func literal(_ variable: String) -> String? {
+            guard let value = assignment(variable) else { return nil }
+            return try? JSONDecoder().decode(String.self, from: Data(value.utf8))
+        }
+
+        guard rawURL.hasPrefix("@js:\n"),
+              let endpoint = literal("endpoint"), let voice = literal("voice"),
+              let pitchText = assignment("pitch"),
+              let pitch = Double(pitchText), pitch.isFinite else { return nil }
+        let body = literal("rawBody")
+        let useXML = assignment("useXml") == "true"
+
+        func script(legacy: Bool) -> String {
+            buildMigratedLegadoHTTPURL(
+                endpoint: endpoint,
+                isGet: body == nil,
+                contentType: useXML ? "application/xml" : "application/json",
+                voice: voice,
+                bodyTemplate: body ?? "",
+                pitch: pitch,
+                legacyTemplate: legacy
+            )
+        }
+        guard script(legacy: true) == rawURL else { return nil }
+        return script(legacy: false)
+    }
+
+    /// 仅原地升级应用自动生成且未被用户修改的旧版 HTTP 语音模板，保留 ID、音色列表、选中状态和 Keychain 凭据绑定。
+    private static func upgradeLegacyMigratedHTTPTTSProfilesIfNeeded(in profiles: inout [TTSProviderProfile]) {
+        for index in profiles.indices {
+            let profile = profiles[index]
+            guard profile.kind == .httpTTS,
+                  profile.voicePackConfig?.origin == .legadoHTTPTTS,
+                  profile.id == legacyCustomHTTPProfileID
+                    || profile.voicePackConfig?.externalID == legacyCustomHTTPExternalID,
+                  let ruleURL = profile.voicePackConfig?.httpRule?.url,
+                  let upgraded = upgradedLegacyHTTPURLIfUnmodified(ruleURL) else {
+                continue
+            }
+            profiles[index].voicePackConfig?.httpRule?.url = upgraded
+        }
     }
 
     private static func installOfficialProfile(into profiles: inout [TTSProviderProfile]) {

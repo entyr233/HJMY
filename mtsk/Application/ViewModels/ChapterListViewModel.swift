@@ -841,25 +841,4 @@ final class ChapterListViewModel: ObservableObject {
         return book.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
-    private func mergedSwitchedDetail(
-        _ resolved: BookDetailModel,
-        fallbackURL: String
-    ) -> BookDetailModel {
-        BookDetailModel(
-            sourceID: resolved.sourceID,
-            sourceName: resolved.sourceName,
-            title: resolved.title,
-            bookName: resolved.bookName ?? detail.bookName,
-            author: resolved.author ?? detail.author,
-            cover: resolved.cover ?? detail.cover,
-            desc: resolved.desc ?? detail.desc,
-            category: resolved.category ?? detail.category,
-            status: resolved.status ?? detail.status,
-            lastChapterTitle: resolved.lastChapterTitle ?? detail.lastChapterTitle,
-            updateTime: resolved.updateTime,
-            chapterListUrl: resolved.chapterListUrl ?? resolved.url ?? fallbackURL,
-            url: resolved.url ?? fallbackURL,
-            infoHtml: resolved.infoHtml ?? detail.infoHtml
-        )
-    }
 }

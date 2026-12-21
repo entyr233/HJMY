@@ -2669,41 +2669,6 @@ final class ReaderStore: ObservableObject {
         case timedOut
     }
 
-    private func syncChapterListWithTimeout(
-        preferredChapterURL: String?,
-        preferredChapterTitle: String?,
-        timeoutSeconds: TimeInterval
-    ) async -> CatalogSyncOutcome {
-        let timeoutNs = UInt64(max(timeoutSeconds, 0.3) * 1_000_000_000)
-        return await withCheckedContinuation { continuation in
-            let timeoutLatch = CatalogSyncTimeoutLatch(continuation: continuation)
-            let syncTask = Task { [weak self, preferredChapterURL, preferredChapterTitle] in
-                guard let self else { return false }
-                return await self.syncChapterList(
-                    preferredChapterURL: preferredChapterURL,
-                    preferredChapterTitle: preferredChapterTitle,
-                    reason: .readerInitial
-                )
-            }
-
-            Task {
-                let result = await syncTask.value
-                await timeoutLatch.resolve(.completed(result))
-            }
-
-            Task {
-                do {
-                    try await Task.sleep(nanoseconds: timeoutNs)
-                } catch {
-                    syncTask.cancel()
-                    return
-                }
-                syncTask.cancel()
-                await timeoutLatch.resolve(.timedOut)
-            }
-        }
-    }
-
     private func forwardReadableChapterIndices(after index: Int, count: Int) -> [Int] {
         guard count > 0 else { return [] }
         var indices: [Int] = []
@@ -3123,53 +3088,6 @@ final class ReaderStore: ObservableObject {
 
     private func isCatalogNavigationChapter(_ chapter: ChapterItem) -> Bool {
         navigationClassifier.isNavigation(chapter)
-    }
-
-    private func resolveTargetChapter(
-        in chapters: [ChapterItem],
-        currentTitle: String,
-        currentIndex: Int
-    ) -> ChapterItem {
-        let normalizedCurrentTitle = normalizedBookMatchText(currentTitle)
-        let readableChapters = chapters.filter { !$0.isVolume }
-        let candidates = readableChapters.isEmpty ? chapters : readableChapters
-
-        if let exactMatch = candidates.first(where: {
-            normalizedBookMatchText($0.title) == normalizedCurrentTitle
-        }) {
-            return exactMatch
-        }
-
-        if let partialMatch = candidates.first(where: {
-            let candidate = normalizedBookMatchText($0.title)
-            return candidate.contains(normalizedCurrentTitle) || normalizedCurrentTitle.contains(candidate)
-        }) {
-            return partialMatch
-        }
-
-        if chapters.indices.contains(currentIndex) {
-            let fallback = chapters[currentIndex]
-            if !fallback.isVolume {
-                return fallback
-            }
-        }
-
-        return nearestReadableChapter(to: currentIndex, in: chapters) ?? chapters.first ?? currentChapter
-    }
-
-    private func nearestReadableChapter(to fallbackIndex: Int, in chapters: [ChapterItem]) -> ChapterItem? {
-        guard !chapters.isEmpty else { return nil }
-        for distance in 0..<chapters.count {
-            let lower = fallbackIndex - distance
-            if chapters.indices.contains(lower), !chapters[lower].isVolume {
-                return chapters[lower]
-            }
-            let upper = fallbackIndex + distance
-            if chapters.indices.contains(upper), !chapters[upper].isVolume {
-                return chapters[upper]
-            }
-        }
-        return nil
     }
 
     private func chapterReviewCacheKey(for chapter: ChapterItem) -> String {

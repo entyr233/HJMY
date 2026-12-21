@@ -134,7 +134,6 @@ final class ReadingHistoryViewModel: ObservableObject {
 
     private let progressRepository: ReadingHistoryRepositoryProtocol
     private let sourceRepository: SourceRepositoryProtocol?
-    private let bookExtraRepository: BookExtraRepositoryProtocol?
     private let localBookLibrary: LocalBookLibrary?
     private let promoteBookUseCase: PromoteBookToBookshelfUseCase
     private let nowProvider: () -> Date
@@ -143,14 +142,12 @@ final class ReadingHistoryViewModel: ObservableObject {
     init(
         progressRepository: ReadingHistoryRepositoryProtocol,
         sourceRepository: SourceRepositoryProtocol? = nil,
-        bookExtraRepository: BookExtraRepositoryProtocol? = nil,
         localBookLibrary: LocalBookLibrary? = nil,
         nowProvider: @escaping () -> Date = Date.init,
         calendar: Calendar = .current
     ) {
         self.progressRepository = progressRepository
         self.sourceRepository = sourceRepository
-        self.bookExtraRepository = bookExtraRepository
         self.localBookLibrary = localBookLibrary
         self.promoteBookUseCase = PromoteBookToBookshelfUseCase(progressRepository: progressRepository)
         self.nowProvider = nowProvider
@@ -205,21 +202,15 @@ final class ReadingHistoryViewModel: ObservableObject {
                 guard let sourceRepository else { return [] }
                 return (try? await sourceRepository.fetchSummaries()) ?? []
             }()
-            async let extrasTask: [BookExtraEntry] = {
-                guard let bookExtraRepository else { return [] }
-                return (try? await bookExtraRepository.fetchAll()) ?? []
-            }()
 
             let snapshots = try await snapshotsTask
             let sources = await sourcesTask
-            let extras = await extrasTask
             guard revision == loadRevision else { return }
 
             let sourceMap = Dictionary(uniqueKeysWithValues: sources.map { ($0.alias, $0) })
-            let extraMap = Dictionary(uniqueKeysWithValues: extras.map { ($0.bookID, $0) })
 
             var combined: [ReadingHistoryItem] = snapshots.compactMap { snapshot in
-                makeOnlineItem(snapshot: snapshot, sourceMap: sourceMap, extraMap: extraMap)
+                makeOnlineItem(snapshot: snapshot, sourceMap: sourceMap)
             }
 
             if let localBooks = localBookLibrary?.books {
@@ -392,16 +383,14 @@ final class ReadingHistoryViewModel: ObservableObject {
 
     private func makeOnlineItem(
         snapshot: BookshelfProgressSnapshot,
-        sourceMap: [String: SourceSummary],
-        extraMap: [String: BookExtraEntry]
+        sourceMap: [String: SourceSummary]
     ) -> ReadingHistoryItem? {
         let entry = snapshot.entry
         let sourceID = ReadingDataHealth.sourceID(from: entry.bookID)
         let detailURL = ReadingDataHealth.detailURL(from: entry.bookID)
-        let extra = extraMap[entry.bookID]
         let storedSource = sourceMap[sourceID]
 
-        let customTitle = extra?.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let customTitle = snapshot.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawTitle = entry.bookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle = (customTitle?.isEmpty == false ? customTitle : nil)
             ?? (rawTitle.isEmpty ? String(localized: "未命名书籍") : rawTitle)
@@ -420,7 +409,7 @@ final class ReadingHistoryViewModel: ObservableObject {
         )
         let resolvedSourceType = runtimeKind ?? storedSource?.sourceType
         let customCoverPath: String? = {
-            guard let name = extra?.customCover,
+            guard let name = snapshot.customCover,
                   let url = BookCustomCoverFiles.url(for: name),
                   FileManager.default.fileExists(atPath: url.path) else {
                 return nil

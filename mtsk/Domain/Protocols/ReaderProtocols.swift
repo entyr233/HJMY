@@ -178,11 +178,19 @@ struct BookshelfProgressSnapshot: Sendable {
     let entry: ReadingProgressEntry
     let comic: ComicPosition?
     let groupID: String?
+    let customTitle: String?
+    let customCover: String?
+    let stopUpdate: Bool
+    let totalChapterNum: Int
 
-    init(entry: ReadingProgressEntry, comic: ComicPosition?, groupID: String? = nil) {
+    init(entry: ReadingProgressEntry, comic: ComicPosition?, extra: BookExtraEntry? = nil) {
         self.entry = entry
         self.comic = comic
-        self.groupID = groupID
+        groupID = extra?.groupID
+        customTitle = extra?.customTitle
+        customCover = extra?.customCover
+        stopUpdate = extra?.stopUpdate ?? false
+        totalChapterNum = extra?.totalChapterNum ?? 0
     }
 }
 
@@ -198,6 +206,15 @@ protocol ProgressRepositoryProtocol: Sendable {
     func remove(bookID: String) async throws
     func count() async throws -> Int
     func countBookshelf() async throws -> Int
+    /// 仅返回所有已存在记录的 `bookID` 集合（供选择性恢复关联校验，避免解码整表定位字段）。
+    func fetchAllBookIDs() async throws -> Set<String>
+}
+
+extension ProgressRepositoryProtocol {
+    func fetchAllBookIDs() async throws -> Set<String> {
+        let limit = max(50_000, try await count())
+        return Set(try await fetchAll(limit: limit).map(\.bookID))
+    }
 }
 
 protocol ReadingHistoryRepositoryProtocol: ProgressRepositoryProtocol {

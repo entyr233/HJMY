@@ -378,4 +378,47 @@ struct HTTPTTSVoiceSelectionTests {
         #expect(requests[2].url?.absoluteString.contains("voice=voiceA") == true)
         #expect(requests[3].url?.absoluteString.contains("voice=voiceB") == true)
     }
+
+    @Test func innerLocalVoiceDoesNotShadowOuterDynamicVoiceAndTernaryIsRecognized() {
+        let innerFirst = LegadoHTTPTTSRule(
+            id: 401,
+            name: "InnerFirst",
+            url: """
+            @js:
+            function f() { var voice = "fixed"; return voice; }
+            "https://tts.example.test/synth?voice=" + encodeURIComponent(voice) + "&f=" + f()
+            """
+        )
+        #expect(innerFirst.supportsVoiceSelection)
+
+        let outerFirst = LegadoHTTPTTSRule(
+            id: 402,
+            name: "OuterFirst",
+            url: """
+            @js:
+            var url = "https://tts.example.test/synth?voice=" + encodeURIComponent(voice);
+            function f() { let voice = "fixed"; return voice; }
+            url
+            """
+        )
+        #expect(outerFirst.supportsVoiceSelection)
+
+        let ternaryRule = LegadoHTTPTTSRule(
+            id: 403,
+            name: "Ternary",
+            url: #"@js:"https://tts.example.test/synth?voice=" + (true ? "p-" + voice : "fallback")"#
+        )
+        #expect(ternaryRule.supportsVoiceSelection)
+
+        let arrowShadowed = LegadoHTTPTTSRule(
+            id: 404,
+            name: "ArrowShadowed",
+            url: #"@js:var pick = (voice) => voice; "https://tts.example.test/synth?voice=" + pick("fixed")"#
+        )
+        #expect(!arrowShadowed.supportsVoiceSelection)
+        for script in ["voice => voice", "(voice) => `${voice}`", "function f(voice) { return `${voice}` }"] {
+            let rule = LegadoHTTPTTSRule(id: 405, name: "Local", url: "@js:" + script)
+            #expect(!rule.supportsVoiceSelection)
+        }
+    }
 }

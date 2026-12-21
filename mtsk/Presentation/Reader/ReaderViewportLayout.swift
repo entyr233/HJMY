@@ -211,6 +211,17 @@ struct ReaderViewportLayout: Equatable {
         currentWindowSafeAreaInsetsIfAvailable() ?? .zero
     }
 
+    static func currentWindowVerticalSafeAreaIfAvailable() -> BackupVerticalSafeArea? {
+        currentWindowSafeAreaInsetsIfAvailable().map {
+            BackupVerticalSafeArea(top: $0.top, bottom: $0.bottom)
+        }
+    }
+
+    static func currentWindowVerticalSafeArea() -> BackupVerticalSafeArea {
+        let insets = currentWindowSafeAreaInsets()
+        return BackupVerticalSafeArea(top: insets.top, bottom: insets.bottom)
+    }
+
     /// SwiftUI footers sit inside the safe area; UIKit uses absolute positions.
     static func footerSafeAreaPadding(_ value: CGFloat, safeAreaBottom: CGFloat) -> CGFloat {
         resolvedFooterBottom(value, safeAreaBottom: safeAreaBottom) - safeAreaBottom

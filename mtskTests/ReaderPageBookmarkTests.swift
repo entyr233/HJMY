@@ -4,6 +4,17 @@ import Testing
 
 @Suite("Reader page bookmarks")
 struct ReaderPageBookmarkTests {
+    @Test func bookmarkAndHighlightUseTheSameContextForRepeatedText() {
+        let text = "🌙甲重复前文，乙重复后文"
+        let expected = (text as NSString).range(of: "重复", options: .backwards)
+        let anchor = BookmarkContentAnchor(utf16Offset: 0, quote: "重复", prefix: "乙", suffix: "后文")
+        let note = BookAnnotationEntry(bookID: "a", utf16Location: 0, utf16Length: 2,
+                                       quoteText: "重复", prefixContext: "乙", suffixContext: "后文")
+        #expect(BookmarkAnchorResolver.resolve(anchor, in: text) == expected.location)
+        #expect(BookAnnotationAnchorResolver.resolveRange(for: note, in: text) == expected)
+        #expect(BookAnnotationAnchorResolver.resolveRange(for: note, in: "无匹配") == nil)
+    }
+
     @Test func firstPageDoesNotOccupyOtherPages() {
         let chapter = "https://example.com/c1"
         let pages = [0, 30, 60].map { ReaderPageRange(location: $0, length: 30) }

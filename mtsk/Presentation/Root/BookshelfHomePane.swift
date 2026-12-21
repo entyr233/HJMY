@@ -846,58 +846,6 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         .accessibilityIdentifier("bookshelf.activeGroup.banner")
     }
 
-    /// 列表模式：手机上单列；iPad 等宽屏按最小列宽自动分成多列，行样式不变，
-    /// 避免一行拉满 800pt 只在左边放一本书。
-    @ViewBuilder
-    private func listView() -> some View {
-        if ShelfListAppearanceKind.active.usesInkLayout {
-            LazyVGrid(columns: listColumns, alignment: .leading, spacing: 0) {
-                ForEach(Array(filteredBooks.enumerated()), id: \.element.id) { index, item in
-                    listItem(item)
-                        .inkStaggeredAppear(index: index, enabled: AppSkinBehavior.active.staggeredShelfAppear && !hasRevealedRows)
-                }
-            }
-            .background(ShelfListAppearanceKind.active.hasTransparentBackground ? Color.clear : InkPaper.canvas)
-            .padding(.top, AppSpacing.xSmall)
-            .padding(.bottom, AppSpacing.large)
-            .onAppear {
-                // 只有第一次进入书架播放浮入；之后切书架、回到首页都直接显示。
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 1_200_000_000)
-                    hasRevealedRows = true
-                }
-            }
-        } else {
-            LazyVGrid(columns: listColumns, alignment: .leading, spacing: 0) {
-                ForEach(filteredBooks) { item in
-                    listItem(item)
-                }
-            }
-            .background(Color(.systemBackground))
-            .padding(.top, AppSpacing.xSmall)
-            .padding(.bottom, AppSpacing.large)
-        }
-    }
-
-    private func coverView() -> some View {
-        let fullColor = ShelfCoverAppearanceKind.active.usesFullColorCoverGrid
-        return BookshelfCoverGrid(viewportWidth: viewportWidth) { preset in
-            ForEach(Array(filteredBooks.enumerated()), id: \.element.id) { index, item in
-                coverItem(item, preset: preset)
-                    .inkStaggeredAppear(index: index, enabled: !fullColor && AppSkinBehavior.active.staggeredShelfAppear && !hasRevealedRows)
-            }
-        }
-        .padding(.bottom, AppSpacing.extraLarge)
-        .onAppear {
-            // 和列表一样只在第一次出现时浮入；懒加载的格子滚回来不再重播。
-            guard !fullColor, AppSkinBehavior.active.staggeredShelfAppear, !hasRevealedRows else { return }
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                hasRevealedRows = true
-            }
-        }
-    }
-
     private func fullColorCard(_ item: BookshelfItemViewData, preset: AppBookCoverPreset) -> some View {
         let appearance = ShelfCoverAppearanceKind.active
         let card = VStack(alignment: .leading, spacing: 7) {
@@ -942,10 +890,6 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         }
         .frame(width: preset.width, alignment: .leading)
         return card
-    }
-
-    private var listColumns: [GridItem] {
-        ShelfCustomRowMetrics.columns(for: viewportWidth)
     }
 
     private var sortMode: BookshelfSortMode {

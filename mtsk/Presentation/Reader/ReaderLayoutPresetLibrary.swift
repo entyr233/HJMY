@@ -1318,6 +1318,16 @@ final class ReaderLayoutPresetStore: ObservableObject {
     @discardableResult
     static func migrateStoredLibraryIfNeeded(
         in defaults: UserDefaults,
+        verticalSafeArea: BackupVerticalSafeArea?
+    ) -> ReaderLayoutPresetLibraryState? {
+        migrateStoredLibraryIfNeeded(
+            in: defaults,
+            migrationSafeArea: verticalSafeArea.map { UIEdgeInsets(top: $0.top, left: 0, bottom: $0.bottom, right: 0) }
+        )
+    }
+
+    static func migrateStoredLibraryIfNeeded(
+        in defaults: UserDefaults,
         migrationSafeArea: UIEdgeInsets? = nil
     ) -> ReaderLayoutPresetLibraryState? {
         let decoded: ReaderLayoutPresetLibraryState? = {

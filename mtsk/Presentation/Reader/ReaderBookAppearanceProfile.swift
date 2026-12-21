@@ -45,6 +45,50 @@ struct ReaderBookAppearanceProfile: Codable, Equatable, Sendable {
     var day: Variant
     var night: Variant
 
+    private enum CodingKeys: String, CodingKey {
+        case enabled, mode, day, night, layout
+    }
+
+    private struct RawVariant: Codable {
+        var themeIndex: Int
+        var customThemeID: String?
+        var layout: ReaderLayoutPreferences?
+    }
+
+    init(enabled: Bool, mode: Mode, day: Variant, night: Variant) {
+        self.enabled = enabled
+        self.mode = mode
+        self.day = day
+        self.night = night
+    }
+
+    /// 兼容旧包仅包含 `day.layout` 或仅包含 `night.layout`（优先使用 `day.layout`，再回退顶层或 `night.layout`）。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try container.decode(Bool.self, forKey: .enabled)
+        mode = try container.decode(Mode.self, forKey: .mode)
+        let rawDay = try container.decode(RawVariant.self, forKey: .day)
+        let rawNight = try container.decode(RawVariant.self, forKey: .night)
+        let topLayout = try container.decodeIfPresent(ReaderLayoutPreferences.self, forKey: .layout)
+        guard let fallbackLayout = rawDay.layout ?? topLayout ?? rawNight.layout else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .day,
+                in: container,
+                debugDescription: "Missing day/night layout in ReaderBookAppearanceProfile"
+            )
+        }
+        day = Variant(themeIndex: rawDay.themeIndex, customThemeID: rawDay.customThemeID, layout: rawDay.layout ?? fallbackLayout)
+        night = Variant(themeIndex: rawNight.themeIndex, customThemeID: rawNight.customThemeID, layout: rawNight.layout ?? fallbackLayout)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(day, forKey: .day)
+        try container.encode(night, forKey: .night)
+    }
+
     subscript(isDark: Bool) -> Variant {
         get { isDark ? night : day }
         set {

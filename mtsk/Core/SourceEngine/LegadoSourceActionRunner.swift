@@ -4912,14 +4912,6 @@ struct LegadoSourceActionRunner: LegadoChapterRuleVariableCarrying, BatchContent
         return values
     }
 
-    private func queryItemsContext(_ items: [URLQueryItem]) -> [String: String] {
-        var values: [String: String] = [:]
-        for item in items {
-            addContextValue(item.value ?? "", for: item.name, into: &values)
-        }
-        return values
-    }
-
     private func stringContext(from dictionary: [String: Any]) -> [String: String] {
         var values: [String: String] = [:]
         for (key, value) in dictionary {
@@ -5333,39 +5325,37 @@ struct ChapterListOrderNormalizer {
     private static let leadingCatalogOrdinalRegex = try! NSRegularExpression(pattern: #"^\s*(\d{1,7})\s*[\.、,，]\s*"#)
     private static let urlChapterRegex = try! NSRegularExpression(pattern: #"/(\d+)(?:_\d+)?\.(?:html|htm)(?:\?|$)"#)
 
-    static func normalize(_ items: [ChapterItem]) -> [ChapterItem] {
-        let relocated = relocateLeadingLatestBlockIfNeeded(items)
-        let ordered = normalizeDescendingOrderIfNeeded(relocated)
-        return reindexed(ordered)
+    /// 通用书源只校正整表倒序，保留其余章节的原始索引。
+    static func normalizeDescendingOnly(_ items: [ChapterItem]) -> [ChapterItem] {
+        guard items.count >= 5, isDescending(chapterKeys(in: items), count: items.count) else { return items }
+        return reindexed(Array(items.reversed()))
     }
 
-    private static func relocateLeadingLatestBlockIfNeeded(_ items: [ChapterItem]) -> [ChapterItem] {
-        guard items.count >= 5 else { return items }
-
-        if let formalStartIndex = earlyFormalCatalogStartIndex(in: items) {
-            let leadingLatest = Array(items.prefix(formalStartIndex))
-            let formalCatalog = Array(items.dropFirst(formalStartIndex))
-            return formalCatalog + chronologicalLatestBlock(leadingLatest)
+    static func normalize(_ items: [ChapterItem]) -> [ChapterItem] {
+        guard items.count >= 5 else { return reindexed(items) }
+        let start: Int
+        if let earlyStart = earlyFormalCatalogStartIndex(in: items) {
+            start = earlyStart
+        } else {
+            let keys = chapterKeys(in: items)
+            guard let formalStart = formalCatalogStart(in: keys, count: items.count) else {
+                return reindexed(isDescending(keys, count: items.count) ? Array(items.reversed()) : items)
+            }
+            start = formalStart
         }
+        let latest = chronologicalLatestBlock(Array(items.prefix(start)))
+        let relocated = Array(items.dropFirst(start)) + latest
+        return reindexed(normalizeDescendingOnly(relocated))
+    }
 
-        let keyed = chapterKeys(in: items)
-        guard keyed.count >= max(5, items.count / 3) else { return items }
-
-        let bestRun = longestAscendingRun(in: keyed)
-        guard bestRun.length >= max(4, keyed.count / 2) else { return items }
-
-        let runFirstNumber = keyed[bestRun.start].number
-        let runFirstItemIndex = keyed[bestRun.start].index
-        guard runFirstItemIndex > 0, runFirstNumber <= 3 else { return items }
-        guard runFirstItemIndex <= max(12, items.count / 3) else { return items }
-
-        let prefix = keyed[..<bestRun.start]
-        let hasLatestPrefix = prefix.contains { $0.number >= runFirstNumber + 20 }
-        guard hasLatestPrefix else { return items }
-
-        let leadingLatest = Array(items.prefix(runFirstItemIndex))
-        let formalCatalog = Array(items.dropFirst(runFirstItemIndex))
-        return formalCatalog + chronologicalLatestBlock(leadingLatest)
+    private static func formalCatalogStart(in keyed: [(index: Int, number: Int)], count: Int) -> Int? {
+        guard keyed.count >= max(5, count / 3) else { return nil }
+        let run = longestAscendingRun(in: keyed)
+        let first = keyed[run.start]
+        guard run.length >= max(4, keyed.count / 2),
+              first.index > 0, first.number <= 3, first.index <= max(12, count / 3),
+              keyed[..<run.start].contains(where: { $0.number >= first.number + 20 }) else { return nil }
+        return first.index
     }
 
     private static func earlyFormalCatalogStartIndex(in items: [ChapterItem]) -> Int? {
@@ -5389,7 +5379,8 @@ struct ChapterListOrderNormalizer {
         }
 
         var length = 1
-        for index in (startIndex + 1) ..< items.count {
+        // 调用方只需确认最多四章连续递增。
+        for index in (startIndex + 1) ..< min(startIndex + 4, items.count) {
             guard let current = catalogSequenceNumber(for: items[index]) else { break }
             guard current > previous, current - previous <= 3 else { break }
             length += 1
@@ -5398,12 +5389,8 @@ struct ChapterListOrderNormalizer {
         return length
     }
 
-    private static func normalizeDescendingOrderIfNeeded(_ items: [ChapterItem]) -> [ChapterItem] {
-        guard items.count >= 5 else { return items }
-
-        let keyed = chapterKeys(in: items)
-        guard keyed.count >= max(4, items.count / 3) else { return items }
-
+    private static func isDescending(_ keyed: [(index: Int, number: Int)], count: Int) -> Bool {
+        guard keyed.count >= max(4, count / 3) else { return false }
         var ascending = 0
         var descending = 0
         for index in 1 ..< keyed.count {
@@ -5416,8 +5403,7 @@ struct ChapterListOrderNormalizer {
             }
         }
 
-        guard descending >= max(3, ascending * 2) else { return items }
-        return Array(items.reversed())
+        return descending >= max(3, ascending * 2)
     }
 
     private static func chapterKeys(in items: [ChapterItem]) -> [(index: Int, number: Int)] {
@@ -5430,59 +5416,19 @@ struct ChapterListOrderNormalizer {
     private static func longestAscendingRun(
         in keyed: [(index: Int, number: Int)]
     ) -> (start: Int, length: Int) {
-        var bestStart = 0
-        var bestLength = keyed.isEmpty ? 0 : 1
-        var currentStart = 0
-        var currentLength = keyed.isEmpty ? 0 : 1
-
-        for index in 1 ..< keyed.count {
-            let previous = keyed[index - 1].number
-            let current = keyed[index].number
-            if current > previous, current - previous <= 3 {
-                currentLength += 1
-            } else {
-                if isBetterAscendingRun(
-                    currentStart: currentStart,
-                    currentLength: currentLength,
-                    bestStart: bestStart,
-                    bestLength: bestLength,
-                    keyed: keyed
-                ) {
-                    bestStart = currentStart
-                    bestLength = currentLength
-                }
-                currentStart = index
-                currentLength = 1
+        var best = (start: 0, length: 0)
+        var start = 0
+        for end in keyed.indices {
+            if end > 0 {
+                let delta = keyed[end].number - keyed[end - 1].number
+                if !(1...3).contains(delta) { start = end }
+            }
+            let length = end - start + 1
+            if length > best.length || (length == best.length && keyed[start].number < keyed[best.start].number) {
+                best = (start, length)
             }
         }
-
-        if isBetterAscendingRun(
-            currentStart: currentStart,
-            currentLength: currentLength,
-            bestStart: bestStart,
-            bestLength: bestLength,
-            keyed: keyed
-        ) {
-            bestStart = currentStart
-            bestLength = currentLength
-        }
-        return (bestStart, bestLength)
-    }
-
-    private static func isBetterAscendingRun(
-        currentStart: Int,
-        currentLength: Int,
-        bestStart: Int,
-        bestLength: Int,
-        keyed: [(index: Int, number: Int)]
-    ) -> Bool {
-        if currentLength > bestLength {
-            return true
-        }
-        guard currentLength == bestLength else {
-            return false
-        }
-        return keyed[currentStart].number < keyed[bestStart].number
+        return best
     }
 
     private static func chapterSortKey(for item: ChapterItem) -> Int? {
@@ -5490,7 +5436,7 @@ struct ChapterListOrderNormalizer {
     }
 
     private static func catalogSequenceNumber(for item: ChapterItem) -> Int? {
-        leadingCatalogOrdinal(in: item.title) ?? chapterNumberFromTitle(item.title) ?? chapterNumberFromURL(item.url)
+        leadingCatalogOrdinal(in: item.title) ?? chapterSortKey(for: item)
     }
 
     private static func leadingCatalogOrdinal(in rawTitle: String) -> Int? {
@@ -5531,6 +5477,8 @@ struct ChapterListOrderNormalizer {
         return nil
     }
 
+    private static let chapterQueryKeys: Set<String> = ["chapterid", "chapter_id", "cid", "chapter", "readid", "id"]
+
     private static func chapterNumberFromURL(_ rawURL: String) -> Int? {
         let lower = rawURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !lower.isEmpty else { return nil }
@@ -5542,8 +5490,7 @@ struct ChapterListOrderNormalizer {
         }
 
         guard let components = URLComponents(string: lower) else { return nil }
-        let queryKeys = Set(["chapterid", "chapter_id", "cid", "chapter", "readid", "id"])
-        for item in components.queryItems ?? [] where queryKeys.contains(item.name.lowercased()) {
+        for item in components.queryItems ?? [] where chapterQueryKeys.contains(item.name.lowercased()) {
             guard let value = item.value, let number = Int(value), number > 0 else { continue }
             return number
         }
@@ -5551,23 +5498,25 @@ struct ChapterListOrderNormalizer {
     }
 
     private static func chronologicalLatestBlock(_ items: [ChapterItem]) -> [ChapterItem] {
-        let urlNumbers = items.compactMap { chapterNumberFromURL($0.url) }
-        guard urlNumbers.count == items.count, Set(urlNumbers).count == items.count else {
-            return Array(items.reversed())
+        var numbered: [(number: Int, item: ChapterItem)] = []
+        var seen = Set<Int>()
+        for item in items {
+            guard let number = chapterNumberFromURL(item.url), seen.insert(number).inserted else {
+                return Array(items.reversed())
+            }
+            numbered.append((number, item))
         }
-        return items.sorted {
-            (chapterNumberFromURL($0.url) ?? 0) < (chapterNumberFromURL($1.url) ?? 0)
-        }
+        return numbered.sorted { $0.number < $1.number }.map(\.item)
     }
 
-    private static func chineseNumeralValue(_ text: String) -> Int? {
-        let digits: [Character: Int] = [
-            "零": 0, "〇": 0,
-            "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
-            "五": 5, "六": 6, "七": 7, "八": 8, "九": 9
-        ]
-        let units: [Character: Int] = ["十": 10, "百": 100, "千": 1_000]
+    private static let digits: [Character: Int] = [
+        "零": 0, "〇": 0,
+        "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+        "五": 5, "六": 6, "七": 7, "八": 8, "九": 9
+    ]
+    private static let units: [Character: Int] = ["十": 10, "百": 100, "千": 1_000]
 
+    private static func chineseNumeralValue(_ text: String) -> Int? {
         var total = 0
         var section = 0
         var number = 0
@@ -5601,8 +5550,9 @@ struct ChapterListOrderNormalizer {
         return total + section + number
     }
 
-    private static func reindexed(_ items: [ChapterItem]) -> [ChapterItem] {
-        items.enumerated().map { index, item in
+    static func reindexed(_ items: [ChapterItem]) -> [ChapterItem] {
+        guard items.indices.contains(where: { items[$0].index != $0 }) else { return items }
+        return items.enumerated().map { index, item in
             ChapterItem(
                 sourceID: item.sourceID,
                 title: item.title,
@@ -5671,19 +5621,6 @@ struct LegadoChapterListOrderPipeline {
             deduplicated.reverse()
         }
 
-        return deduplicated.enumerated().map { index, item in
-            ChapterItem(
-                sourceID: item.sourceID,
-                title: item.title,
-                url: item.url,
-                baseUrl: item.baseUrl,
-                detailUrl: item.detailUrl,
-                bookUrl: item.bookUrl,
-                index: index,
-                isVolume: item.isVolume,
-                updateTime: item.updateTime,
-                ruleVariables: item.ruleVariables
-            )
-        }
+        return ChapterListOrderNormalizer.reindexed(deduplicated)
     }
 }

@@ -13,8 +13,8 @@ struct BookshelfBatchExportPage: View {
     @ObservedObject var viewModel: MeViewModel
     @AppStorage("bookshelf.batchExportFormat") private var batchExportFormatRaw = ReaderExportFormat.txt.rawValue
     @State private var exportSelectionExpanded = true
-    @State private var bookshelfIndexDocument: BatchExportPlainTextDocument?
-    @State private var bookshelfArchiveDocument: BatchExportBinaryDocument?
+    @State private var bookshelfIndexDocument: BatchExportFileDocument?
+    @State private var bookshelfArchiveDocument: BatchExportFileDocument?
     @State private var isBookshelfIndexExporterPresented = false
     @State private var isBookshelfArchiveExporterPresented = false
     @State private var exportPaywallFeature: PremiumFeature?
@@ -27,7 +27,7 @@ struct BookshelfBatchExportPage: View {
                     Task {
                         do {
                             let artifact = try await viewModel.exportBookshelfIndexData()
-                            bookshelfIndexDocument = BatchExportPlainTextDocument(
+                            bookshelfIndexDocument = BatchExportFileDocument(
                                 data: artifact.data,
                                 suggestedFilename: artifact.suggestedFilename
                             )
@@ -109,7 +109,7 @@ struct BookshelfBatchExportPage: View {
                     Task {
                         do {
                             let artifact = try await viewModel.exportBookshelfArchiveData(format: batchExportFormat)
-                            bookshelfArchiveDocument = BatchExportBinaryDocument(
+                            bookshelfArchiveDocument = BatchExportFileDocument(
                                 data: artifact.data,
                                 suggestedFilename: artifact.suggestedFilename
                             )
@@ -262,29 +262,8 @@ struct BookshelfBatchExportPage: View {
     }
 }
 
-private struct BatchExportPlainTextDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.plainText] }
-
-    let data: Data
-    let suggestedFilename: String
-
-    init(data: Data, suggestedFilename: String) {
-        self.data = data
-        self.suggestedFilename = suggestedFilename
-    }
-
-    init(configuration: ReadConfiguration) throws {
-        data = configuration.file.regularFileContents ?? Data()
-        suggestedFilename = configuration.file.filename ?? "mtsk-bookshelf.txt"
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
-    }
-}
-
-private struct BatchExportBinaryDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.data] }
+private struct BatchExportFileDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.plainText, .data] }
 
     let data: Data
     let suggestedFilename: String

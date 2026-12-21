@@ -116,7 +116,7 @@ final class ReadingWidgetPublisher {
         }
         guard let online else { return nil }
         let extra = try await container.bookExtraRepository.fetch(bookID: online.bookID)
-        let custom = extra?.customCover.flatMap(BookCustomCoverFiles.url(for:))?.path
+        let custom = extra?.customCover.flatMap { BookCustomCoverFiles.url(for: $0) }?.path
         let title = extra?.customTitle.flatMap { $0.isEmpty ? nil : $0 } ?? online.bookTitle
         return ReadingWidgetCandidate(book: .init(library: .online, bookID: online.bookID), title: title,
             chapter: online.chapterTitle.isEmpty ? String(localized: "正文") : online.chapterTitle,

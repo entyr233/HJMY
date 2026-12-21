@@ -492,43 +492,53 @@ enum ConfigTransferService {
         var written = 0
         var skipped = 0
 
-        // 安全约束：连接目标实质变更时，必须在写入任何新连接键之前一次性快照原始值、
-        // 暂停自动上传并清理旧调度时间，杜绝先改地址再关开关的中间态。
-        let oldEndpoint = defaults.string(forKey: "webdav.endpoint") ?? ""
-        let oldUsername = defaults.string(forKey: "webdav.username") ?? ""
+        // 安全约束：统一经由 `WebDAVConnectionChangeGuard` 计算连接变更并前置暂停自动上传与清理旧调度时间。
         let preImportAutoSync = defaults.object(forKey: "webdav.autoSync").flatMap(ConfigTransferValue.init(rawObject:))
         let preImportLastAutoSyncAt = defaults.object(forKey: "webdav.lastAutoSyncAt").flatMap(ConfigTransferValue.init(rawObject:))
-        let newEndpoint = targets.first(where: { $0.item.key == "webdav.endpoint" }).flatMap { entry -> String? in
+        let preImportEndpoint = defaults.object(forKey: "webdav.endpoint").flatMap(ConfigTransferValue.init(rawObject:))
+        let preImportUsername = defaults.object(forKey: "webdav.username").flatMap(ConfigTransferValue.init(rawObject:))
+        let incomingEndpoint = targets.first(where: { $0.item.key == "webdav.endpoint" }).flatMap { entry -> String? in
             if case .string(let s) = entry.value { return s }; return nil
-        } ?? oldEndpoint
-        let newUsername = targets.first(where: { $0.item.key == "webdav.username" }).flatMap { entry -> String? in
+        }
+        let incomingUsername = targets.first(where: { $0.item.key == "webdav.username" }).flatMap { entry -> String? in
             if case .string(let s) = entry.value { return s }; return nil
-        } ?? oldUsername
-        let webDAVTargetChanged = targets.contains(where: { Self.isWebDAVAccountSetting($0.item.key) })
-            && WebDAVConnectionChangeGuard.didConnectionTargetChange(
-                currentEndpoint: oldEndpoint,
-                currentUsername: oldUsername,
-                newEndpoint: newEndpoint,
-                newUsername: newUsername
-            )
+        }
+        let touchesWebDAVAccount = targets.contains(where: { Self.isWebDAVAccountSetting($0.item.key) })
+        let webDAVPlan = touchesWebDAVAccount
+            ? WebDAVConnectionChangeGuard.evaluate(endpoint: incomingEndpoint, username: incomingUsername, in: defaults)
+            : nil
+        let webDAVTargetChanged = webDAVPlan?.targetChanged == true
 
         if webDAVTargetChanged {
             undo["webdav.autoSync"] = preImportAutoSync
             undo["webdav.lastAutoSyncAt"] = preImportLastAutoSyncAt
-            if defaults.object(forKey: "webdav.autoSync") as? Bool != false {
-                defaults.set(false, forKey: "webdav.autoSync")
-                written += 1
-            }
-            if defaults.object(forKey: "webdav.lastAutoSyncAt") != nil {
-                defaults.removeObject(forKey: "webdav.lastAutoSyncAt")
-                written += 1
-            }
+            let hadNonFalseAutoSync = defaults.object(forKey: "webdav.autoSync") as? Bool != false
+            let hadLastSync = defaults.object(forKey: "webdav.lastAutoSyncAt") != nil
+            _ = WebDAVConnectionChangeGuard.applyConnectionChange(
+                endpoint: incomingEndpoint,
+                username: incomingUsername,
+                writeFalseAutoSyncWhenUnset: true,
+                in: defaults,
+                scheduleWhenStandard: false
+            )
+            if hadNonFalseAutoSync { written += 1 }
+            if hadLastSync { written += 1 }
         }
 
         for entry in targets {
-            // 连接目标已实质变更时，自动上传已前置关闭，忽略导入文件中的 `webdav.autoSync` 覆盖。
+            // 连接目标已实质变更时，自动上传已前置关闭且新地址/用户名已按统一顺序写入，忽略同包 `webdav.autoSync`。
             if webDAVTargetChanged && entry.item.key == "webdav.autoSync" {
                 skipped += 1
+                continue
+            }
+            if webDAVTargetChanged && (entry.item.key == "webdav.endpoint" || entry.item.key == "webdav.username") {
+                let prior = entry.item.key == "webdav.endpoint" ? preImportEndpoint : preImportUsername
+                if prior != entry.value {
+                    undo[entry.item.key] = prior
+                    written += 1
+                } else {
+                    skipped += 1
+                }
                 continue
             }
             let current = defaults.object(forKey: entry.item.key).flatMap(ConfigTransferValue.init(rawObject:))

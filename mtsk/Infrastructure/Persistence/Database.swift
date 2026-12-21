@@ -104,7 +104,7 @@ actor Database {
             throw ReaderError.storageFailure(unavailableMessage ?? "database unavailable")
         }
 
-        try execute(SQLiteStatement(sql, bindings: bindings), dbPointer: dbPointer)
+        try Self.execute(SQLiteStatement(sql, bindings: bindings), dbPointer: dbPointer)
     }
 
     func executeTransaction(_ statements: [SQLiteStatement]) throws {
@@ -115,7 +115,7 @@ actor Database {
 
         try Self.withTransaction(dbPointer: dbPointer) {
             for statement in statements {
-                try execute(statement, dbPointer: dbPointer)
+                try Self.execute(statement, dbPointer: dbPointer)
             }
         }
     }
@@ -133,42 +133,7 @@ actor Database {
             throw ReaderError.storageFailure(unavailableMessage ?? "database unavailable")
         }
 
-        let statement = try Self.prepare(sql, dbPointer: dbPointer)
-        defer { sqlite3_finalize(statement) }
-        try Self.bind(bindings, to: statement)
-
-        var rows: [[String: SQLiteValue]] = []
-        var stepResult = sqlite3_step(statement)
-        while stepResult == SQLITE_ROW {
-            var row: [String: SQLiteValue] = [:]
-            for index in 0 ..< sqlite3_column_count(statement) {
-                let name = String(cString: sqlite3_column_name(statement, index))
-                switch sqlite3_column_type(statement, index) {
-                case SQLITE_INTEGER:
-                    row[name] = .integer(sqlite3_column_int64(statement, index))
-                case SQLITE_FLOAT:
-                    row[name] = .double(sqlite3_column_double(statement, index))
-                case SQLITE_TEXT:
-                    if let text = sqlite3_column_text(statement, index) {
-                        row[name] = .text(String(cString: text))
-                    } else {
-                        row[name] = .null
-                    }
-                case SQLITE_BLOB:
-                    let bytes = sqlite3_column_blob(statement, index)
-                    let count = Int(sqlite3_column_bytes(statement, index))
-                    row[name] = .blob(bytes.map { Data(bytes: $0, count: count) } ?? Data())
-                default:
-                    row[name] = .null
-                }
-            }
-            rows.append(row)
-            stepResult = sqlite3_step(statement)
-        }
-        guard stepResult == SQLITE_DONE else {
-            throw ReaderError.storageFailure(lastErrorMessage(dbPointer))
-        }
-        return rows
+        return try Self.queryRows(SQLiteStatement(sql, bindings: bindings), dbPointer: dbPointer)
     }
 
     /// Guarded immediate transaction for transient source-switch replacement.
@@ -351,20 +316,19 @@ actor Database {
         _ command: SQLiteStatement,
         dbPointer: OpaquePointer
     ) throws -> [[String: SQLiteValue]] {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(dbPointer, command.sql, -1, &statement, nil) == SQLITE_OK,
-              let statement else {
-            throw ReaderError.storageFailure(String(cString: sqlite3_errmsg(dbPointer)))
-        }
+        let statement = try prepare(command.sql, dbPointer: dbPointer)
         defer { sqlite3_finalize(statement) }
         try bind(command.bindings, to: statement)
 
         var rows: [[String: SQLiteValue]] = []
         var stepResult = sqlite3_step(statement)
+        if stepResult == SQLITE_DONE { return [] }
+        // 同一结果集的列名只需从 SQLite 转换一次。
+        let names = (0..<sqlite3_column_count(statement)).map { String(cString: sqlite3_column_name(statement, $0)) }
         while stepResult == SQLITE_ROW {
-            var row: [String: SQLiteValue] = [:]
-            for index in 0 ..< sqlite3_column_count(statement) {
-                let name = String(cString: sqlite3_column_name(statement, index))
+            var row = Dictionary<String, SQLiteValue>(minimumCapacity: names.count)
+            for (offset, name) in names.enumerated() {
+                let index = Int32(offset)
                 switch sqlite3_column_type(statement, index) {
                 case SQLITE_INTEGER:
                     row[name] = .integer(sqlite3_column_int64(statement, index))
@@ -1196,10 +1160,6 @@ actor Database {
         return statement
     }
 
-    private func bind(_ bindings: [SQLiteValue], to statement: OpaquePointer) throws {
-        try Self.bind(bindings, to: statement)
-    }
-
     private static func bind(_ bindings: [SQLiteValue], to statement: OpaquePointer) throws {
         for (offset, value) in bindings.enumerated() {
             let index = Int32(offset + 1)
@@ -1223,14 +1183,6 @@ actor Database {
                 throw ReaderError.storageFailure("sqlite bind failed at index \(index)")
             }
         }
-    }
-
-    private func lastErrorMessage(_ dbPointer: OpaquePointer) -> String {
-        String(cString: sqlite3_errmsg(dbPointer))
-    }
-
-    private func execute(_ command: SQLiteStatement, dbPointer: OpaquePointer) throws {
-        try Self.execute(command, dbPointer: dbPointer)
     }
 
     private static func execute(_ command: SQLiteStatement, dbPointer: OpaquePointer) throws {

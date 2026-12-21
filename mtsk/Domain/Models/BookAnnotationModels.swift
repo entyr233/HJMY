@@ -190,7 +190,10 @@ public enum BookAnnotationAnchorResolver {
     }
 
     public static func resolveRange(for entry: BookAnnotationEntry, in chapterText: String) -> NSRange? {
-        let nsText = chapterText as NSString
+        resolveRange(for: entry, text: chapterText as NSString)
+    }
+
+    private static func resolveRange(for entry: BookAnnotationEntry, text nsText: NSString) -> NSRange? {
         let totalLength = nsText.length
         guard totalLength > 0, !entry.quoteText.isEmpty else { return nil }
 
@@ -200,37 +203,10 @@ public enum BookAnnotationAnchorResolver {
             return saved
         }
 
-        // 上下文兜底重定位（正文清洗/空格调整或轻度繁简差异下依旧找回准确位置）。
-        let targetQuote = entry.quoteText
-        let candidates = matchRanges(of: targetQuote, in: nsText)
-        guard !candidates.isEmpty else { return nil }
-        if candidates.count == 1 {
-            return candidates[0]
-        }
-
-        var bestRange = candidates[0]
-        var bestScore = Int.min
-        for candidate in candidates {
-            var score = 0
-            if !entry.prefixContext.isEmpty {
-                let prefixStart = max(0, candidate.location - entry.prefixContext.utf16.count)
-                let slice = nsText.substring(with: NSRange(location: prefixStart, length: candidate.location - prefixStart))
-                score += commonSuffixLength(slice, entry.prefixContext) * 10
-            }
-            if !entry.suffixContext.isEmpty {
-                let start = NSMaxRange(candidate)
-                let len = min(entry.suffixContext.utf16.count, totalLength - start)
-                let slice = nsText.substring(with: NSRange(location: start, length: max(0, len)))
-                score += commonPrefixLength(slice, entry.suffixContext) * 10
-            }
-            let distancePenalty = abs(candidate.location - entry.utf16Location) / 32
-            score -= distancePenalty
-            if score > bestScore {
-                bestScore = score
-                bestRange = candidate
-            }
-        }
-        return bestRange
+        return TextAnchorMatcher.bestRange(
+            of: entry.quoteText, in: nsText, near: entry.utf16Location,
+            prefix: entry.prefixContext, suffix: entry.suffixContext
+        )
     }
 
     public static func resolvedChapterItems(
@@ -242,6 +218,7 @@ public enum BookAnnotationAnchorResolver {
         chapterText: String
     ) -> [ReaderTextAnnotationItem] {
         guard !entries.isEmpty, !chapterText.isEmpty else { return [] }
+        let text = chapterText as NSString
         return entries.compactMap { entry in
             guard belongs(
                 entry,
@@ -250,7 +227,7 @@ public enum BookAnnotationAnchorResolver {
                 chapterIndex: chapterIndex,
                 sourceID: sourceID
             ),
-            let resolvedRange = resolveRange(for: entry, in: chapterText),
+            let resolvedRange = resolveRange(for: entry, text: text),
             resolvedRange.length > 0 else {
                 return nil
             }
@@ -264,39 +241,5 @@ public enum BookAnnotationAnchorResolver {
                 hasNote: entry.hasNote
             )
         }
-    }
-
-    private static func matchRanges(of needle: String, in haystack: NSString) -> [NSRange] {
-        var results: [NSRange] = []
-        var searchStart = 0
-        let totalLength = haystack.length
-        while searchStart < totalLength {
-            let found = haystack.range(
-                of: needle,
-                options: [.literal],
-                range: NSRange(location: searchStart, length: totalLength - searchStart)
-            )
-            guard found.location != NSNotFound, found.length > 0 else { break }
-            results.append(found)
-            searchStart = found.location + max(1, found.length)
-            if results.count >= 64 { break }
-        }
-        return results
-    }
-
-    private static func commonPrefixLength(_ lhs: String, _ rhs: String) -> Int {
-        var count = 0
-        for (a, b) in zip(lhs, rhs) {
-            if a == b { count += 1 } else { break }
-        }
-        return count
-    }
-
-    private static func commonSuffixLength(_ lhs: String, _ rhs: String) -> Int {
-        var count = 0
-        for (a, b) in zip(lhs.reversed(), rhs.reversed()) {
-            if a == b { count += 1 } else { break }
-        }
-        return count
     }
 }

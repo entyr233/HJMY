@@ -929,54 +929,7 @@ struct CatalogPageView: View {
             useContinuousNumbering: isReaderFullscreen
         )
 
-        #if DEBUG
-        return CatalogChapterTableView(
-            rows: rows,
-            chapters: chapters,
-            snapshot: catalogSnapshot,
-            generationKey: generationToken,
-            resolvedCurrentChapterID: resolvedCurrentID,
-            cachedChapterIDs: cachedChapterIDs,
-            currentIndex: currentIndex,
-            hasVolumes: hasVolumes,
-            isInk: isInk,
-            usesPaperRows: usesPaperRows,
-            isReversed: isReversed,
-            isSearchActive: isSearchActive,
-            isVisible: showsCatalogList,
-            isLoading: isLoading,
-            conversionMode: conversionMode,
-            accentColor: readingColor,
-            controller: scrollController,
-            onSelectChapter: onSelectChapter,
-            onRefresh: onRefresh,
-            onEdgeTargetChange: { goesToTop in
-                edgeTargetIsTop = goesToTop
-            },
-            usesReaderFullscreenLayout: isReaderFullscreen,
-            displayNumbersByOffset: displayNumbersByOffset,
-            topOverlayInset: topOverlayInset,
-            isInteractiveDismissing: isInteractiveDismissing,
-            onQuickBarCollapsedChange: isReaderFullscreen ? { collapsed in
-                if isQuickBarCollapsed != collapsed {
-                    isQuickBarCollapsed = collapsed
-                }
-            } : nil,
-            onCanScrollChange: isReaderFullscreen ? { canScroll in
-                if canScrollChapters != canScroll {
-                    canScrollChapters = canScroll
-                }
-            } : nil,
-            onCurrentRowFrameChange: { frame in
-                if debugCurrentRowFrame != frame {
-                    debugCurrentRowFrame = frame
-                }
-            }
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(rowBackground)
-        #else
-        return CatalogChapterTableView(
+        var table = CatalogChapterTableView(
             rows: rows,
             chapters: chapters,
             snapshot: catalogSnapshot,
@@ -1014,9 +967,14 @@ struct CatalogPageView: View {
                 }
             } : nil
         )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(rowBackground)
+        #if DEBUG
+        table.onCurrentRowFrameChange = { frame in
+            if debugCurrentRowFrame != frame { debugCurrentRowFrame = frame }
+        }
         #endif
+        return table
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(rowBackground)
     }
 
     // MARK: - Reader Fullscreen Bookmarks (Stage B1)
@@ -1133,8 +1091,8 @@ struct CatalogPageView: View {
                     Spacer()
                 }
                 .padding(.horizontal, AppSpacing.standard)
-                .frame(minHeight: 48)
-                .padding(.vertical, 4)
+                .frame(minHeight: 48, maxHeight: isReaderFullscreen ? nil : 48)
+                .padding(.vertical, isReaderFullscreen ? 4 : 0)
                 .contentShape(Rectangle())
             }
             .buttonStyle(AppRowHighlightButtonStyle())
@@ -1359,52 +1317,20 @@ struct CatalogPageView: View {
         } else {
             List {
                 ForEach(bookmarks) { bookmark in
-                    VStack(spacing: 0) {
-                        Button {
-                            onSelectBookmark(bookmark)
-                        } label: {
-                            HStack(spacing: AppSpacing.compact) {
-                                Image(systemName: "bookmark.fill")
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(readingColor)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(bookmark.chapterTitle.isEmpty ? "未命名章节" : bookmark.chapterTitle)
-                                        .appFont(size: 15, weight: .regular)
-                                        .foregroundStyle(primaryText)
-                                        .lineLimit(1)
-                                    Group {
-                                        if let page = bookmarkPageIndex(bookmark) {
-                                            Text("第 \(page + 1) 页")
-                                        } else {
-                                            Text(bookmark.anchor.quote.isEmpty ? "打开定位" : bookmark.anchor.quote)
-                                        }
-                                    }
-                                        .lineLimit(1)
-                                        .appFont(size: 12)
-                                        .foregroundStyle(secondaryText)
+                    bookmarkRow(bookmark: bookmark)
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(rowBackground)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            if let onDeleteBookmark {
+                                Button(role: .destructive) {
+                                    onDeleteBookmark(bookmark)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
                                 }
-                                Spacer()
+                                .accessibilityIdentifier("catalog.bookmark.delete")
                             }
-                            .padding(.horizontal, AppSpacing.standard)
-                            .frame(height: 48)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(AppRowHighlightButtonStyle())
-                        Divider().padding(.leading, 43)
-                    }
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(rowBackground)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        if let onDeleteBookmark {
-                            Button(role: .destructive) {
-                                onDeleteBookmark(bookmark)
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                            .accessibilityIdentifier("catalog.bookmark.delete")
-                        }
-                    }
                 }
             }
             .listStyle(.plain)
@@ -1431,66 +1357,20 @@ struct CatalogPageView: View {
                 Divider().opacity(0.6)
                 List {
                     ForEach(annotations) { entry in
-                        VStack(spacing: 0) {
-                            Button {
-                                onSelectAnnotation?(entry)
-                            } label: {
-                                HStack(alignment: .top, spacing: 10) {
-                                    RoundedRectangle(cornerRadius: 2)
-                                        .fill(entry.color.swiftUIColor)
-                                        .frame(width: 3, height: 34)
-                                        .padding(.top, 2)
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text(entry.quoteText)
-                                            .appFont(size: 14.5, weight: .regular)
-                                            .foregroundStyle(primaryText)
-                                            .lineLimit(3)
-                                            .multilineTextAlignment(.leading)
-                                        if let note = entry.trimmedNote {
-                                            Text(note)
-                                                .appFont(size: 13)
-                                                .foregroundStyle(readingColor)
-                                                .padding(.horizontal, 8)
-                                                .padding(.vertical, 5)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .background(
-                                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                        .fill(entry.color.swiftUIColor.opacity(0.1))
-                                                )
-                                                .lineLimit(3)
-                                                .multilineTextAlignment(.leading)
-                                        }
-                                        HStack(spacing: 6) {
-                                            Text(entry.chapterTitle.isEmpty ? "第 \(entry.chapterIndex + 1) 章" : entry.chapterTitle)
-                                                .lineLimit(1)
-                                            Text("·")
-                                            Text(entry.style.title)
-                                        }
-                                        .appFont(size: 11.5)
-                                        .foregroundStyle(secondaryText)
+                        annotationRow(entry: entry) { onSelectAnnotation?(entry) }
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(rowBackground)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                if let onDeleteAnnotation {
+                                    Button(role: .destructive) {
+                                        onDeleteAnnotation(entry)
+                                    } label: {
+                                        Label("删除", systemImage: "trash")
                                     }
+                                    .accessibilityIdentifier("catalog.annotation.delete")
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, AppSpacing.standard)
-                                .padding(.vertical, 10)
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(AppRowHighlightButtonStyle())
-                            Divider().padding(.leading, AppSpacing.standard + 13)
-                        }
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(rowBackground)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            if let onDeleteAnnotation {
-                                Button(role: .destructive) {
-                                    onDeleteAnnotation(entry)
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
-                                .accessibilityIdentifier("catalog.annotation.delete")
-                            }
-                        }
                     }
                 }
                 .listStyle(.plain)

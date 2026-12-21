@@ -203,33 +203,7 @@ struct WebDAVBackupDetailView: View {
 
     private var inlineSetupSection: some View {
         Section {
-            TextField(
-                "WebDAV 地址",
-                text: Binding(
-                    get: { setupDraft.endpoint },
-                    set: { setupDraft.updateEndpoint($0) }
-                )
-            )
-                .textInputAutocapitalization(.never)
-                .disableAutocorrection(true)
-                .keyboardType(.URL)
-            TextField(
-                "用户名（匿名可留空）",
-                text: Binding(
-                    get: { setupDraft.username },
-                    set: { setupDraft.updateUsername($0) }
-                )
-            )
-                .textInputAutocapitalization(.never)
-                .disableAutocorrection(true)
-            SecureField(
-                "密码（匿名可留空）",
-                text: Binding(
-                    get: { setupDraft.password },
-                    set: { setupDraft.updatePassword($0) }
-                )
-            )
-                .textContentType(.password)
+            WebDAVServerFieldsSection(draft: $setupDraft)
             Button {
                 Task { await verifyAndCommitSetupDraft() }
             } label: {
@@ -370,52 +344,20 @@ struct WebDAVBackupDetailView: View {
     }
 
     private func remoteFileRow(_ file: WebDAVBackupRemoteFile) -> some View {
-        HStack(spacing: AppSpacing.compact) {
-            Button {
-                Task { await startPreview(for: file) }
-            } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(file.name)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Color.skin(.primaryText))
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 8) {
-                        if let modifiedAt = file.modifiedAt {
-                            Text(modifiedAt.formatted(date: .abbreviated, time: .shortened))
-                        }
-                        if let size = file.size {
-                            Text(LocalBackupCoordinator.formatBytes(size))
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(Color.skin(.secondaryText))
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(viewModel.isRefreshingWebDAV || viewModel.isSyncingBackup)
-
-            Menu {
-                Button {
-                    Task { await startPreview(for: file) }
-                } label: {
-                    Label("预览并恢复", systemImage: "doc.text.magnifyingglass")
-                }
-                Button(role: .destructive) {
-                    deleteCandidate = file
-                } label: {
-                    Label("删除远端", systemImage: "trash")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.body)
-                    .foregroundStyle(Color.skin(.secondaryText))
-                    .frame(minWidth: AppControlMetrics.minimumTouchTarget, minHeight: AppControlMetrics.minimumTouchTarget)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("更多操作")
-        }
+        let metaParts = [
+            file.modifiedAt.map { $0.formatted(date: .abbreviated, time: .shortened) },
+            file.size.map(LocalBackupCoordinator.formatBytes)
+        ].compactMap { $0 }
+        return BackupRecordActionRow(
+            title: file.name,
+            subtitle: metaParts.joined(separator: " · "),
+            isDisabled: viewModel.isRefreshingWebDAV || viewModel.isSyncingBackup,
+            previewLabel: String(localized: "预览并恢复"),
+            previewIcon: "doc.text.magnifyingglass",
+            deleteLabel: String(localized: "删除远端"),
+            onPreview: { Task { await startPreview(for: file) } },
+            onDelete: { deleteCandidate = file }
+        )
     }
 
     private var managementSection: some View {
@@ -482,12 +424,13 @@ struct WebDAVBackupDetailView: View {
 
     private func commitVerifiedDraft(_ verified: MeViewModel.WebDAVVerifiedDraftResult) {
         let targetConfig = verified.configuration
-        let didPause = WebDAVConnectionChangeGuard.applyConnectionChange(
+        let change = WebDAVConnectionChangeGuard.applyConnectionChange(
             endpoint: targetConfig.endpoint,
             username: targetConfig.username,
-            in: .standard
+            in: .standard,
+            scheduleWhenStandard: false
         )
-        if didPause {
+        if change.targetChanged {
             viewModel.clearWebDAVRemoteState()
         }
         endpoint = targetConfig.endpoint
@@ -502,7 +445,7 @@ struct WebDAVBackupDetailView: View {
         }
         viewModel.publishVerifiedWebDAVConnection(verified)
         WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
-        if didPause {
+        if change.didPauseAutoSync {
             localMessage = String(localized: "服务器或账号已变更，已暂停自动备份，请确认后重新开启。")
         }
     }
@@ -540,6 +483,22 @@ struct WebDAVBackupDetailView: View {
 
 // MARK: - 服务器编辑弹窗（独立草稿）
 
+private struct WebDAVServerFieldsSection: View {
+    @Binding var draft: WebDAVServerDraftState
+
+    var body: some View {
+        TextField("WebDAV 地址", text: Binding(get: { draft.endpoint }, set: { draft.updateEndpoint($0) }))
+            .textInputAutocapitalization(.never)
+            .disableAutocorrection(true)
+            .keyboardType(.URL)
+        TextField("用户名（匿名可留空）", text: Binding(get: { draft.username }, set: { draft.updateUsername($0) }))
+            .textInputAutocapitalization(.never)
+            .disableAutocorrection(true)
+        SecureField("密码（匿名可留空）", text: Binding(get: { draft.password }, set: { draft.updatePassword($0) }))
+            .textContentType(.password)
+    }
+}
+
 private struct WebDAVServerEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: MeViewModel
@@ -573,33 +532,7 @@ private struct WebDAVServerEditorSheet: View {
         CompatibleNavigationRoot {
             Form {
                 Section {
-                    TextField(
-                        "WebDAV 地址",
-                        text: Binding(
-                            get: { draft.endpoint },
-                            set: { draft.updateEndpoint($0) }
-                        )
-                    )
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                        .keyboardType(.URL)
-                    TextField(
-                        "用户名（匿名可留空）",
-                        text: Binding(
-                            get: { draft.username },
-                            set: { draft.updateUsername($0) }
-                        )
-                    )
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                    SecureField(
-                        "密码（匿名可留空）",
-                        text: Binding(
-                            get: { draft.password },
-                            set: { draft.updatePassword($0) }
-                        )
-                    )
-                        .textContentType(.password)
+                    WebDAVServerFieldsSection(draft: $draft)
                 } footer: {
                     Text("密码存入系统钥匙串，不进入备份文件。修改地址或账号会清空旧密码草稿、旧列表与预览，并暂停自动备份。")
                 }
@@ -709,9 +642,9 @@ private struct WebDAVRestorePreviewSheet: View {
                     Text(session.preview.conflictSummary)
                         .font(.footnote)
                         .foregroundStyle(Color.skin(.secondaryText))
-                    infoRow(String(localized: "云端较新"), "\(session.preview.remoteNewerCount)")
-                    infoRow(String(localized: "本地较新"), "\(session.preview.localNewerCount)")
-                    infoRow(String(localized: "云端新增"), "\(session.preview.onlyRemoteCount)")
+                    BackupKeyValueRow(title: String(localized: "云端较新"), value: "\(session.preview.remoteNewerCount)")
+                    BackupKeyValueRow(title: String(localized: "本地较新"), value: "\(session.preview.localNewerCount)")
+                    BackupKeyValueRow(title: String(localized: "云端新增"), value: "\(session.preview.onlyRemoteCount)")
                 } header: {
                     Text("备份信息")
                 }
@@ -758,35 +691,18 @@ private struct WebDAVRestorePreviewSheet: View {
                         .disabled(viewModel.isCommittingWebDAVRestore)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    BackupPrimaryBarButton(
-                        title: String(localized: "恢复"),
-                        isDisabled: viewModel.isSyncingBackup || viewModel.isCommittingWebDAVRestore,
-                        action: onConfirm
-                    )
+                    Button(action: onConfirm) {
+                        Text("恢复").fontWeight(.semibold)
+                    }
+                    .disabled(viewModel.isSyncingBackup || viewModel.isCommittingWebDAVRestore)
                     .accessibilityIdentifier("webdav.restore.confirm")
                 }
             }
-            .overlay {
-                if viewModel.isCommittingWebDAVRestore {
-                    ProgressView("正在写入备份数据…")
-                        .padding(AppSpacing.standard)
-                        .appBlurBackground(in: RoundedRectangle(cornerRadius: 14))
-                } else if viewModel.isSyncingBackup {
-                    ProgressView("正在校验远端文件…")
-                        .padding(AppSpacing.standard)
-                        .appBlurBackground(in: RoundedRectangle(cornerRadius: 14))
-                }
-            }
-        }
-    }
-
-    private func infoRow(_ title: String, _ value: String) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Text(value)
-                .foregroundStyle(Color.skin(.secondaryText))
-                .monospacedDigit()
+            .backupBusyOverlay(
+                viewModel.isCommittingWebDAVRestore
+                    ? String(localized: "正在写入备份数据…")
+                    : (viewModel.isSyncingBackup ? String(localized: "正在校验远端文件…") : nil)
+            )
         }
     }
 }

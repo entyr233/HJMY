@@ -482,6 +482,52 @@ final class WebDAVRestoreSafetyTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: "webdav.lastAutoSyncAt"))
     }
 
+    @MainActor
+    func testTargetChangeClearsLastAutoSyncAndNotifiesEvenWhenAutoSyncInitiallyOff() {
+        let suite = "webdav.guard.off.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(Self.configA.endpoint, forKey: "webdav.endpoint")
+        defaults.set(Self.configA.username, forKey: "webdav.username")
+        defaults.set(false, forKey: "webdav.autoSync")
+        defaults.set(1_720_000_000.0, forKey: "webdav.lastAutoSyncAt")
+
+        var notifiedScope: String?
+        let observer = NotificationCenter.default.addObserver(
+            forName: .webDAVConnectionTargetDidChange,
+            object: nil,
+            queue: nil
+        ) { note in
+            if (note.userInfo?["defaults"] as? UserDefaults) === defaults {
+                notifiedScope = note.userInfo?["scopeKey"] as? String
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let result = WebDAVConnectionChangeGuard.applyConnectionChange(
+            endpoint: Self.configB.endpoint,
+            username: Self.configB.username,
+            incomingAutoSync: true,
+            in: defaults
+        )
+        XCTAssertTrue(result.targetChanged)
+        XCTAssertFalse(result.didPauseAutoSync)
+        XCTAssertFalse(defaults.bool(forKey: "webdav.autoSync"))
+        XCTAssertNil(defaults.object(forKey: "webdav.lastAutoSyncAt"))
+        XCTAssertEqual(notifiedScope, WebDAVConnectionChangeGuard.normalizedScopeKey(endpoint: Self.configB.endpoint, username: Self.configB.username))
+
+        // 仅修改同步间隔不触发目标变更通知
+        notifiedScope = nil
+        let intervalOnly = WebDAVConnectionChangeGuard.applyConnectionChange(
+            intervalHours: 24,
+            in: defaults
+        )
+        XCTAssertFalse(intervalOnly.targetChanged)
+        XCTAssertTrue(intervalOnly.didChangeSchedule)
+        XCTAssertNil(notifiedScope)
+    }
+
     // MARK: - Helpers
 
     private func makeEntry(

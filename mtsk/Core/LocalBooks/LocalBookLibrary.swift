@@ -11,10 +11,16 @@ actor LocalBookLibraryWorker {
     private var recovered = false
     private let rootURL: URL
     private let progressWriter: @Sendable (Data, URL) throws -> Void
+    private let indexWriter: @Sendable (Data, URL) throws -> Void
 
-    init(rootURL: URL = LocalBookFiles.root, progressWriter: @escaping @Sendable (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }) {
+    init(
+        rootURL: URL = LocalBookFiles.root,
+        progressWriter: @escaping @Sendable (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) },
+        indexWriter: @escaping @Sendable (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
+    ) {
         self.rootURL = rootURL
         self.progressWriter = progressWriter
+        self.indexWriter = indexWriter
     }
     private func directory(_ id: String) -> URL { rootURL.appendingPathComponent(id, isDirectory: true) }
     private var index: URL { rootURL.appendingPathComponent("library.json") }
@@ -83,7 +89,7 @@ actor LocalBookLibraryWorker {
     }
 
     private func save(_ books: [LocalBook]) throws {
-        try JSONEncoder().encode(books).write(to: index, options: .atomic)
+        try indexWriter(JSONEncoder().encode(books), index)
         cachedBooks = books
         // books 来自 load()，已含全部进度；进度文件留着也只会被判为不比书库新。
         pendingProgress.removeAll()
@@ -200,55 +206,72 @@ actor LocalBookLibraryWorker {
         return try updateProgress(id: id, chapter: chapter, progression: progression, resourcePath: resourcePath, textOffset: textOffset, comicPageOffset: comicPageOffset)
     }
 
-    /// 仅更新已有本地书的阅读进度（用于选择性恢复），绝不修改书名、封面或分组。
-    /// 若本机已有更新的 `lastReadAt`，保留本地进度并返回 `false`。
-    func applyRestoredProgressOnly(
-        id: String,
-        chapter: Int,
-        progression: Double,
-        resourcePath: String?,
-        textOffset: Int?,
-        comicPageOffset: Double?,
-        lastReadAt: Date?
-    ) throws -> (applied: Bool, books: [LocalBook]) {
-        var books = try load()
-        guard let index = books.firstIndex(where: { $0.id == id }) else {
-            return (false, books)
-        }
-        if let localDate = books[index].lastReadAt, localDate >= (lastReadAt ?? .distantPast) {
-            return (false, books)
-        }
-        let chapters = books[index].chapters
-        let safeChapter = chapters.isEmpty ? max(0, chapter) : min(max(0, chapter), chapters.count - 1)
-        let resolvedPath: String?
-        if books[index].format == .txt, resourcePath != nil, chapters.indices.contains(safeChapter) {
-            resolvedPath = chapters[safeChapter].path
-        } else {
-            resolvedPath = resourcePath
-        }
-        books[index].chapterIndex = safeChapter
-        books[index].progression = progression.isFinite ? min(max(progression, 0), 1) : 0
-        books[index].lastResourcePath = resolvedPath
-        books[index].textOffset = textOffset.map { max(0, $0) }
-        books[index].comicPageOffset = comicPageOffset.flatMap { $0.isFinite ? min(max(0, $0), 1) : nil }
-        books[index].lastReadAt = lastReadAt ?? Date()
-        try save(books)
-        return (true, books)
+    struct RestoreBatch: Sendable {
+        let books: [LocalBook]
+        let applied: Int
+        let skipped: Int
+        let changed: Bool
     }
 
-    /// 仅更新已有本地书的分组标识（用于选择性恢复），书不存在返回 `false`。
-    func applyRestoredGroupID(_ groupID: String?, id: String) throws -> (applied: Bool, books: [LocalBook]) {
+    /// 同一批记录只保存一次索引。分组统计匹配数，进度统计接受的记录数。
+    private func restoreBatch<Record>(
+        _ records: [Record], keyedBy id: KeyPath<Record, String>,
+        update: (inout LocalBook, Record) -> Bool
+    ) throws -> RestoreBatch {
         var books = try load()
-        guard let index = books.firstIndex(where: { $0.id == id }) else {
-            return (false, books)
+        var indexByID: [String: Int] = [:]
+        for (index, book) in books.enumerated() { indexByID[book.id] = index }
+
+        var applied = 0
+        var changed = false
+        for record in records {
+            guard let index = indexByID[record[keyPath: id]] else { continue }
+            var book = books[index]
+            guard update(&book, record) else { continue }
+            applied += 1
+            if book != books[index] {
+                books[index] = book
+                changed = true
+            }
         }
-        let normalized = BookshelfCustomGroups.resolvedGroupID(groupID, validGroupIDs: nil)
-        guard books[index].groupID != normalized else {
-            return (true, books)
+        if changed { try save(books) }
+        return RestoreBatch(books: books, applied: applied, skipped: records.count - applied, changed: changed)
+    }
+
+    func applyRestoredGroupsBatch(_ assignments: [BackupBookGroupAssignment]) throws -> RestoreBatch {
+        try restoreBatch(assignments, keyedBy: \.bookID) { book, item in
+            book.groupID = BookshelfCustomGroups.resolvedGroupID(item.groupID, validGroupIDs: nil)
+            return true
         }
-        books[index].groupID = normalized
-        try save(books)
-        return (true, books)
+    }
+
+    func applyRestoredProgressBatch(_ records: [BackupLocalProgressRecord]) throws -> RestoreBatch {
+        try restoreBatch(records, keyedBy: \.bookID) { book, record in
+            if let localDate = book.lastReadAt, localDate >= (record.lastReadAt ?? .distantPast) {
+                return false
+            }
+            let chapters = book.chapters
+            let safeChapter = chapters.isEmpty ? max(0, record.chapterIndex) : min(max(0, record.chapterIndex), chapters.count - 1)
+            let resolvedPath: String? = (book.format == .txt && record.lastResourcePath != nil && chapters.indices.contains(safeChapter))
+                ? chapters[safeChapter].path
+                : record.lastResourcePath
+            let safeProg = record.progression.isFinite ? min(max(record.progression, 0), 1) : 0
+            let safeOffset = record.textOffset.map { max(0, $0) }
+            let safeComic = record.comicPageOffset.flatMap { $0.isFinite ? min(max(0, $0), 1) : nil }
+            let sameFields = book.chapterIndex == safeChapter
+                && book.progression == safeProg
+                && book.lastResourcePath == resolvedPath
+                && book.textOffset == safeOffset
+                && book.comicPageOffset == safeComic
+            if record.lastReadAt == nil && sameFields { return false }
+            book.chapterIndex = safeChapter
+            book.progression = safeProg
+            book.lastResourcePath = resolvedPath
+            book.textOffset = safeOffset
+            book.comicPageOffset = safeComic
+            book.lastReadAt = record.lastReadAt ?? Date()
+            return true
+        }
     }
 
     func updateProgress(id: String, chapter: Int, progression: Double, resourcePath: String?, textOffset: Int?, comicPageOffset: Double? = nil) throws -> [LocalBook] {
@@ -511,9 +534,13 @@ final class LocalBookLibrary: ObservableObject {
     /// 书库目录：默认 Application Support/LocalBooks；测试注入临时目录。
     let rootURL: URL
 
-    init(rootURL: URL = LocalBookFiles.root, progressWriter: @escaping @Sendable (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }) {
+    init(
+        rootURL: URL = LocalBookFiles.root,
+        progressWriter: @escaping @Sendable (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) },
+        indexWriter: @escaping @Sendable (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
+    ) {
         self.rootURL = rootURL
-        worker = LocalBookLibraryWorker(rootURL: rootURL, progressWriter: progressWriter)
+        worker = LocalBookLibraryWorker(rootURL: rootURL, progressWriter: progressWriter, indexWriter: indexWriter)
     }
 
     func load() async {
@@ -587,7 +614,7 @@ final class LocalBookLibrary: ObservableObject {
         format: LocalBook.Format,
         fallbackTitle: String? = nil
     ) async throws -> BackupOriginalRestoreOutcome {
-        let currentBooks = try await reloadForBackup()
+        let currentBooks = try await worker.load()
         if let existing = currentBooks.first(where: { $0.id == expectedBookID }),
            existing.pendingArchiveRestore != true {
             return .alreadyExists(existing)
@@ -650,39 +677,20 @@ final class LocalBookLibrary: ObservableObject {
         return true
     }
 
-    @discardableResult
-    func applyRestoredGroupID(_ groupID: String?, forBookID id: String) async throws -> Bool {
-        let outcome = try await worker.applyRestoredGroupID(groupID, id: id)
-        if outcome.applied {
-            books = outcome.books
-        }
-        return outcome.applied
+    private func publishRestoredBatch(_ batch: LocalBookLibraryWorker.RestoreBatch) -> (applied: Int, skipped: Int) {
+        if batch.changed || !hasLoadedOnce { books = batch.books }
+        if !hasLoadedOnce { hasLoadedOnce = true }
+        return (batch.applied, batch.skipped)
     }
 
-    @discardableResult
-    func applyRestoredProgressOnly(
-        id: String,
-        chapterIndex: Int,
-        progression: Double,
-        resourcePath: String?,
-        textOffset: Int?,
-        comicPageOffset: Double?,
-        lastReadAt: Date?
-    ) async throws -> Bool {
-        let outcome = try await worker.applyRestoredProgressOnly(
-            id: id,
-            chapter: chapterIndex,
-            progression: progression,
-            resourcePath: resourcePath,
-            textOffset: textOffset,
-            comicPageOffset: comicPageOffset,
-            lastReadAt: lastReadAt
-        )
-        if outcome.applied {
-            books = outcome.books
-        }
-        return outcome.applied
+    func applyRestoredGroupsBatch(_ assignments: [BackupBookGroupAssignment]) async throws -> (applied: Int, skipped: Int) {
+        publishRestoredBatch(try await worker.applyRestoredGroupsBatch(assignments))
     }
+
+    func applyRestoredProgressBatch(_ records: [BackupLocalProgressRecord]) async throws -> (applied: Int, skipped: Int) {
+        publishRestoredBatch(try await worker.applyRestoredProgressBatch(records))
+    }
+
     func saveProgress(id: String, chapter: Int, progression: Double, resourcePath: String? = nil, textOffset: Int? = nil, comicPageOffset: Double? = nil, refreshShelf: Bool = false) async {
         do {
             let updated = try await worker.updateProgress(id: id, chapter: chapter, progression: progression, resourcePath: resourcePath, textOffset: textOffset, comicPageOffset: comicPageOffset)
