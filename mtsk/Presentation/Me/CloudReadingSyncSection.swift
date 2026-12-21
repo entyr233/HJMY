@@ -15,9 +15,13 @@ struct CloudReadingSyncSection: View {
     @State private var paywall: PremiumFeature?
     @State private var accessError: String?
 
+    private var showsProBadge: Bool {
+        !container.entitlementStore.isUnlocked(.iCloudBackup)
+    }
+
     var body: some View {
         Section {
-            Toggle("多设备实时同步", isOn: Binding(
+            Toggle(isOn: Binding(
                 get: { engine.isEnabled },
                 set: { newValue in
                     accessError = nil
@@ -36,7 +40,15 @@ struct CloudReadingSyncSection: View {
                         }
                     }
                 }
-            ))
+            )) {
+                BackupHubNavigationRow(
+                    systemImage: "arrow.triangle.2.circlepath",
+                    title: String(localized: "iCloud 阅读同步"),
+                    subtitle: String(localized: "阅读进度、划线与笔记"),
+                    showsProBadge: showsProBadge,
+                    showsDisclosureIndicator: false
+                )
+            }
             .disabled(engine.unavailableReason != nil)
             .accessibilityIdentifier("cloudSync.reading.toggle")
 
@@ -44,25 +56,40 @@ struct CloudReadingSyncSection: View {
                 Button {
                     Task { await engine.syncNow() }
                 } label: {
-                    Label("立即同步", systemImage: "arrow.triangle.2.circlepath.icloud")
+                    HStack(spacing: AppSpacing.compact) {
+                        Label("立即同步", systemImage: "arrow.triangle.2.circlepath.icloud")
+                            .foregroundStyle(XiangseStyle.accent)
+                        Spacer()
+                        if case .syncing = engine.status {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
                 }
                 .accessibilityIdentifier("cloudSync.reading.now")
-
             }
+
             if let unavailableReason = engine.unavailableReason {
-                Text(unavailableReason)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("cloudSync.reading.unavailable")
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(AppPalette.warning)
+                    Text(unavailableReason)
+                        .font(.footnote)
+                        .foregroundStyle(Color.skin(.secondaryText))
+                }
+                .padding(.vertical, 2)
+                .accessibilityIdentifier("cloudSync.reading.unavailable")
             } else if let accessError {
-                Text(accessError).font(.footnote).foregroundStyle(.red)
+                Text(accessError)
+                    .font(.footnote)
+                    .foregroundStyle(AppPalette.error)
             } else {
                 statusLine
             }
         } header: {
             Text("多设备同步")
         } footer: {
-            Text("在这台和其它登录同一 iCloud 账号的设备之间，自动同步阅读进度与划线笔记；不含正文缓存与本地书原件。只同步新增和更新，暂不同步删除。")
+            Text("备份可留存多个版本，恢复前可查看内容。\n阅读同步不传本地书原件，也不同步删除。")
         }
         .premiumPaywallSheet(feature: $paywall)
     }
@@ -78,15 +105,23 @@ struct CloudReadingSyncSection: View {
                 Text("正在同步…")
             }
             .font(.footnote)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.skin(.secondaryText))
         case .succeeded(let date):
             Text("上次同步：\(date.formatted(date: .abbreviated, time: .shortened))")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.skin(.secondaryText))
         case .failed(let message):
-            Text("同步失败：\(message)")
-                .font(.footnote)
-                .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("同步失败：\(message)")
+                    .font(.footnote)
+                    .foregroundStyle(AppPalette.error)
+                if engine.isEnabled {
+                    Text("请检查网络与 iCloud 账户后点击「立即同步」重试。")
+                        .font(.caption)
+                        .foregroundStyle(Color.skin(.secondaryText))
+                }
+            }
+            .padding(.vertical, 2)
         }
     }
 }

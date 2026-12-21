@@ -34,7 +34,7 @@ enum ExternalFileImportKind: Equatable, Sendable {
             return true
         }
         switch fileURL.pathExtension.lowercased() {
-        case "mtskbackup", ConfigTransferPackage.fileExtension, "json", "js", "xbs",
+        case LocalBackupArchiveFormat.fileExtension, "mtskbackup", ConfigTransferPackage.fileExtension, "json", "js", "xbs",
              "pdf", "epub", "txt",
              "ttf", "otf", "ttc", "xms",
              ThemePackage.fileExtension,
@@ -53,7 +53,7 @@ enum ExternalFileImportKind: Equatable, Sendable {
             return
         }
         switch fileURL.pathExtension.lowercased() {
-        case "mtskbackup":
+        case LocalBackupArchiveFormat.fileExtension, "mtskbackup":
             self = .backup
         // xbs：香色书源包（官方 App 声明的 `xsreader.config.xbs`，我们导入同一个类型，微信、隔空投送、文件里可直接用本 App 打开）。
         // 单独的排版方案 JSON、备份 JSON、theme.json（AI 生成的界面主题）、语音包 JSON 均按顶层结构和书源区分开。
@@ -81,7 +81,15 @@ enum ExternalFileImportKind: Equatable, Sendable {
         case ThemePackage.fileExtension: self = .appTheme
         case VoicePackArchiveInstaller.fileExtension: self = .voicePack
         case ConfigTransferPackage.fileExtension: self = .configuration
-        case "zip", "tar", "tbz", "tbz2", "tgz", "txz", "bz2", "gz", "xz":
+        case "zip":
+            if VoicePackArchiveInstaller.looksLikeOfflineVoicePackArchive(at: fileURL) {
+                self = .voicePack
+            } else if LocalBackupArchiveFormat.looksLikeLocalBookArchiveZip(at: fileURL) {
+                self = .backup
+            } else {
+                return nil
+            }
+        case "tar", "tbz", "tbz2", "tgz", "txz", "bz2", "gz", "xz":
             guard VoicePackArchiveInstaller.looksLikeOfflineVoicePackArchive(at: fileURL) else {
                 return nil
             }

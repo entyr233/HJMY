@@ -294,6 +294,7 @@ protocol ComicManifestRepositoryProtocol: Sendable {
 /// 漫画阅读位置仓储（manga PR-5）：页序号独立存放，不复用文字 locator 列。
 protocol ComicReadingProgressRepositoryProtocol: Sendable {
     func fetch(bookID: String) async throws -> ComicReaderLocator?
+    func fetchAll() async throws -> [ComicReaderLocator]
     /// 原子双写漫画位置与公共书架进度。
     ///
     /// 协议只暴露原子写入：两份进度分属两张表，任何「先写一张、再写另一张」的实现
@@ -306,17 +307,13 @@ protocol ComicReadingProgressRepositoryProtocol: Sendable {
     func remove(bookID: String) async throws
 }
 
-
-
-/// Removes every record whose lifecycle is owned by a bookshelf entry.
-/// Chapter caches are intentionally excluded because their schema is keyed by
-/// source/chapter URL and the same cached response may be shared by another entry.
 protocol BookshelfRemovalRepositoryProtocol: Sendable {
     func remove(bookID: String) async throws
 }
 
 protocol BookmarkRepositoryProtocol: Sendable {
     func fetch(bookID: String) async throws -> [BookmarkEntry]
+    func fetchAll() async throws -> [BookmarkEntry]
     /// 删除一本书的全部书签；删除本地书时与笔记、听书进度一起清理。
     func removeBook(bookID: String) async throws
     /// 本章任意位置是否有书签（章节级判断，不区分页码）。
@@ -334,6 +331,7 @@ protocol BookmarkRepositoryProtocol: Sendable {
 
 protocol BookAnnotationRepositoryProtocol: Sendable {
     func fetch(bookID: String) async throws -> [BookAnnotationEntry]
+    func fetchAll() async throws -> [BookAnnotationEntry]
     func fetch(bookID: String, chapterURL: String, chapterID: String) async throws -> [BookAnnotationEntry]
     func save(_ entry: BookAnnotationEntry) async throws
     func remove(id: String) async throws

@@ -181,12 +181,12 @@ enum ConfigTransferCatalog {
         static let themeIndex = 0...64
         /// 繁体模式 / 字体转换。
         static let conversionMode = 0...4
-        /// 文本对齐方式。
-        static let alignment = 0...2
+        /// 文本对齐方式：`0` 左对齐、`1` 居中、`2` 右对齐、`3` 两端对齐（默认，与 `MTSKReaderTypesettingPipeline.textAlignment(from:)` 一致）。
+        static let alignment = 0...3
         /// 排版样式。
         static let typesetStyle = 0...8
-        /// 翻页模式。
-        static let turnPage = 0...4
+        /// 翻页模式：`0` 平移、`1` 仿真、`2` 上下、`3` 滚动、`4` 纸页、`5` 微光、`6` 水波纹（与 `MTSKReadPageContainer` 一致）。
+        static let turnPage = 0...6
         /// 朗读引擎。
         static let speechEngine = 0...8
         /// 朗读语速。

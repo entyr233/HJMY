@@ -130,7 +130,16 @@ actor SQLiteComicReadingProgressRepository: ComicReadingProgressRepositoryProtoc
             bindings: [.text(bookID)]
         )
         guard let row = rows.first else { return nil }
-        return ComicReaderLocator(
+        return Self.makeLocator(from: row)
+    }
+
+    func fetchAll() async throws -> [ComicReaderLocator] {
+        let rows = try await database.query("SELECT * FROM comic_reading_progress;")
+        return rows.map(Self.makeLocator(from:))
+    }
+
+    private nonisolated static func makeLocator(from row: [String: SQLiteValue]) -> ComicReaderLocator {
+        ComicReaderLocator(
             bookID: row.string("book_id"),
             sourceID: row.optionalString("source_id") ?? "",
             chapterID: row.optionalString("chapter_id") ?? "",

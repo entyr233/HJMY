@@ -1,4 +1,5 @@
 import CoreText
+import CryptoKit
 import ImageIO
 import SwiftUI
 import UIKit
@@ -382,6 +383,95 @@ final class ReaderAppearanceLibrary: ObservableObject {
     func fontURL(for name: String) -> URL? {
         guard let font = fonts.first(where: { $0.postScriptName == name }) else { return nil }
         return try? resourceURL(font.fileName)
+    }
+
+    /// 返回已导入字体的本地文件 URL 与实际磁盘字节数；文件缺失返回 `nil`。
+    func importedFontFileInfo(_ font: ReaderImportedFont) -> (url: URL, bytes: Int64)? {
+        guard let url = try? resourceURL(font.fileName),
+              let values = try? FileManager.default.attributesOfItem(atPath: url.path),
+              values[.type] as? FileAttributeType == .typeRegular,
+              let size = (values[.size] as? NSNumber)?.int64Value,
+              size > 0 else {
+            return nil
+        }
+        return (url, size)
+    }
+
+    enum BackupFontRestoreOutcome: Equatable, Sendable {
+        case imported(ReaderImportedFont)
+        case reusedExisting(ReaderImportedFont)
+        case conflictPreservedLocal(postScriptName: String, title: String)
+    }
+
+    /// 备份恢复专用字体导入：
+    /// - 沿用 `customFonts` 权益校验；
+    /// - 绝不修改当前 `tr_fontName`；
+    /// - 同 PostScript 名且文件 SHA-256 相同 → 复用本机；
+    /// - 同 PostScript 名但文件 SHA-256 不同 → 保留本机并返回冲突提示，绝不静默替换。
+    func importFontForBackup(
+        from url: URL,
+        expectedPostScriptName: String? = nil,
+        expectedSHA256: String? = nil
+    ) async throws -> BackupFontRestoreOutcome {
+        try await (premiumGateOverride ?? PremiumGate.current)?.requireResolved(.customFonts)
+        let incomingHash: String
+        if let expectedSHA256, !expectedSHA256.isEmpty {
+            incomingHash = expectedSHA256.lowercased()
+        } else {
+            incomingHash = try await Task.detached(priority: .userInitiated) {
+                try Self.sha256Hex(of: url)
+            }.value
+        }
+
+        let targetName = expectedPostScriptName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let targetName, !targetName.isEmpty,
+           let existing = fonts.first(where: { $0.postScriptName == targetName }) {
+            if let existingInfo = importedFontFileInfo(existing),
+               let existingHash = try? await Task.detached(priority: .userInitiated, operation: {
+                   try Self.sha256Hex(of: existingInfo.url)
+               }).value,
+               existingHash == incomingHash {
+                return .reusedExisting(existing)
+            }
+            return .conflictPreservedLocal(postScriptName: targetName, title: existing.title)
+        }
+
+        let storageDirectory = self.directory
+        let staged = try await Task.detached(priority: .userInitiated) {
+            try Self.stageAndInspectFontFile(at: url, in: storageDirectory)
+        }.value
+
+        let candidateNames = Set(staged.metadata.candidates.map(\.postScriptName))
+        if let existing = fonts.first(where: { candidateNames.contains($0.postScriptName) }) {
+            try? FileManager.default.removeItem(at: staged.stagedURL)
+            if let existingInfo = importedFontFileInfo(existing),
+               let existingHash = try? await Task.detached(priority: .userInitiated, operation: {
+                   try Self.sha256Hex(of: existingInfo.url)
+               }).value,
+               existingHash == incomingHash {
+                return .reusedExisting(existing)
+            }
+            return .conflictPreservedLocal(postScriptName: existing.postScriptName, title: existing.title)
+        }
+
+        try? FileManager.default.removeItem(at: staged.stagedURL)
+        let imported = try await importFont(url, reusingExisting: false)
+        return .imported(imported)
+    }
+
+    nonisolated private static func sha256Hex(of url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            try Task.checkCancellation()
+            let chunk: Data? = try autoreleasepool {
+                try handle.read(upToCount: 256 * 1024)
+            }
+            guard let chunk, !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     private func resourceURL(_ name: String) throws -> URL {

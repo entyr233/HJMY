@@ -218,6 +218,16 @@ actor SQLiteBookmarkRepository: BookmarkRepositoryProtocol {
         return rows.map(makeBookmarkEntry(from:))
     }
 
+    func fetchAll() async throws -> [BookmarkEntry] {
+        let rows = try await database.query(
+            """
+            SELECT * FROM bookmarks
+            ORDER BY updated_at DESC;
+            """
+        )
+        return rows.map(makeBookmarkEntry(from:))
+    }
+
     func removeBook(bookID: String) async throws {
         try await database.execute(
             "DELETE FROM bookmarks WHERE book_id = ?;",
@@ -347,6 +357,16 @@ actor SQLiteBookAnnotationRepository: BookAnnotationRepositoryProtocol {
             ORDER BY chapter_index ASC, utf16_location ASC, updated_at DESC;
             """,
             bindings: [.text(bookID)]
+        )
+        return rows.map(Self.makeEntry(from:))
+    }
+
+    func fetchAll() async throws -> [BookAnnotationEntry] {
+        let rows = try await database.query(
+            """
+            SELECT * FROM book_annotations
+            ORDER BY book_id ASC, chapter_index ASC, utf16_location ASC, updated_at DESC;
+            """
         )
         return rows.map(Self.makeEntry(from:))
     }

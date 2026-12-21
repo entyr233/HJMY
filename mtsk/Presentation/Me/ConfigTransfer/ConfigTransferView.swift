@@ -109,8 +109,15 @@ private struct ConfigTransferFilePicker: UIViewControllerRepresentable {
 // MARK: - 页面
 
 struct ConfigTransferView: View {
+    enum Mode {
+        case full
+        case resetOnly
+    }
+
     /// 目标存储。默认 App 标准域，单元测试与实际重定向都可注入。
     private let defaults: UserDefaults
+    /// 页面模式：`.full` 保留历史 `.mtskconfig` 导入/预览/撤销，`.resetOnly` 仅显示重置操作。
+    private let mode: Mode
     /// 从「文件」App 用本 App 打开配置文件时，进入页面直接预载这份文件。
     private let initialFileURL: URL?
     /// 生产环境清除全部本机数据；预览未注入时退回清配置开关。
@@ -134,10 +141,12 @@ struct ConfigTransferView: View {
 
     init(
         defaults: UserDefaults = .standard,
+        mode: Mode = .full,
         initialFileURL: URL? = nil,
         onResetAllData: (@MainActor () async throws -> Void)? = nil
     ) {
         self.defaults = defaults
+        self.mode = mode
         self.initialFileURL = initialFileURL
         self.onResetAllData = onResetAllData
     }
@@ -149,19 +158,21 @@ struct ConfigTransferView: View {
 
     var body: some View {
         Form {
-            exportSection.inkListRowSurface()
-            importSection.inkListRowSurface()
-            if let preview {
-                previewSection(preview).inkListRowSurface()
+            if mode == .full {
+                exportSection.inkListRowSurface()
+                importSection.inkListRowSurface()
+                if let preview {
+                    previewSection(preview).inkListRowSurface()
+                }
+                undoSection.inkListRowSurface()
             }
-            undoSection.inkListRowSurface()
             settingsResetSection.inkListRowSurface()
             resetSection.inkListRowSurface()
         }
         .appReadableListWidth()
         .inkScrollBackground()
         .tint(XiangseStyle.accent)
-        .navigationTitle("配置管理")
+        .navigationTitle(mode == .resetOnly ? String(localized: "重置设置与数据") : String(localized: "配置管理"))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             guard !didLoadInitialFile, let initialFileURL else { return }
@@ -228,7 +239,7 @@ struct ConfigTransferView: View {
             case .settingsResetConfirmation:
                 Text(String(localized: "将把 App 内所有设置与界面偏好恢复为初始默认值，并清除全部自定义配置。不会删除书籍、书源、阅读进度、书签、RSS 订阅、登录密码/Token 或已导入的文件。此操作无法撤销，完成后 App 会自动退出，请重新打开。"))
             case .resetConfirmation:
-                Text(String(localized: "将删除本机上的书籍、本地文件、书源、阅读进度、书签、RSS、缓存、导入的主题与字体、语音包、自定义设置和登录凭据，并恢复到 App 初始默认状态。此操作无法撤销，完成后 App 会自动退出，已购买的 Pro 权益不受影响。建议先返回上一页导出完整备份。"))
+                Text(String(localized: "将删除本机上的书籍、本地文件、书源、阅读进度、书签、RSS、缓存、导入的主题与字体、语音包、自定义设置和登录凭据，并恢复到 App 初始默认状态。此操作无法撤销，完成后 App 会自动退出，已购买的 Pro 权益不受影响。建议先前往「备份与同步」导出备份。"))
             }
         }
         .disabled(isResetting)
@@ -447,6 +458,9 @@ struct ConfigTransferView: View {
             Section {
                 Button(role: .destructive) {
                     ConfigTransferService.revert(undoSnapshot: undoSnapshot, in: defaults)
+                    if defaults === UserDefaults.standard && undoSnapshot.keys.contains(where: { $0.hasPrefix("webdav.") }) {
+                        WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
+                    }
                     self.undoSnapshot = nil
                     resetResultMessage = nil
                     lastResultMessage = String(localized: "已撤销上一次导入，设置恢复到导入前的状态。")
@@ -486,14 +500,15 @@ struct ConfigTransferView: View {
         }
     }
 
-    // MARK: 重置所有功能（删除全部本机数据）
+    // MARK: 清除本机全部数据
 
     private var resetSection: some View {
         Section {
-            Button {
+            Button(role: .destructive) {
                 activeAlert = .resetConfirmation
             } label: {
-                Label("重置所有功能", systemImage: "arrow.counterclockwise")
+                Label("清除本机全部数据", systemImage: "trash")
+                    .foregroundStyle(destructiveText)
             }
             .accessibilityIdentifier("configTransfer.reset")
 
@@ -503,9 +518,9 @@ struct ConfigTransferView: View {
                     .foregroundStyle(secondaryText)
             }
         } header: {
-            Text("重置功能").foregroundStyle(secondaryText)
+            Text("危险操作").foregroundStyle(secondaryText)
         } footer: {
-            Text("重置自定义设置和导入的所有内容，恢复到APP初始默认状态。")
+            Text("将删除本地书籍、书源、阅读进度、自定义设置与登录凭据，并恢复为初始状态。建议先前往「备份与同步」导出备份。")
                 .foregroundStyle(secondaryText)
         }
     }
@@ -600,6 +615,9 @@ struct ConfigTransferView: View {
                 to: defaults,
                 selectedKeys: selectedKeys
             )
+            if defaults === UserDefaults.standard && selectedKeys.contains(where: { $0.hasPrefix("webdav.") }) {
+                WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
+            }
             undoSnapshot = result.undoSnapshot
             lastResultMessage = String(localized: "已导入 \(result.writtenCount) 项，\(result.skippedCount) 项本来就一致。")
             discardPreview(keepMessage: true)
@@ -636,7 +654,7 @@ struct ConfigTransferView: View {
         }
         isResetting = true
         didFinishReset = false
-        resetProgressTitle = String(localized: "正在重置所有功能…")
+        resetProgressTitle = String(localized: "正在清除本机全部数据…")
         Task { @MainActor in
             do {
                 try await onResetAllData()
@@ -695,7 +713,7 @@ private enum ConfigTransferAlert: Identifiable {
         case .settingsResetConfirmation:
             return String(localized: "重置所有设置")
         case .resetConfirmation:
-            return String(localized: "重置所有功能")
+            return String(localized: "清除本机全部数据")
         }
     }
 }

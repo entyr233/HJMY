@@ -222,10 +222,8 @@ private struct HistoryLocalReaderPresentation: Identifiable {
 }
 
 private struct PendingExternalBackup: Identifiable {
-    let id = UUID()
-    let fileName: String
-    let package: BackupPackage
-    let summary: BackupImportSummary
+    let prepared: PreparedLocalBackupRestore
+    var id: UUID { prepared.id }
 }
 
 private struct PendingExternalLayoutPreset: Identifiable {
@@ -283,10 +281,10 @@ struct RootView: View {
     @State private var historyDetailItem: ReadingHistoryItem?
     @Namespace private var historyDetailZoomNamespace
     @State private var pendingExternalBackup: PendingExternalBackup?
+    @State private var externalBackupReportAlert: LocalBackupRestoreReport?
     @State private var pendingExternalLayoutPreset: PendingExternalLayoutPreset?
     @State private var queuedExternalLayoutTrial: ReaderCustomLayoutPreset?
     @State private var pendingExternalLayoutTrial: PendingExternalLayoutTrial?
-    @State private var isRestoringExternalBackup = false
     @State private var historyStatsPresentationID: UUID?
     @State private var historyRefreshRevision = 0
     @StateObject private var appState = RootAppStateController()
@@ -1786,7 +1784,6 @@ struct RootView: View {
             || pendingExternalLayoutPreset != nil
             || queuedExternalLayoutTrial != nil
             || pendingExternalLayoutTrial != nil
-            || isRestoringExternalBackup
             || sourceLibraryViewModel.isExternalImportPreviewPending
         let hasActiveRoute = homeMode != .bookshelf || drawerOffset >= 0.5
             || !navigationCoordinator.path.isEmpty
@@ -1848,7 +1845,6 @@ struct RootView: View {
                 && pendingExternalLayoutPreset == nil
                 && queuedExternalLayoutTrial == nil
                 && pendingExternalLayoutTrial == nil
-                && !isRestoringExternalBackup
                 && !sourceLibraryViewModel.isExternalImportPreviewPending
                 && !readAloudSession.isFullPlayerPresented
                 && !audioBookSession.isFullPlayerPresented
@@ -1898,63 +1894,59 @@ struct RootView: View {
     }
 
     private static var unsupportedExternalFileMessage: String {
-        String(localized: "支持 PDF、EPUB、TXT 书籍、JSON/JS/XBS 书源、MTSKBACKUP 备份、MTSKCONFIG 配置文件、排版方案、TTF/OTF/TTC 字体、XMS 阅读主题、MTSKTHEME 界面主题及语音包。")
+        String(localized: "支持 PDF、EPUB、TXT 书籍、JSON/JS/XBS 书源、MTSKARCHIVE/MTSKBACKUP 备份、MTSKCONFIG 配置文件、排版方案、TTF/OTF/TTC 字体、XMS 阅读主题、MTSKTHEME 界面主题及语音包。")
+    }
+
+    private func makeLocalBackupCoordinator() -> LocalBackupCoordinator {
+        container.makeLocalBackupCoordinator(localLibrary: localBookLibrary)
     }
 
     private var externalBackupConfirmationHook: some View {
         Color.clear
-            .alert(
-                pendingExternalBackup?.summary.title ?? String(localized: "恢复备份"),
-                isPresented: Binding(
-                    get: { pendingExternalBackup != nil },
-                    set: {
-                        if !$0, pendingExternalBackup != nil {
-                            pendingExternalBackup = nil
-                            processExternalSourceFilesIfNeeded()
+            .sheet(
+                item: Binding(
+                    get: { pendingExternalBackup },
+                    set: { newValue in
+                        if newValue == nil, let previous = pendingExternalBackup {
+                            previous.prepared.cleanup()
                         }
+                        pendingExternalBackup = newValue
                     }
                 ),
-                presenting: pendingExternalBackup
-            ) { pending in
-                Button("取消", role: .cancel) {
-                    pendingExternalBackup = nil
+                onDismiss: {
                     processExternalSourceFilesIfNeeded()
                 }
-                Button("确认恢复") {
-                    confirmExternalBackupRestore(pending)
-                }
-            } message: { pending in
-                Text(externalBackupConfirmationMessage(for: pending))
+            ) { pending in
+                LocalBackupRestoreSheet(
+                    coordinator: makeLocalBackupCoordinator(),
+                    prepared: pending.prepared,
+                    onRestoreCompleted: { report in
+                        pending.prepared.cleanup()
+                        pendingExternalBackup = nil
+                        if report.failedItems.isEmpty && report.warnings.isEmpty {
+                            appState.showToast(report.headline)
+                        } else {
+                            externalBackupReportAlert = report
+                        }
+                    },
+                    onCancel: {
+                        pending.prepared.cleanup()
+                        pendingExternalBackup = nil
+                    }
+                )
             }
-    }
-
-    private func externalBackupConfirmationMessage(for pending: PendingExternalBackup) -> String {
-        let exportedAtText = pending.summary.exportedAt.formatted(date: .abbreviated, time: .shortened)
-        let header = String(localized: "文件：\(pending.fileName)\n导出时间：\(exportedAtText)")
-        let scope = pending.summary.scopeDescription
-        guard !scope.isEmpty else { return header }
-        return "\(header)\n\n\(scope)"
-    }
-
-    private func confirmExternalBackupRestore(_ pending: PendingExternalBackup) {
-        guard !isRestoringExternalBackup else { return }
-        pendingExternalBackup = nil
-        isRestoringExternalBackup = true
-        Task { @MainActor in
-            defer {
-                isRestoringExternalBackup = false
-                processExternalSourceFilesIfNeeded()
+            .alert(
+                externalBackupReportAlert?.headline ?? "",
+                isPresented: Binding(
+                    get: { externalBackupReportAlert != nil },
+                    set: { if !$0 { externalBackupReportAlert = nil } }
+                ),
+                presenting: externalBackupReportAlert
+            ) { _ in
+                Button("知道了", role: .cancel) { externalBackupReportAlert = nil }
+            } message: { report in
+                Text(report.formattedMessage)
             }
-            appState.showToast(String(localized: "正在恢复备份…"))
-            let backupViewModel = makeMeViewModel()
-            let localBooks = (try? await localBookLibrary.snapshotForBackup()) ?? []
-            await backupViewModel.restoreValidatedBackup(pending.package, localBooks: localBooks)
-            if let message = backupViewModel.actionMessage, !message.isEmpty {
-                appState.showToast(message)
-            } else {
-                appState.showToast(String(localized: "备份恢复完成。"))
-            }
-        }
     }
 
     private var externalLayoutPresetHooks: some View {
@@ -2064,7 +2056,6 @@ struct RootView: View {
               pendingExternalLayoutPreset == nil,
               queuedExternalLayoutTrial == nil,
               pendingExternalLayoutTrial == nil,
-              !isRestoringExternalBackup,
               !externalSourceFiles.isEmpty else { return }
         externalSourceImportTask = Task { @MainActor in
             defer { externalSourceImportTask = nil }
@@ -2085,15 +2076,17 @@ struct RootView: View {
                 case .backup:
                     appState.showToast(String(localized: "正在校验备份文件…"))
                     do {
-                        let data = try await BackupFileLoader.readBackupData(from: fileURL)
-                        let inspected = try await Task.detached(priority: .userInitiated) {
-                            try MeViewModel.inspectBackup(from: data)
-                        }.value
-                        pendingExternalBackup = PendingExternalBackup(
-                            fileName: fileURL.lastPathComponent,
-                            package: inspected.package,
-                            summary: inspected.summary
-                        )
+                        let prepared = try await makeLocalBackupCoordinator().inspectRestoreSource(at: fileURL)
+                        pendingExternalBackup = PendingExternalBackup(prepared: prepared)
+                    } catch LocalBackupArchiveError.configurationFileDetected {
+                        do {
+                            let staged = try await Task.detached(priority: .userInitiated) {
+                                try Self.stageConfigurationFileForImport(fileURL)
+                            }.value
+                            pendingConfigurationImport = PendingConfigurationImport(url: staged)
+                        } catch {
+                            appState.showToast(String(localized: "读取配置文件失败：\(error.localizedDescription)"))
+                        }
                     } catch {
                         appState.showToast(String(localized: "读取备份失败：\(error.localizedDescription)"))
                     }

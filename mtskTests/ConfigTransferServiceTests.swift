@@ -745,6 +745,122 @@ final class ConfigTransferServiceTests: XCTestCase {
             ""
         )
     }
+
+    func testAlignmentJustifiedAndExtendedTurnPageTypesRoundTrip() throws {
+        // 两端对齐 (3)、微光翻页 (5)、水波纹翻页 (6) 均为 App 合法取值，必须可导出并恢复。
+        defaults.set(3, forKey: "reader.alignment")
+        defaults.set(5, forKey: "tr_turnPageType")
+        let exportedData = try ConfigTransferService.makePackage(from: defaults).encodedData()
+
+        let targetSuite = "config.transfer.bounds.\(UUID().uuidString)"
+        let targetDefaults = try XCTUnwrap(UserDefaults(suiteName: targetSuite))
+        defer { targetDefaults.removePersistentDomain(forName: targetSuite) }
+
+        let decoded = try ConfigTransferPackage.decode(from: exportedData)
+        let preview = try ConfigTransferService.preview(decoded, against: targetDefaults, fileName: "bounds.mtskconfig")
+        XCTAssertEqual(preview.addedCount, 2)
+        _ = try ConfigTransferService.apply(decoded, to: targetDefaults)
+        XCTAssertEqual(targetDefaults.integer(forKey: "reader.alignment"), 3)
+        XCTAssertEqual(targetDefaults.integer(forKey: "tr_turnPageType"), 5)
+
+        // 水波纹翻页 (6) 同样应通过校验。
+        let waterRipplePackage = ConfigTransferPackage(entries: [
+            ConfigTransferEntry(switchKey: "tr_turnPageType", value: .int(6))
+        ])
+        let validatedRipple = try ConfigTransferService.validate(waterRipplePackage)
+        XCTAssertEqual(validatedRipple.entries.first?.value, .int(6))
+
+        // 真正越界的取值仍应被拒绝。
+        let invalidAlignment = ConfigTransferPackage(entries: [
+            ConfigTransferEntry(switchKey: "reader.alignment", value: .int(4))
+        ])
+        XCTAssertThrowsError(try ConfigTransferService.validate(invalidAlignment)) { error in
+            XCTAssertEqual(error as? ConfigTransferError, .invalidValue(key: "reader.alignment", title: "文本对齐"))
+        }
+
+        let invalidTurnPage = ConfigTransferPackage(entries: [
+            ConfigTransferEntry(switchKey: "tr_turnPageType", value: .int(7))
+        ])
+        XCTAssertThrowsError(try ConfigTransferService.validate(invalidTurnPage)) { error in
+            XCTAssertEqual(error as? ConfigTransferError, .invalidValue(key: "tr_turnPageType", title: "翻页方式"))
+        }
+    }
+
+    func testWebDAVTargetChangeForcesAutoSyncOffAndRevertsOriginalSnapshot() throws {
+        let combinations: [(localAutoSync: Bool?, incomingAutoSync: Bool?)] = [
+            (true, true),
+            (true, false),
+            (false, true),
+            (false, false),
+            (true, nil),
+            (nil, true)
+        ]
+
+        for combo in combinations {
+            let suite = "config.transfer.webdav.n01.\(UUID().uuidString)"
+            let targetDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { targetDefaults.removePersistentDomain(forName: suite) }
+
+            targetDefaults.set("https://dav-old.example.com/dav/", forKey: "webdav.endpoint")
+            targetDefaults.set("alice", forKey: "webdav.username")
+            targetDefaults.set(1_720_000_000.0, forKey: "webdav.lastAutoSyncAt")
+            if let local = combo.localAutoSync {
+                targetDefaults.set(local, forKey: "webdav.autoSync")
+            }
+
+            var entries: [ConfigTransferEntry] = [
+                ConfigTransferEntry(switchKey: "webdav.endpoint", value: .string("https://dav-new.example.com/dav/")),
+                ConfigTransferEntry(switchKey: "webdav.username", value: .string("bob"))
+            ]
+            if let incoming = combo.incomingAutoSync {
+                entries.append(ConfigTransferEntry(switchKey: "webdav.autoSync", value: .bool(incoming)))
+            }
+            let package = ConfigTransferPackage(entries: entries)
+
+            let result = try ConfigTransferService.apply(package, to: targetDefaults)
+            XCTAssertEqual(targetDefaults.string(forKey: "webdav.endpoint"), "https://dav-new.example.com/dav/")
+            XCTAssertEqual(targetDefaults.string(forKey: "webdav.username"), "bob")
+            XCTAssertFalse(targetDefaults.bool(forKey: "webdav.autoSync"))
+            XCTAssertNil(targetDefaults.object(forKey: "webdav.lastAutoSyncAt"))
+
+            ConfigTransferService.revert(undoSnapshot: result.undoSnapshot, in: targetDefaults)
+            XCTAssertEqual(targetDefaults.string(forKey: "webdav.endpoint"), "https://dav-old.example.com/dav/")
+            XCTAssertEqual(targetDefaults.string(forKey: "webdav.username"), "alice")
+            XCTAssertEqual(targetDefaults.object(forKey: "webdav.lastAutoSyncAt") as? Double, 1_720_000_000.0)
+            if let local = combo.localAutoSync {
+                XCTAssertEqual(targetDefaults.object(forKey: "webdav.autoSync") as? Bool, local)
+            } else {
+                XCTAssertNil(targetDefaults.object(forKey: "webdav.autoSync"))
+            }
+        }
+    }
+
+    func testWebDAVTargetChangeWithoutAutoSyncFieldPausesBeforeWritingEndpoint() throws {
+        let suite = "config.transfer.webdav.order.\(UUID().uuidString)"
+        let targetDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { targetDefaults.removePersistentDomain(forName: suite) }
+
+        targetDefaults.set("https://dav-old.example.com/dav/", forKey: "webdav.endpoint")
+        targetDefaults.set("alice", forKey: "webdav.username")
+        targetDefaults.set(true, forKey: "webdav.autoSync")
+        targetDefaults.set(1_720_000_000.0, forKey: "webdav.lastAutoSyncAt")
+
+        let package = ConfigTransferPackage(entries: [
+            ConfigTransferEntry(switchKey: "webdav.endpoint", value: .string("https://dav-new.example.com/dav/")),
+            ConfigTransferEntry(switchKey: "webdav.username", value: .string("bob"))
+        ])
+        let result = try ConfigTransferService.apply(package, to: targetDefaults)
+        XCTAssertFalse(targetDefaults.bool(forKey: "webdav.autoSync"))
+        XCTAssertNil(targetDefaults.object(forKey: "webdav.lastAutoSyncAt"))
+        XCTAssertEqual(targetDefaults.string(forKey: "webdav.endpoint"), "https://dav-new.example.com/dav/")
+        XCTAssertEqual(targetDefaults.string(forKey: "webdav.username"), "bob")
+
+        ConfigTransferService.revert(undoSnapshot: result.undoSnapshot, in: targetDefaults)
+        XCTAssertEqual(targetDefaults.string(forKey: "webdav.endpoint"), "https://dav-old.example.com/dav/")
+        XCTAssertEqual(targetDefaults.string(forKey: "webdav.username"), "alice")
+        XCTAssertTrue(targetDefaults.bool(forKey: "webdav.autoSync"))
+        XCTAssertEqual(targetDefaults.object(forKey: "webdav.lastAutoSyncAt") as? Double, 1_720_000_000.0)
+    }
 }
 
 // MARK: - 测试辅助

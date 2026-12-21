@@ -1444,10 +1444,31 @@ final class ReaderPreferencesStore: ObservableObject {
         }
     }
 
+    /// 从本机 `UserDefaults` 读取当前有效标准排版并序列化为 JSON，供仅恢复阅读配色时补全缺失的本地 `reader.globalAppearance`。
+    /// 传入 `persistMigrations: false` 避免只读构造时静默改写未选中的本机排版键。
+    static func currentStandardLayoutJSON(
+        in defaults: UserDefaults,
+        deviceClass: ReaderLayoutPreset.DeviceClass? = nil
+    ) -> String? {
+        let resolvedDeviceClass = deviceClass ?? Self.defaultDeviceClass
+        let layout = loadStandardLayout(
+            from: defaults,
+            deviceClass: resolvedDeviceClass,
+            migrationSafeArea: nil,
+            persistMigrations: false
+        )
+        guard let data = try? JSONEncoder().encode(layout),
+              let json = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        return json
+    }
+
     private static func loadStandardLayout(
         from defaults: UserDefaults,
         deviceClass: ReaderLayoutPreset.DeviceClass,
-        migrationSafeArea: UIEdgeInsets? = nil
+        migrationSafeArea: UIEdgeInsets? = nil,
+        persistMigrations: Bool = true
     ) -> ReaderLayoutPreferences {
         let rawPresetID = defaults.string(forKey: Key.layoutPresetID)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let storedPresetID = (rawPresetID?.isEmpty == false) ? rawPresetID! : "default1"
@@ -1456,8 +1477,10 @@ final class ReaderPreferencesStore: ObservableObject {
             deviceClass: deviceClass
         )
         let typography = preset.typography
-        Self.migrateWidgetVerticalMarginsToRelative(defaults: defaults, safeAreaInsets: migrationSafeArea)
-        Self.migrateMarginsToExtraSpace(defaults: defaults, preset: preset, deviceClass: deviceClass)
+        if persistMigrations {
+            Self.migrateWidgetVerticalMarginsToRelative(defaults: defaults, safeAreaInsets: migrationSafeArea)
+            Self.migrateMarginsToExtraSpace(defaults: defaults, preset: preset, deviceClass: deviceClass)
+        }
         let storedHorizontal = defaults.object(forKey: Key.horizontalPadding) as? Double
         let storedTop = defaults.object(forKey: Key.topMargin) as? Double
         let storedBottom = defaults.object(forKey: Key.bottomMargin) as? Double

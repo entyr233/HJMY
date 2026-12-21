@@ -1381,6 +1381,130 @@ struct WebDAVCredentialFormState: Equatable, Sendable {
     }
 }
 
+/// Manages an in-progress WebDAV server setup or edit form backed by `WebDAVCredentialFormState`,
+/// clearing any in-memory password immediately whenever the endpoint directory or username changes.
+struct WebDAVServerDraftState: Equatable, Sendable {
+    private(set) var endpoint: String
+    private(set) var username: String
+    private(set) var credentialState: WebDAVCredentialFormState
+
+    init(
+        endpoint: String,
+        username: String,
+        vault: WebDAVCredentialVault = .keychain,
+        allowLegacyFallback: Bool = false
+    ) {
+        self.endpoint = endpoint
+        self.username = username
+        var state = WebDAVCredentialFormState()
+        state.loadInitial(
+            endpoint: endpoint,
+            username: username,
+            vault: vault,
+            allowLegacyFallback: allowLegacyFallback
+        )
+        self.credentialState = state
+    }
+
+    var trimmedEndpoint: String {
+        endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var trimmedUsername: String {
+        username.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isUsable: Bool {
+        WebDAVBackupClient.resolveDirectory(from: trimmedEndpoint) != nil
+    }
+
+    var password: String {
+        credentialState.displayedPassword(endpoint: trimmedEndpoint, username: trimmedUsername)
+    }
+
+    mutating func updateEndpoint(_ newEndpoint: String, vault: WebDAVCredentialVault = .keychain) {
+        guard newEndpoint != endpoint else { return }
+        endpoint = newEndpoint
+        credentialState.handleEndpointChange(trimmedEndpoint, username: trimmedUsername, vault: vault)
+    }
+
+    mutating func updateUsername(_ newUsername: String, vault: WebDAVCredentialVault = .keychain) {
+        guard newUsername != username else { return }
+        username = newUsername
+        credentialState.handleUsernameChange(trimmedUsername, endpoint: trimmedEndpoint, vault: vault)
+    }
+
+    mutating func updatePassword(_ newPassword: String) {
+        credentialState.updatePassword(newPassword, endpoint: trimmedEndpoint, username: trimmedUsername)
+    }
+
+    func configuration() -> WebDAVBackupConfiguration {
+        credentialState.configuration(endpoint: trimmedEndpoint, username: trimmedUsername)
+    }
+}
+
+/// 统一规范化 WebDAV 连接作用域（含匿名连接），并在切换服务器目录或账号时强制暂停自动上传。
+enum WebDAVConnectionChangeGuard {
+    static func normalizedScopeKey(endpoint: String, username: String) -> String {
+        let canonicalDirectory = WebDAVBackupClient.canonicalDirectoryURLString(from: endpoint)
+            ?? endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(canonicalDirectory)|\(normalizedUsername)"
+    }
+
+    static func didConnectionTargetChange(
+        currentEndpoint: String,
+        currentUsername: String,
+        newEndpoint: String,
+        newUsername: String
+    ) -> Bool {
+        normalizedScopeKey(endpoint: currentEndpoint, username: currentUsername)
+            != normalizedScopeKey(endpoint: newEndpoint, username: newUsername)
+    }
+
+    /// 应用新的 WebDAV 连接设置：缺失字段（`nil`）保留本机现值；当目录或账号实质变更时，
+    /// 先记录旧凭据范围、关闭自动上传并清除上次自动同步时间。
+    /// 仅修改同步间隔或等价地址不会误停自动上传。
+    /// - Returns: 是否因连接目标变更而暂停了自动上传。
+    @discardableResult
+    static func applyConnectionChange(
+        endpoint: String? = nil,
+        username: String? = nil,
+        intervalHours: Int? = nil,
+        in defaults: UserDefaults
+    ) -> Bool {
+        let currentEndpoint = defaults.string(forKey: "webdav.endpoint") ?? ""
+        let currentUsername = defaults.string(forKey: "webdav.username") ?? ""
+        let resolvedEndpoint = endpoint ?? currentEndpoint
+        let resolvedUsername = username ?? currentUsername
+        let targetChanged = didConnectionTargetChange(
+            currentEndpoint: currentEndpoint,
+            currentUsername: currentUsername,
+            newEndpoint: resolvedEndpoint,
+            newUsername: resolvedUsername
+        )
+        var didPauseAutoSync = false
+        if targetChanged {
+            WebDAVCredentialStore.rememberLegacyScope(in: defaults)
+            if defaults.bool(forKey: "webdav.autoSync") {
+                defaults.set(false, forKey: "webdav.autoSync")
+                didPauseAutoSync = true
+            }
+            defaults.removeObject(forKey: "webdav.lastAutoSyncAt")
+        }
+        if let endpoint {
+            defaults.set(endpoint, forKey: "webdav.endpoint")
+        }
+        if let username {
+            defaults.set(username, forKey: "webdav.username")
+        }
+        if let intervalHours {
+            defaults.set(min(168, max(1, intervalHours)), forKey: "webdav.autoSyncIntervalHours")
+        }
+        return didPauseAutoSync
+    }
+}
+
 private extension String {
     var nonEmpty: String? {
         isEmpty ? nil : self
