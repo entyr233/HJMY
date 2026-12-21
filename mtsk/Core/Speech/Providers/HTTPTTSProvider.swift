@@ -17,7 +17,7 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
     var capabilities: TTSProviderCapabilities {
         TTSProviderCapabilities(
             supportsStreaming: false,
-            supportsVoiceList: !(profile.voicePackConfig?.availableVoices.isEmpty ?? true),
+            supportsVoiceList: profile.voicePackConfig?.supportsVoiceSelection ?? false,
             supportsVoiceClone: false,
             supportsSSML: false,
             supportsEmotion: false,
@@ -76,9 +76,8 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
     }
 
     func voices() async throws -> [TTSVoice] {
-        let available = profile.voicePackConfig?.availableVoices ?? []
-        if !available.isEmpty {
-            return available.map {
+        if let config = profile.voicePackConfig, config.supportsVoiceSelection {
+            return config.availableVoices.map {
                 TTSVoice(
                     id: $0.id,
                     name: $0.name,

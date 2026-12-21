@@ -395,21 +395,25 @@ struct VoicePackManagerView: View {
                 .accessibilityLabel("语音包操作 \(pack.name)")
             }
 
-            if let options = pack.voicePackConfig?.availableVoices, !options.isEmpty {
+            if let config = pack.voicePackConfig, config.supportsVoiceSelection {
                 Picker("音色", selection: Binding(
-                    get: { pack.voice.isEmpty ? (options.first?.id ?? "") : pack.voice },
+                    get: { pack.voice.isEmpty ? (config.availableVoices.first?.id ?? "") : pack.voice },
                     set: { newVoice in
                         var updated = pack
                         updated.voice = newVoice
                         store.updateVoicePackProfile(updated)
                     }
                 )) {
-                    ForEach(options) { option in
+                    ForEach(config.availableVoices) { option in
                         Text(option.name).tag(option.id)
                     }
                 }
                 .pickerStyle(.menu)
                 .font(.caption)
+            } else if let config = pack.voicePackConfig, !config.availableVoices.isEmpty {
+                Text("当前规则音色固定，不支持切换音色")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             if let status = testStatusByID[pack.id] {

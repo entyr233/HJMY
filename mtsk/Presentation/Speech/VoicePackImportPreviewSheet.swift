@@ -237,9 +237,8 @@ private struct VoicePackImportPreviewRow: View {
                             }
                         }
 
-                        let voiceCount = item.candidate.profile.voicePackConfig?.availableVoices.count ?? 0
-                        if voiceCount > 0 {
-                            badgeTag(String(localized: "\(voiceCount) 音色"), tint: .blue)
+                        if let config = item.candidate.profile.voicePackConfig, config.supportsVoiceSelection {
+                            badgeTag(String(localized: "\(config.availableVoices.count) 音色"), tint: .blue)
                         }
                     }
                 }

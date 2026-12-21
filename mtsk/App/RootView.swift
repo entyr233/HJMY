@@ -3253,6 +3253,7 @@ extension View {
         if usesFullScreenCover {
             self.fullScreenCover(item: item) { value in
                 destination(value)
+                    .readerSystemStatusBarHost(defaultColorScheme: nil)
             }
         } else {
             self.compatibleNavigationDestination(item: item) { value in

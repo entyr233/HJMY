@@ -2635,7 +2635,7 @@ struct ReaderTypographyDraftControls: View {
 
         sectionHeader("系统状态栏")
         VStack(alignment: .leading, spacing: 6) {
-            ReaderStatusBarSettings()
+            ReaderStatusBarSettings(segmentedStyle: .readerChrome)
             Text("全局系统设置，修改后立即生效，不受「取消」影响")
                 .appChromeFont(size: 11.5)
                 .foregroundStyle(ReadingChromeStyle.onChrome(0.54))

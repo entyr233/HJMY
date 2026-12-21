@@ -532,7 +532,7 @@ final class TTSProfileStore: ObservableObject {
         return headers
     }
 
-    private static func buildMigratedLegadoHTTPURL(
+    static func buildMigratedLegadoHTTPURL(
         endpoint: String,
         isGet: Bool,
         contentType: String,
@@ -546,7 +546,8 @@ final class TTSProfileStore: ObservableObject {
         let commonHeader = """
         @js:
         var endpoint = \(endpointLiteral);
-        var voice = \(voiceLiteral);
+        var defaultVoice = \(voiceLiteral);
+        var resolvedVoice = (typeof voice === "string" && voice.trim().length > 0) ? voice : defaultVoice;
         var rate = Math.min(0.65, Math.max(0.25, 0.45 * (speakSpeed / 10)));
         var pitch = \(pitchLiteral);
         var ratePercent = Math.trunc((rate - 0.45) * 200);
@@ -559,7 +560,7 @@ final class TTSProfileStore: ObservableObject {
             .split("{{pitchPercent}}").join(String(pitchPercent))
             .split("{{voice}}").join(voiceVal);
         }
-        var url = fill(endpoint, encodeURIComponent(String(speakText)), encodeURIComponent(voice));
+        var url = fill(endpoint, encodeURIComponent(String(speakText)), encodeURIComponent(resolvedVoice));
         """
 
         if isGet {
@@ -569,7 +570,7 @@ final class TTSProfileStore: ObservableObject {
             return """
             \(commonHeader)
             var sep = url.indexOf("?") >= 0 ? "&" : "?";
-            url = url + sep + "text=" + encodeURIComponent(String(speakText)) + "&rate=" + encodeURIComponent(String(rate)) + "&pitch=" + encodeURIComponent(String(pitch)) + (voice ? "&voice=" + encodeURIComponent(voice) : "");
+            url = url + sep + "text=" + encodeURIComponent(String(speakText)) + "&rate=" + encodeURIComponent(String(rate)) + "&pitch=" + encodeURIComponent(String(pitch)) + (resolvedVoice ? "&voice=" + encodeURIComponent(resolvedVoice) : "");
             url;
             """
         }
@@ -587,7 +588,7 @@ final class TTSProfileStore: ObservableObject {
         }
         var rawBody = \(bodyLiteral);
         var useXml = \(useXML ? "true" : "false");
-        var body = fill(rawBody, useXml ? escXml(speakText) : escJson(speakText), useXml ? escXml(voice) : escJson(voice));
+        var body = fill(rawBody, useXml ? escXml(speakText) : escJson(speakText), useXml ? escXml(resolvedVoice) : escJson(resolvedVoice));
         url + "," + JSON.stringify({ method: "POST", body: body });
         """
     }

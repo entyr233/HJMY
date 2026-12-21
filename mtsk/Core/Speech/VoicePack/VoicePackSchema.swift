@@ -196,6 +196,397 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
         }
     }
 
+    /// True when the rule template/script reads the runtime `voice` variable injected by `HTTPTTSProvider`.
+    var supportsVoiceSelection: Bool {
+        var fragments = Self.extractDynamicScriptFragments(from: url)
+        if let header {
+            fragments.append(contentsOf: Self.extractDynamicScriptFragments(from: header))
+        }
+        if let jsLib, !jsLib.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            fragments.append(jsLib)
+        }
+        return fragments.contains { Self.scriptReferencesRuntimeVoice($0) }
+    }
+
+    private static func extractDynamicScriptFragments(from raw: String) -> [String] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if trimmed.lowercased().hasPrefix("@js:") {
+            let start = trimmed.index(trimmed.startIndex, offsetBy: 4)
+            return [String(trimmed[start...])]
+        }
+
+        var fragments: [String] = []
+        let chars = Array(trimmed)
+        let count = chars.count
+        var index = 0
+
+        while index < count {
+            if Self.matchesCaseInsensitive("<js>", in: chars, at: index) {
+                let bodyStart = index + 4
+                var cursor = bodyStart
+                var foundEnd = false
+                while cursor < count {
+                    if Self.matchesCaseInsensitive("</js>", in: chars, at: cursor) {
+                        fragments.append(String(chars[bodyStart..<cursor]))
+                        index = cursor + 5
+                        foundEnd = true
+                        break
+                    }
+                    cursor += 1
+                }
+                if !foundEnd {
+                    fragments.append(String(chars[bodyStart..<count]))
+                    break
+                }
+                continue
+            }
+
+            if index + 1 < count, chars[index] == "{", chars[index + 1] == "{" {
+                let bodyStart = index + 2
+                var cursor = bodyStart
+                var foundEnd = false
+                while cursor + 1 < count {
+                    if chars[cursor] == "}", chars[cursor + 1] == "}" {
+                        fragments.append(String(chars[bodyStart..<cursor]))
+                        index = cursor + 2
+                        foundEnd = true
+                        break
+                    }
+                    cursor += 1
+                }
+                if !foundEnd {
+                    break
+                }
+                continue
+            }
+
+            index += 1
+        }
+        return fragments
+    }
+
+    private static func matchesCaseInsensitive(_ target: String, in chars: [Character], at start: Int) -> Bool {
+        let targetChars = Array(target)
+        guard start + targetChars.count <= chars.count else { return false }
+        for offset in 0..<targetChars.count {
+            if chars[start + offset].lowercased() != targetChars[offset].lowercased() {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func scriptReferencesRuntimeVoice(_ script: String) -> Bool {
+        let chars = Array(script)
+        return scanJSSlice(chars, start: 0, end: chars.count)
+    }
+
+    private static func isJSIdentifierStart(_ ch: Character) -> Bool {
+        ch.isLetter || ch == "_" || ch == "$"
+    }
+
+    private static func isJSIdentifierPart(_ ch: Character) -> Bool {
+        ch.isLetter || ch.isNumber || ch == "_" || ch == "$"
+    }
+
+    /// Scans a JavaScript slice for reads of an unshadowed `voice` identifier.
+    /// Ignores comments, string literals, property accesses (`obj.voice`), object literal keys
+    /// (`{ voice: ... }`), and function parameter bindings; returns `false` if a local
+    /// `var`/`let`/`const voice` declaration shadows the runtime variable in the slice.
+    private static func scanJSSlice(_ chars: [Character], start: Int, end: Int) -> Bool {
+        struct Token {
+            let text: String
+            let isIdentifier: Bool
+        }
+
+        // Collect significant tokens and nested template expression slices.
+        var tokens: [Token] = []
+        var templateExprRanges: [(Int, Int)] = []
+        var index = start
+
+        while index < end {
+            let ch = chars[index]
+            if ch.isWhitespace {
+                index += 1
+                continue
+            }
+            // Single-line comment
+            if ch == "/", index + 1 < end, chars[index + 1] == "/" {
+                index += 2
+                while index < end, chars[index] != "\n", chars[index] != "\r" {
+                    index += 1
+                }
+                continue
+            }
+            // Block comment
+            if ch == "/", index + 1 < end, chars[index + 1] == "*" {
+                index += 2
+                while index + 1 < end, !(chars[index] == "*" && chars[index + 1] == "/") {
+                    index += 1
+                }
+                index = min(end, index + 2)
+                continue
+            }
+            // Single or double quoted string
+            if ch == "'" || ch == "\"" {
+                let quote = ch
+                index += 1
+                while index < end {
+                    if chars[index] == "\\" {
+                        index += 2
+                        continue
+                    }
+                    if chars[index] == quote {
+                        index += 1
+                        break
+                    }
+                    index += 1
+                }
+                continue
+            }
+            // Template literal with nested `${...}` expressions
+            if ch == "`" {
+                index += 1
+                while index < end {
+                    if chars[index] == "\\" {
+                        index += 2
+                        continue
+                    }
+                    if chars[index] == "`" {
+                        index += 1
+                        break
+                    }
+                    if chars[index] == "$", index + 1 < end, chars[index + 1] == "{" {
+                        let exprStart = index + 2
+                        let exprEnd = findMatchingBrace(in: chars, from: exprStart, limit: end)
+                        templateExprRanges.append((exprStart, exprEnd))
+                        index = exprEnd < end ? exprEnd + 1 : end
+                        continue
+                    }
+                    index += 1
+                }
+                continue
+            }
+            // Identifier
+            if isJSIdentifierStart(ch) {
+                let tokenStart = index
+                index += 1
+                while index < end, isJSIdentifierPart(chars[index]) {
+                    index += 1
+                }
+                tokens.append(Token(text: String(chars[tokenStart..<index]), isIdentifier: true))
+                continue
+            }
+            // Punctuation / operator character
+            tokens.append(Token(text: String(ch), isIdentifier: false))
+            index += 1
+        }
+
+        // Track function bodies whose parameter list binds `voice`.
+        var braceShadowStack: [Bool] = []
+        var pendingFunctionShadow: Bool?
+        var activeVarDeclDepth: Int?
+        var varDeclParenDepth = 0
+        var varDeclBracketDepth = 0
+        var expectingVarName = false
+        var referencedRuntimeVoice = false
+
+        var tokenIndex = 0
+        while tokenIndex < tokens.count {
+            let token = tokens[tokenIndex]
+            let prev = tokenIndex > 0 ? tokens[tokenIndex - 1] : nil
+            let next = tokenIndex + 1 < tokens.count ? tokens[tokenIndex + 1] : nil
+
+            // Detect `function [name](... voice ...)` parameter shadowing.
+            if token.isIdentifier, token.text == "function",
+               prev?.text != "." {
+                var cursor = tokenIndex + 1
+                if cursor < tokens.count, tokens[cursor].isIdentifier {
+                    cursor += 1
+                }
+                if cursor < tokens.count, tokens[cursor].text == "(" {
+                    var parenDepth = 0
+                    var shadows = false
+                    while cursor < tokens.count {
+                        let pt = tokens[cursor]
+                        if pt.text == "(" {
+                            parenDepth += 1
+                        } else if pt.text == ")" {
+                            parenDepth -= 1
+                            if parenDepth == 0 { break }
+                        } else if pt.isIdentifier, pt.text == "voice", parenDepth == 1 {
+                            shadows = true
+                        }
+                        cursor += 1
+                    }
+                    pendingFunctionShadow = shadows
+                    tokenIndex = cursor + 1
+                    continue
+                }
+            }
+
+            if token.text == "{" {
+                let shadows = pendingFunctionShadow ?? false
+                pendingFunctionShadow = nil
+                braceShadowStack.append(shadows)
+                tokenIndex += 1
+                continue
+            }
+
+            if token.text == "}" {
+                if !braceShadowStack.isEmpty {
+                    braceShadowStack.removeLast()
+                }
+                if let declDepth = activeVarDeclDepth, braceShadowStack.count < declDepth {
+                    activeVarDeclDepth = nil
+                    varDeclParenDepth = 0
+                    varDeclBracketDepth = 0
+                    expectingVarName = false
+                }
+                tokenIndex += 1
+                continue
+            }
+
+            let isShadowedByParam = braceShadowStack.contains(true)
+
+            // Detect local `var` / `let` / `const` declarations shadowing `voice`.
+            if token.isIdentifier,
+               (token.text == "var" || token.text == "let" || token.text == "const"),
+               prev?.text != "." {
+                activeVarDeclDepth = braceShadowStack.count
+                varDeclParenDepth = 0
+                varDeclBracketDepth = 0
+                expectingVarName = true
+                tokenIndex += 1
+                continue
+            }
+
+            if let declDepth = activeVarDeclDepth, braceShadowStack.count == declDepth {
+                if token.text == "(" {
+                    varDeclParenDepth += 1
+                } else if token.text == ")", varDeclParenDepth > 0 {
+                    varDeclParenDepth -= 1
+                } else if token.text == "[" {
+                    varDeclBracketDepth += 1
+                } else if token.text == "]", varDeclBracketDepth > 0 {
+                    varDeclBracketDepth -= 1
+                } else if varDeclParenDepth == 0, varDeclBracketDepth == 0 {
+                    if token.text == ";" {
+                        activeVarDeclDepth = nil
+                        expectingVarName = false
+                        tokenIndex += 1
+                        continue
+                    }
+                    if token.text == "," {
+                        expectingVarName = true
+                        tokenIndex += 1
+                        continue
+                    }
+                    if expectingVarName, token.isIdentifier {
+                        if token.text == "voice" {
+                            return false
+                        }
+                        expectingVarName = false
+                        tokenIndex += 1
+                        continue
+                    }
+                }
+            }
+
+            if token.isIdentifier, token.text == "voice", !isShadowedByParam {
+                let isPropertyAccess = (prev?.text == ".")
+                let isObjectKey = (next?.text == ":" && prev?.text != "?")
+                if !isPropertyAccess && !isObjectKey {
+                    referencedRuntimeVoice = true
+                }
+            }
+
+            tokenIndex += 1
+        }
+
+        if referencedRuntimeVoice {
+            return true
+        }
+
+        for (exprStart, exprEnd) in templateExprRanges {
+            if scanJSSlice(chars, start: exprStart, end: exprEnd) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    private static func findMatchingBrace(in chars: [Character], from start: Int, limit: Int) -> Int {
+        var depth = 1
+        var index = start
+        while index < limit {
+            let ch = chars[index]
+            if ch == "/", index + 1 < limit, chars[index + 1] == "/" {
+                index += 2
+                while index < limit, chars[index] != "\n", chars[index] != "\r" {
+                    index += 1
+                }
+                continue
+            }
+            if ch == "/", index + 1 < limit, chars[index + 1] == "*" {
+                index += 2
+                while index + 1 < limit, !(chars[index] == "*" && chars[index + 1] == "/") {
+                    index += 1
+                }
+                index = min(limit, index + 2)
+                continue
+            }
+            if ch == "'" || ch == "\"" {
+                let quote = ch
+                index += 1
+                while index < limit {
+                    if chars[index] == "\\" {
+                        index += 2
+                        continue
+                    }
+                    if chars[index] == quote {
+                        index += 1
+                        break
+                    }
+                    index += 1
+                }
+                continue
+            }
+            if ch == "`" {
+                index += 1
+                while index < limit {
+                    if chars[index] == "\\" {
+                        index += 2
+                        continue
+                    }
+                    if chars[index] == "`" {
+                        index += 1
+                        break
+                    }
+                    if chars[index] == "$", index + 1 < limit, chars[index + 1] == "{" {
+                        let nestedEnd = findMatchingBrace(in: chars, from: index + 2, limit: limit)
+                        index = nestedEnd < limit ? nestedEnd + 1 : limit
+                        continue
+                    }
+                    index += 1
+                }
+                continue
+            }
+            if ch == "{" {
+                depth += 1
+            } else if ch == "}" {
+                depth -= 1
+                if depth == 0 {
+                    return index
+                }
+            }
+            index += 1
+        }
+        return limit
+    }
+
     var contentDigest: String {
         let components = [
             String(id),
@@ -358,6 +749,16 @@ struct TTSVoicePackConfig: Codable, Equatable, Sendable {
         self.httpRule = httpRule
         self.availableVoices = availableVoices
         self.offlinePack = offlinePack
+    }
+
+    /// True when switching `profile.voice` actually changes synthesis output.
+    /// For HTTP TTS rules, the rule template/script must reference the runtime `voice` variable.
+    var supportsVoiceSelection: Bool {
+        guard !availableVoices.isEmpty else { return false }
+        if let httpRule {
+            return httpRule.supportsVoiceSelection
+        }
+        return true
     }
 
     var contentFingerprint: String {

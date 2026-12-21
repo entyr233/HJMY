@@ -1,0 +1,381 @@
+import Foundation
+import Testing
+@testable import mtsk
+
+@Suite("HTTP TTS voice selection and passthrough")
+struct HTTPTTSVoiceSelectionTests {
+
+    private final class InMemoryCredentialStore: SecureCredentialStoring, @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [String: Data] = [:]
+
+        func data(for account: String) -> Data? {
+            lock.withLock { storage[account] }
+        }
+
+        func save(_ data: Data, for account: String, accessibility: SecureCredentialAccessibility) -> Bool {
+            lock.withLock { storage[account] = data }
+            return true
+        }
+
+        func remove(account: String) -> Bool {
+            lock.withLock { storage.removeValue(forKey: account) }
+            return true
+        }
+    }
+
+    private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
+        private static let lock = NSLock()
+        private static var recordedRequests: [URLRequest] = []
+        private static var responseData = makeMinimalWAVData()
+
+        static func reset() {
+            lock.withLock {
+                recordedRequests = []
+            }
+        }
+
+        static func capturedRequests() -> [URLRequest] {
+            lock.withLock { recordedRequests }
+        }
+
+        override class func canInit(with request: URLRequest) -> Bool {
+            true
+        }
+
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+            request
+        }
+
+        override func startLoading() {
+            Self.lock.withLock {
+                Self.recordedRequests.append(request)
+            }
+            guard let url = request.url,
+                  let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "audio/wav"]
+                  ) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            let payload = Self.lock.withLock { Self.responseData }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: payload)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        override func stopLoading() {}
+
+        static func makeMinimalWAVData() -> Data {
+            var data = Data()
+            let sampleRate: UInt32 = 8000
+            let channels: UInt16 = 1
+            let bitsPerSample: UInt16 = 16
+            let numSamples: UInt32 = 16
+            let byteRate = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+            let blockAlign = channels * (bitsPerSample / 8)
+            let dataSize = numSamples * UInt32(blockAlign)
+
+            func appendLE<T: FixedWidthInteger>(_ value: T) {
+                var v = value.littleEndian
+                withUnsafeBytes(of: &v) { data.append(contentsOf: $0) }
+            }
+
+            data.append(contentsOf: "RIFF".utf8)
+            appendLE(UInt32(36) + dataSize)
+            data.append(contentsOf: "WAVE".utf8)
+            data.append(contentsOf: "fmt ".utf8)
+            appendLE(UInt32(16))
+            appendLE(UInt16(1))
+            appendLE(channels)
+            appendLE(sampleRate)
+            appendLE(byteRate)
+            appendLE(blockAlign)
+            appendLE(bitsPerSample)
+            data.append(contentsOf: "data".utf8)
+            appendLE(dataSize)
+            data.append(Data(count: Int(dataSize)))
+            return data
+        }
+    }
+
+    // MARK: - 1. Static Rule Detection
+
+    @Test func ruleSupportsVoiceSelectionDetectsDynamicReferencesAndRejectsFixedRules() {
+        let templateRule = LegadoHTTPTTSRule(
+            id: 1,
+            name: "Template",
+            url: "https://tts.example.test/synth?voice={{voice}}&text={{speakText}}"
+        )
+        #expect(templateRule.supportsVoiceSelection)
+
+        let typeofRule = LegadoHTTPTTSRule(
+            id: 2,
+            name: "Typeof",
+            url: #"@js:var v = (typeof voice === "string" && voice) ? voice : "default"; "https://tts.example.test/synth?v=" + encodeURIComponent(v) + "&t=" + encodeURIComponent(speakText)"#
+        )
+        #expect(typeofRule.supportsVoiceSelection)
+
+        let fallbackRule = LegadoHTTPTTSRule(
+            id: 3,
+            name: "Fallback",
+            url: #"@js:var resolvedVoice = voice || "fallback"; "https://tts.example.test/synth?v=" + resolvedVoice"#
+        )
+        #expect(fallbackRule.supportsVoiceSelection)
+
+        let ternaryRule = LegadoHTTPTTSRule(
+            id: 4,
+            name: "Ternary",
+            url: #"@js:var v = true ? voice : "x"; "https://tts.example.test/synth?v=" + v"#
+        )
+        #expect(ternaryRule.supportsVoiceSelection)
+
+        let shorthandObjectRule = LegadoHTTPTTSRule(
+            id: 5,
+            name: "Shorthand",
+            url: #"@js:"https://tts.example.test/synth," + JSON.stringify({ method: "POST", body: JSON.stringify({ voice, text: speakText }) })"#
+        )
+        #expect(shorthandObjectRule.supportsVoiceSelection)
+
+        let templateLiteralRule = LegadoHTTPTTSRule(
+            id: 6,
+            name: "TemplateLiteral",
+            url: "@js:`https://tts.example.test/synth?v=${voice}&t=${encodeURIComponent(speakText)}`"
+        )
+        #expect(templateLiteralRule.supportsVoiceSelection)
+
+        let jsBlockRule = LegadoHTTPTTSRule(
+            id: 7,
+            name: "JSBlock",
+            url: "https://tts.example.test/synth?v=<js>voice</js>&t={{speakText}}"
+        )
+        #expect(jsBlockRule.supportsVoiceSelection)
+
+        let headerRule = LegadoHTTPTTSRule(
+            id: 8,
+            name: "Header",
+            url: "https://tts.example.test/synth?text={{speakText}}",
+            header: #"{"X-Voice":"{{voice}}"}"#
+        )
+        #expect(headerRule.supportsVoiceSelection)
+
+        let jsLibRule = LegadoHTTPTTSRule(
+            id: 9,
+            name: "JSLib",
+            url: "https://tts.example.test/synth?text={{speakText}}",
+            jsLib: "function currentVoice() { return voice; }"
+        )
+        #expect(jsLibRule.supportsVoiceSelection)
+
+        let fixedURLRule = LegadoHTTPTTSRule(
+            id: 10,
+            name: "FixedURL",
+            url: "https://tts.example.test/synth?voice=zh-CN-XiaoxiaoNeural&text={{speakText}}"
+        )
+        #expect(!fixedURLRule.supportsVoiceSelection)
+
+        let objectKeyAndCommentRule = LegadoHTTPTTSRule(
+            id: 11,
+            name: "KeyAndComment",
+            url: """
+            @js:
+            // voice should be ignored in comments
+            /* voice in block comment */
+            var label = "voice";
+            var payload = { voice: "nami_01", text: speakText };
+            "https://tts.example.test/synth," + JSON.stringify({ method: "POST", body: JSON.stringify(payload) })
+            """
+        )
+        #expect(!objectKeyAndCommentRule.supportsVoiceSelection)
+
+        let shadowedRule = LegadoHTTPTTSRule(
+            id: 12,
+            name: "Shadowed",
+            url: #"@js:var voice = "zh-CN-XiaoxiaoNeural"; "https://tts.example.test/synth?voice=" + voice + "&text=" + encodeURIComponent(speakText)"#
+        )
+        #expect(!shadowedRule.supportsVoiceSelection)
+
+        let propertyAccessRule = LegadoHTTPTTSRule(
+            id: 13,
+            name: "PropertyAccess",
+            url: #"@js:var obj = { voice: "fixed" }; "https://tts.example.test/synth?voice=" + obj.voice"#
+        )
+        #expect(!propertyAccessRule.supportsVoiceSelection)
+    }
+
+    // MARK: - 2. Migrated Legacy HTTP TTS Template
+
+    @Test func migratedLegacyHTTPURLUsesDynamicVoiceInsteadOfShadowing() {
+        let getScript = TTSProfileStore.buildMigratedLegadoHTTPURL(
+            endpoint: "https://tts.example.test/legacy",
+            isGet: true,
+            contentType: "application/json",
+            voice: "default-voice",
+            bodyTemplate: "",
+            pitch: 1.0
+        )
+        #expect(!getScript.contains("var voice ="))
+        let getRule = LegadoHTTPTTSRule(id: 100, name: "Legacy GET", url: getScript)
+        #expect(getRule.supportsVoiceSelection)
+
+        let postScript = TTSProfileStore.buildMigratedLegadoHTTPURL(
+            endpoint: "https://tts.example.test/legacy",
+            isGet: false,
+            contentType: "application/json",
+            voice: "default-voice",
+            bodyTemplate: #"{"text":"{{text}}","voice":"{{voice}}"}"#,
+            pitch: 1.0
+        )
+        #expect(!postScript.contains("var voice ="))
+        let postRule = LegadoHTTPTTSRule(id: 101, name: "Legacy POST", url: postScript)
+        #expect(postRule.supportsVoiceSelection)
+    }
+
+    // MARK: - 3. Config & Provider Capabilities
+
+    @Test func voicePackConfigAndProviderDisableFakeVoiceLists() async throws {
+        let voices = [
+            TTSVoiceOption(id: "voiceA", name: "晓晓"),
+            TTSVoiceOption(id: "voiceB", name: "云健")
+        ]
+        let credentials = InMemoryCredentialStore()
+
+        let dynamicRule = LegadoHTTPTTSRule(
+            id: 201,
+            name: "动态音色包",
+            url: "https://tts.example.test/synth?voice={{voice}}&text={{speakText}}"
+        )
+        let dynamicConfig = TTSVoicePackConfig(
+            origin: .legadoHTTPTTS,
+            httpRule: dynamicRule,
+            availableVoices: voices
+        )
+        let dynamicProfile = TTSProviderProfile(
+            name: "动态音色包",
+            kind: .httpTTS,
+            endpoint: "https://tts.example.test",
+            voice: "voiceA",
+            voicePackConfig: dynamicConfig
+        )
+        #expect(dynamicConfig.supportsVoiceSelection)
+        let dynamicProvider = HTTPTTSProvider(profile: dynamicProfile, secureStore: credentials)
+        #expect(dynamicProvider.capabilities.supportsVoiceList)
+        let dynamicVoices = try await dynamicProvider.voices()
+        #expect(dynamicVoices.map(\.id) == ["voiceA", "voiceB"])
+
+        let fixedRule = LegadoHTTPTTSRule(
+            id: 202,
+            name: "固定纳米包",
+            url: "https://tts.example.test/synth?voice=nami_fixed&text={{speakText}}"
+        )
+        let fixedConfig = TTSVoicePackConfig(
+            origin: .legadoHTTPTTS,
+            httpRule: fixedRule,
+            availableVoices: voices
+        )
+        let fixedProfile = TTSProviderProfile(
+            name: "固定纳米包",
+            kind: .httpTTS,
+            endpoint: "https://tts.example.test",
+            voice: "voiceA",
+            voicePackConfig: fixedConfig
+        )
+        #expect(!fixedConfig.supportsVoiceSelection)
+        let fixedProvider = HTTPTTSProvider(profile: fixedProfile, secureStore: credentials)
+        #expect(!fixedProvider.capabilities.supportsVoiceList)
+        let fixedVoices = try await fixedProvider.voices()
+        #expect(fixedVoices.count == 1)
+        #expect(fixedVoices.first?.name == "固定纳米包")
+
+        let offlineConfig = TTSVoicePackConfig(
+            origin: .localOfflineModel,
+            httpRule: nil,
+            availableVoices: voices
+        )
+        #expect(offlineConfig.supportsVoiceSelection)
+    }
+
+    // MARK: - 4. End-to-End Runtime Voice Passthrough
+
+    @Test func httpTTSProviderForwardsSelectedVoiceToTemplateAndScriptRules() async throws {
+        StubURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let credentials = InMemoryCredentialStore()
+
+        let templateRule = LegadoHTTPTTSRule(
+            id: 301,
+            name: "Template TTS",
+            url: "https://tts.example.test/synth?voice={{voice}}&text={{speakText}}"
+        )
+        let templateProfile = TTSProviderProfile(
+            name: "Template TTS",
+            kind: .httpTTS,
+            endpoint: "https://tts.example.test",
+            voice: "voiceA",
+            synthesisOptions: TTSSynthesisOptions(speed: 1.0, format: .wav, sampleRate: 8000),
+            voicePackConfig: TTSVoicePackConfig(
+                origin: .legadoHTTPTTS,
+                httpRule: templateRule,
+                availableVoices: [
+                    TTSVoiceOption(id: "voiceA", name: "Voice A"),
+                    TTSVoiceOption(id: "voiceB", name: "Voice B")
+                ]
+            )
+        )
+        let templateProvider = HTTPTTSProvider(
+            profile: templateProfile,
+            secureStore: credentials,
+            urlSession: session
+        )
+        _ = try await templateProvider.synthesize(
+            TTSSynthesisRequest(text: "你好", voice: "voiceA", speed: 1.0, format: .wav, sampleRate: 8000)
+        )
+        _ = try await templateProvider.synthesize(
+            TTSSynthesisRequest(text: "你好", voice: "voiceB", speed: 1.0, format: .wav, sampleRate: 8000)
+        )
+
+        let scriptRule = LegadoHTTPTTSRule(
+            id: 302,
+            name: "Script TTS",
+            url: #"@js:"https://tts.example.test/script?voice=" + encodeURIComponent(voice) + "&text=" + encodeURIComponent(speakText)"#
+        )
+        let scriptProfile = TTSProviderProfile(
+            name: "Script TTS",
+            kind: .httpTTS,
+            endpoint: "https://tts.example.test",
+            voice: "voiceA",
+            synthesisOptions: TTSSynthesisOptions(speed: 1.0, format: .wav, sampleRate: 8000),
+            voicePackConfig: TTSVoicePackConfig(
+                origin: .legadoHTTPTTS,
+                httpRule: scriptRule,
+                availableVoices: [
+                    TTSVoiceOption(id: "voiceA", name: "Voice A"),
+                    TTSVoiceOption(id: "voiceB", name: "Voice B")
+                ]
+            )
+        )
+        let scriptProvider = HTTPTTSProvider(
+            profile: scriptProfile,
+            secureStore: credentials,
+            urlSession: session
+        )
+        _ = try await scriptProvider.synthesize(
+            TTSSynthesisRequest(text: "你好", voice: "voiceA", speed: 1.0, format: .wav, sampleRate: 8000)
+        )
+        _ = try await scriptProvider.synthesize(
+            TTSSynthesisRequest(text: "你好", voice: "voiceB", speed: 1.0, format: .wav, sampleRate: 8000)
+        )
+
+        let requests = StubURLProtocol.capturedRequests()
+        #expect(requests.count == 4)
+        #expect(requests[0].url?.absoluteString.contains("voice=voiceA") == true)
+        #expect(requests[1].url?.absoluteString.contains("voice=voiceB") == true)
+        #expect(requests[2].url?.absoluteString.contains("voice=voiceA") == true)
+        #expect(requests[3].url?.absoluteString.contains("voice=voiceB") == true)
+    }
+}
