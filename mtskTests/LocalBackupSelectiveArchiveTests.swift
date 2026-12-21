@@ -462,14 +462,18 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
         ).appendingPathComponent("mtsk", isDirectory: true)
         defer {
             for suffix in ["", "-wal", "-shm"] {
-                try? FileManager.default.removeItem(at: appSupportDir.appendingPathComponent(dbFilename + suffix))
+                removeFileIfExists(appSupportDir.appendingPathComponent(dbFilename + suffix))
             }
         }
 
         let rssSnapshotURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("rss-readfail-\(token).json")
-        defer { try? FileManager.default.removeItem(at: rssSnapshotURL) }
+        defer {
+            removeFileIfExists(rssSnapshotURL)
+            removeFileIfExists(rssSnapshotURL.appendingPathExtension("recovery"))
+        }
 
+        let premiumGate = await makeUnlockedPremiumGate(defaults: defaults)
         let container = DependencyContainer(databaseFilename: dbFilename)
         let failingStore = BackupBookDataStore(
             comicProgress: FailingComicProgressRepository(),
@@ -486,7 +490,7 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
             localLibrary: nil,
             userDefaults: defaults,
             appearanceLibrary: nil,
-            premiumGate: nil,
+            premiumGate: premiumGate,
             appLogger: nil,
             rssStoreFactory: { RSSSubscriptionStore(userDefaults: $0, snapshotURL: rssSnapshotURL) }
         )
@@ -822,7 +826,8 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
             saveSearchHistoryUseCase: fixture.saveSearchHistory,
             localLibrary: nil,
             userDefaults: fixture.defaults,
-            appearanceLibrary: nil
+            appearanceLibrary: nil,
+            premiumGate: fixture.premiumGate
         )
         let bothBMNoteURL = try await fixture.coordinator.exportBackup(selectedItems: [.bookmarks, .notes])
         defer { try? FileManager.default.removeItem(at: bothBMNoteURL.deletingLastPathComponent()) }
@@ -842,8 +847,8 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
         let rssMainURL = FileManager.default.temporaryDirectory.appendingPathComponent("rss-main-\(rssToken).json")
         let rssRecoveryURL = rssMainURL.appendingPathExtension("recovery")
         defer {
-            try? FileManager.default.removeItem(at: rssMainURL)
-            try? FileManager.default.removeItem(at: rssRecoveryURL)
+            removeFileIfExists(rssMainURL)
+            removeFileIfExists(rssRecoveryURL)
         }
         let rssStore = RSSSubscriptionStore(userDefaults: rssDefaults, snapshotURL: rssMainURL)
         XCTAssertTrue(rssStore.replaceAll(
@@ -973,10 +978,21 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
     private struct Fixture {
         let container: DependencyContainer
         let defaults: UserDefaults
+        let premiumGate: PremiumGate
         let fetchSearchHistory: FetchSearchHistoryUseCase
         let saveSearchHistory: SaveSearchHistoryUseCase
         let coordinator: LocalBackupCoordinator
         let cleanup: () -> Void
+    }
+
+    @MainActor
+    private func makeUnlockedPremiumGate(defaults: UserDefaults) async -> PremiumGate {
+        let entitlementStore = EntitlementStore(
+            client: UnlockedLocalBackupStoreClient(),
+            buildPolicy: .storeKit
+        )
+        await entitlementStore.refreshEntitlements()
+        return PremiumGate(entitlements: entitlementStore, defaults: defaults)
     }
 
     @MainActor
@@ -993,6 +1009,7 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
             FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         ).appendingPathComponent("mtsk", isDirectory: true)
 
+        let premiumGate = await makeUnlockedPremiumGate(defaults: defaults)
         let container = DependencyContainer(databaseFilename: dbFilename)
         let fetchSearch = FetchSearchHistoryUseCase(defaults: defaults)
         let saveSearch = SaveSearchHistoryUseCase(defaults: defaults)
@@ -1005,30 +1022,50 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
             localLibrary: nil,
             userDefaults: defaults,
             appearanceLibrary: nil,
-            premiumGate: nil,
+            premiumGate: premiumGate,
             appLogger: nil,
             rssStoreFactory: { RSSSubscriptionStore(userDefaults: $0, snapshotURL: rssSnapshotURL) }
         )
 
         let cleanup = {
             defaults.removePersistentDomain(forName: suiteName)
-            try? FileManager.default.removeItem(at: rssSnapshotURL)
-            try? FileManager.default.removeItem(at: rssSnapshotURL.appendingPathExtension("recovery"))
+            removeFileIfExists(rssSnapshotURL)
+            removeFileIfExists(rssSnapshotURL.appendingPathExtension("recovery"))
             for suffix in ["", "-wal", "-shm"] {
-                try? FileManager.default.removeItem(
-                    at: appSupportDir.appendingPathComponent(dbFilename + suffix)
-                )
+                removeFileIfExists(appSupportDir.appendingPathComponent(dbFilename + suffix))
             }
         }
 
         return Fixture(
             container: container,
             defaults: defaults,
+            premiumGate: premiumGate,
             fetchSearchHistory: fetchSearch,
             saveSearchHistory: saveSearch,
             coordinator: coordinator,
             cleanup: cleanup
         )
+    }
+}
+
+private func removeFileIfExists(_ url: URL) {
+    guard FileManager.default.fileExists(atPath: url.path) else { return }
+    try? FileManager.default.removeItem(at: url)
+}
+
+private struct UnlockedLocalBackupStoreClient: PremiumStoreClient {
+    func loadProducts(ids: [String]) async throws -> [PremiumProductInfo] { [] }
+
+    func currentEntitlements() async -> [PremiumTransactionSnapshot] {
+        [PremiumTransactionSnapshot(productID: PremiumProduct.proLifetime.rawValue)]
+    }
+
+    func purchase(productID: String) async throws -> PremiumPurchaseOutcome { .cancelled }
+
+    func sync() async throws {}
+
+    func transactionUpdates() -> AsyncStream<PremiumTransactionDelivery> {
+        AsyncStream { $0.finish() }
     }
 }
 
