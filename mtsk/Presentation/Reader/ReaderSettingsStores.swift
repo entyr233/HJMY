@@ -801,8 +801,8 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
 
 enum ReaderLayoutEditScopeToken: Equatable, Sendable {
     case standard
-    case global(isDark: Bool)
-    case book(bookID: String, isDark: Bool)
+    case global
+    case book(bookID: String)
 }
 
 struct ReaderLayoutEditSession: Equatable, Sendable {
@@ -1030,7 +1030,7 @@ final class ReaderPreferencesStore: ObservableObject {
         return activeBookAppearance?[bookAppearanceIsDark]
     }
 
-    private var layout: ReaderLayoutPreferences { bookAppearanceVariant?.layout ?? standardLayout }
+    private var layout: ReaderLayoutPreferences { activeBookAppearance?.unifiedLayout ?? standardLayout }
     var currentLayoutPreferences: ReaderLayoutPreferences { layout }
     var effectiveWidgetTitleLeft: Double { layout.effectiveWidgetTitleLeft }
     var effectiveWidgetLeft: Double { layout.effectiveWidgetLeft }
@@ -1057,25 +1057,23 @@ final class ReaderPreferencesStore: ObservableObject {
     }
 
     var activeEditingScopeLabel: String {
-        guard let isDark = bookAppearanceIsDark else {
+        guard activeAppearanceTarget != nil else {
             return String(localized: "默认设置")
         }
-        let variant = isDark ? String(localized: "夜间") : String(localized: "白天")
         if isPerBookAppearanceEnabled {
-            return String(localized: "仅本书\(variant)方案")
+            return String(localized: "仅本书方案")
         }
-        return String(localized: "全局\(variant)方案")
+        return String(localized: "全局方案")
     }
 
     var activeEditingScopeNotice: String {
-        guard let isDark = bookAppearanceIsDark else {
+        guard activeAppearanceTarget != nil else {
             return String(localized: "当前调整将保存到默认阅读设置。")
         }
-        let variant = isDark ? String(localized: "夜间") : String(localized: "白天")
         if isPerBookAppearanceEnabled {
-            return String(localized: "正在编辑「仅本书\(variant)方案」，修改仅对本书生效。")
+            return String(localized: "正在编辑「仅本书方案」，日夜共用同一排版，修改仅对本书生效。")
         }
-        return String(localized: "正在编辑「全局\(variant)方案」，修改将应用到所有未单独设置的书籍。")
+        return String(localized: "正在编辑「全局方案」，日夜共用同一排版，修改将应用到所有未单独设置的书籍。")
     }
 
     @Published private var standardThemeIndex: Int { didSet { defaults.set(standardThemeIndex, forKey: Key.themeIndex) } }
@@ -1783,7 +1781,7 @@ final class ReaderPreferencesStore: ObservableObject {
         _ profile: ReaderBookAppearanceProfile,
         using appearance: ReaderAppearanceLibrary?
     ) -> (profile: ReaderBookAppearanceProfile, fallback: BackupGlobalAppearanceRestoreFallback) {
-        var resolved = profile
+        var resolved = profile.synchronizingLayoutToDay()
         var fallback = BackupGlobalAppearanceRestoreFallback()
 
         func reconcile(_ variant: inout ReaderBookAppearanceProfile.Variant, isDark: Bool) -> Bool {
@@ -1866,13 +1864,14 @@ final class ReaderPreferencesStore: ObservableObject {
         ) else {
             return nil
         }
-        if result.didBackfillLegacyFields,
+        let normalized = result.profile.synchronizingLayoutToDay()
+        if (normalized != result.profile || result.didBackfillLegacyFields),
            !result.hasDeferredVerticalWidgetMigration,
-           let data = try? JSONEncoder().encode(result.profile),
+           let data = try? JSONEncoder().encode(normalized),
            let json = String(data: data, encoding: .utf8) {
             defaults.set(json, forKey: Key.globalAppearance)
         }
-        return result.profile
+        return normalized
     }
 
     static func loadAndMigrateBookAppearance(
@@ -1888,12 +1887,13 @@ final class ReaderPreferencesStore: ObservableObject {
         ) else {
             return nil
         }
-        if result.didBackfillLegacyFields,
+        let normalized = result.profile.synchronizingLayoutToDay()
+        if (normalized != result.profile || result.didBackfillLegacyFields),
            !result.hasDeferredVerticalWidgetMigration,
-           let data = try? JSONEncoder().encode(result.profile) {
+           let data = try? JSONEncoder().encode(normalized) {
             defaults.set(data, forKey: key)
         }
-        return result.profile
+        return normalized
     }
 
     static func notifyGlobalAppearanceUpdated(_ profile: ReaderBookAppearanceProfile?, in defaults: UserDefaults) {
@@ -1926,13 +1926,14 @@ final class ReaderPreferencesStore: ObservableObject {
     }
 
     private func storeGlobalAppearance(_ profile: ReaderBookAppearanceProfile) throws {
-        let data = try JSONEncoder().encode(profile)
+        let normalized = profile.synchronizingLayoutToDay()
+        let data = try JSONEncoder().encode(normalized)
         guard let json = String(data: data, encoding: .utf8) else {
             throw ReaderAppearanceError.invalid("无法编码全局阅读方案。")
         }
         defaults.set(json, forKey: Key.globalAppearance)
-        globalAppearance = profile
-        Self.globalAppearanceUpdates.send((defaults, profile))
+        globalAppearance = normalized
+        Self.globalAppearanceUpdates.send((defaults, normalized))
     }
 
     private func loadBookAppearance(for bookID: String) -> ReaderBookAppearanceProfile? {
@@ -1940,10 +1941,11 @@ final class ReaderPreferencesStore: ObservableObject {
     }
 
     private func storeBookAppearance(_ profile: ReaderBookAppearanceProfile, for bookID: String) throws {
-        let data = try JSONEncoder().encode(profile)
+        let normalized = profile.synchronizingLayoutToDay()
+        let data = try JSONEncoder().encode(normalized)
         defaults.set(data, forKey: Key.bookAppearancePrefix + bookID)
         // Deliver on the main actor before a second window can edit its cached copy.
-        Self.bookAppearanceUpdates.send((defaults, bookID, profile))
+        Self.bookAppearanceUpdates.send((defaults, bookID, normalized))
     }
 
     private func updateBookAppearance(persist: Bool = true, _ update: (inout ReaderBookAppearanceProfile) -> Void) {
@@ -1968,14 +1970,14 @@ final class ReaderPreferencesStore: ObservableObject {
     }
 
     var currentLayoutEditScopeToken: ReaderLayoutEditScopeToken {
-        guard let target = activeAppearanceTarget, let isDark = bookAppearanceIsDark else {
+        guard let target = activeAppearanceTarget else {
             return .standard
         }
         switch target {
         case .book(let bookID, _):
-            return .book(bookID: bookID, isDark: isDark)
+            return .book(bookID: bookID)
         case .global:
-            return .global(isDark: isDark)
+            return .global
         }
     }
 
@@ -1983,10 +1985,10 @@ final class ReaderPreferencesStore: ObservableObject {
         switch token {
         case .standard:
             return String(localized: "默认设置")
-        case .global(let isDark):
-            return isDark ? String(localized: "全局 · 夜间") : String(localized: "全局 · 白天")
-        case .book(_, let isDark):
-            return isDark ? String(localized: "仅本书 · 夜间") : String(localized: "仅本书 · 白天")
+        case .global:
+            return String(localized: "全局方案")
+        case .book:
+            return String(localized: "仅本书")
         }
     }
 
@@ -2032,20 +2034,20 @@ final class ReaderPreferencesStore: ObservableObject {
         for token: ReaderLayoutEditScopeToken
     ) throws {
         switch token {
-        case .book(let bookID, let isDark):
+        case .book(let bookID):
             guard case .book(let activeBookID, var profile) = activeAppearanceTarget,
                   activeBookID == bookID else {
                 throw ReaderAppearanceError.invalid("当前书籍方案已变化，请关闭后重新打开。")
             }
-            guard profile[isDark].layout != next else { return }
-            profile[isDark].layout = next
+            guard profile.unifiedLayout != next else { return }
+            profile.unifiedLayout = next
             try storeBookAppearance(profile, for: bookID)
-        case .global(let isDark):
+        case .global:
             guard case .global(var profile) = activeAppearanceTarget else {
                 throw ReaderAppearanceError.invalid("全局方案状态已变化，请关闭后重新打开。")
             }
-            guard profile[isDark].layout != next else { return }
-            profile[isDark].layout = next
+            guard profile.unifiedLayout != next else { return }
+            profile.unifiedLayout = next
             try storeGlobalAppearance(profile)
         case .standard:
             guard standardLayout != next else { return }
@@ -2091,8 +2093,8 @@ final class ReaderPreferencesStore: ObservableObject {
         guard layout[keyPath: path] != value else { return }
         var next = layout
         next[keyPath: path] = value
-        if let isDark = bookAppearanceIsDark {
-            updateBookAppearance(persist: !isAdjustingTypography) { $0[isDark].layout = next }
+        if activeAppearanceTarget != nil {
+            updateBookAppearance(persist: !isAdjustingTypography) { $0.unifiedLayout = next }
             return
         }
         standardLayout = next

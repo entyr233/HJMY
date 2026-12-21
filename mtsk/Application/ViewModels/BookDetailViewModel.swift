@@ -430,9 +430,21 @@ final class BookDetailViewModel: ObservableObject {
                 )
             }
             detail = mergedDetail(output.0)
+            appLogger?.log(
+                "[detail.stage] stage=detailMerged sourceID=\(item.sourceID) hasChapterListURL=\(!(detail?.chapterListUrl?.isEmpty ?? true))",
+                category: .diagnostic,
+                level: .info,
+                storeInMemory: false
+            )
             hasLoadedRemoteDetail = true
             report = output.1
             await checkBookshelfStatus()
+            appLogger?.log(
+                "[detail.stage] stage=bookshelfChecked sourceID=\(item.sourceID) inBookshelf=\(isInBookshelf)",
+                category: .diagnostic,
+                level: .info,
+                storeInMemory: false
+            )
             if let detail {
                 let cachedList = chapterListViewModel
                 let replacesCachedCatalog = restoredCachedDetail && cachedList.map { $0.detail != detail } == true
@@ -1455,6 +1467,12 @@ final class BookDetailViewModel: ObservableObject {
 
     private func prefetchPreparedChapterList(_ viewModel: ChapterListViewModel, reloadSeededCatalog: Bool = false) {
         chapterListPrefetchTask?.cancel()
+        appLogger?.log(
+            "[detail.stage] stage=catalogPrefetchStart sourceID=\(viewModel.detail.sourceID) reloadSeeded=\(reloadSeededCatalog)",
+            category: .diagnostic,
+            level: .info,
+            storeInMemory: false
+        )
         chapterListPrefetchTask = Task { [weak self, weak viewModel] in
             if reloadSeededCatalog {
                 await viewModel?.load()

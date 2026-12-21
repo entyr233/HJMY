@@ -56,7 +56,7 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertTrue(storeA.isGlobalAppearanceEnabled)
         XCTAssertFalse(storeA.isPerBookAppearanceEnabled)
         XCTAssertEqual(storeA.appearanceSchemeSummary, "全局方案")
-        XCTAssertEqual(storeA.activeEditingScopeLabel, "全局白天方案")
+        XCTAssertEqual(storeA.activeEditingScopeLabel, "全局方案")
         XCTAssertEqual(storeA.fontSize, 24)
         XCTAssertEqual(storeA.themeIndex, 4)
 
@@ -65,12 +65,12 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertEqual(defaults.integer(forKey: "reader.theme.index"), 3)
         XCTAssertFalse(defaults.bool(forKey: "tr_autoDarkModel"))
 
-        // Another book in dark system appearance receives the global night variant automatically.
+        // Another book in dark system appearance receives the global night background with unified day layout.
         let storeB = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
         storeB.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-b", systemIsDark: true))
         XCTAssertTrue(storeB.isGlobalAppearanceEnabled)
-        XCTAssertEqual(storeB.activeEditingScopeLabel, "全局夜间方案")
-        XCTAssertEqual(storeB.fontSize, 28)
+        XCTAssertEqual(storeB.activeEditingScopeLabel, "全局方案")
+        XCTAssertEqual(storeB.fontSize, 24)
         XCTAssertEqual(storeB.themeIndex, 11)
 
         // Disabling global scheme restores original default settings cleanly.
@@ -107,7 +107,7 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
 
         XCTAssertTrue(storeA.isPerBookAppearanceEnabled)
         XCTAssertEqual(storeA.appearanceSchemeSummary, "仅本书")
-        XCTAssertEqual(storeA.activeEditingScopeLabel, "仅本书白天方案")
+        XCTAssertEqual(storeA.activeEditingScopeLabel, "仅本书方案")
         XCTAssertEqual(storeA.fontSize, 30)
 
         // Editing per-book layout does not mutate global scheme.
@@ -280,7 +280,7 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         restoredStore.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-after-restore", systemIsDark: true))
         XCTAssertTrue(restoredStore.isGlobalAppearanceEnabled)
         XCTAssertEqual(restoredStore.themeIndex, 11)
-        XCTAssertEqual(restoredStore.fontSize, 26)
+        XCTAssertEqual(restoredStore.fontSize, 23)
 
         // Legacy backup with only reader.typography.titleParagraphSpacing migrates cleanly to titleBottomSpacing (top defaults to 0).
         let legacySuite = "ReaderGlobalAppearanceTests.legacyBackup.\(UUID().uuidString)"
@@ -294,6 +294,60 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertEqual(legacyStore.titleTopSpacing, 0)
         XCTAssertEqual(legacyStore.titleBottomSpacing, 64)
         XCTAssertNil(legacyDefaults.object(forKey: "reader.typography.titleParagraphSpacing"))
+    }
+
+    func testDayAndNightShareUnifiedLayoutUsingDayAsCanonical() throws {
+        var dayLayout = ReaderLayoutPreferences()
+        dayLayout.fontSize = 22
+        dayLayout.lineSpacing = 10
+        var nightLayout = ReaderLayoutPreferences()
+        nightLayout.fontSize = 30
+        nightLayout.lineSpacing = 16
+
+        let diverged = ReaderBookAppearanceProfile(
+            enabled: true,
+            mode: .system,
+            day: .init(themeIndex: 4, layout: dayLayout),
+            night: .init(themeIndex: 11, layout: nightLayout)
+        )
+        let encoded = try JSONEncoder().encode(diverged)
+        defaults.set(String(data: encoded, encoding: .utf8), forKey: ReaderPreferencesStore.globalAppearanceStorageKey)
+        defaults.set(encoded, forKey: ReaderPreferencesStore.bookAppearanceStoragePrefix + "book-legacy")
+
+        // Global scheme unifies night layout to day layout while preserving distinct backgrounds.
+        let globalStore = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        globalStore.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-global", systemIsDark: false))
+        XCTAssertEqual(globalStore.themeIndex, 4)
+        XCTAssertEqual(globalStore.fontSize, 22)
+        XCTAssertEqual(globalStore.lineSpacing, 10)
+
+        globalStore.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-global", systemIsDark: true))
+        XCTAssertEqual(globalStore.themeIndex, 11)
+        XCTAssertEqual(globalStore.fontSize, 22)
+        XCTAssertEqual(globalStore.lineSpacing, 10)
+
+        // Modifying typography in night mode also updates day mode.
+        globalStore.fontSize = 25
+        globalStore.lineSpacing = 12
+        globalStore.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-global", systemIsDark: false))
+        XCTAssertEqual(globalStore.themeIndex, 4)
+        XCTAssertEqual(globalStore.fontSize, 25)
+        XCTAssertEqual(globalStore.lineSpacing, 12)
+
+        // Modifying typography in day mode stays identical in night mode.
+        globalStore.fontSize = 27
+        globalStore.lineSpacing = 14
+        globalStore.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-global", systemIsDark: true))
+        XCTAssertEqual(globalStore.themeIndex, 11)
+        XCTAssertEqual(globalStore.fontSize, 27)
+        XCTAssertEqual(globalStore.lineSpacing, 14)
+
+        // Per-book legacy scheme also unifies night layout to day layout while keeping distinct backgrounds.
+        let bookStore = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        bookStore.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-legacy", systemIsDark: true))
+        XCTAssertEqual(bookStore.themeIndex, 11)
+        XCTAssertEqual(bookStore.fontSize, 22)
+        XCTAssertEqual(bookStore.lineSpacing, 10)
     }
 
     func testCustomThemeDeletionReferenceScanAndCleanup() async throws {

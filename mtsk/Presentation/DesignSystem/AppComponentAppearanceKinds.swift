@@ -349,6 +349,15 @@ enum HomeHeaderAppearanceKind: Equatable {
 
     static var active: HomeHeaderAppearanceKind { HomeHeaderAppearanceKind(AppSkinLayout.active.homeHeader) }
 
+    enum HeaderStyle: Equatable { case standard, dengxia }
+
+    var headerStyle: HeaderStyle {
+        switch self {
+        case .classic, .ink: return .standard
+        case .dengxia: return .dengxia
+        }
+    }
+
     /// 发现页头用纸墨控件；经典用系统文字按钮样式。
     var usesInkControls: Bool { self != .classic }
 

@@ -559,7 +559,7 @@ struct LocalBackupModuleWriter {
 
         for record in history {
             if let existing = existingByID[record.bookID] {
-                let hasProgress = !existing.chapterURL.isEmpty || existing.offset > 0 || existing.locator != nil
+                let hasProgress = LocalBackupRestorePlanBuilder.hasMeaningfulReadingProgress(existing)
                 let needsDisplayFill = (existing.bookTitle.isEmpty && !record.bookTitle.isEmpty)
                     || (existing.author.isEmpty && !record.author.isEmpty)
                     || (existing.coverURL.isEmpty && !record.coverURL.isEmpty)
@@ -691,7 +691,7 @@ struct LocalBackupModuleWriter {
 
         for record in progressPayload.online {
             let existing = existingByID[record.bookID]
-            let hasExistingProgress = existing.map { !$0.chapterURL.isEmpty || $0.offset > 0 || $0.locator != nil } ?? false
+            let hasExistingProgress = existing.map(LocalBackupRestorePlanBuilder.hasMeaningfulReadingProgress) ?? false
             // 无既有进度（如仅先恢复了书架或历史占位）时可直接补齐进度；已有进度时仅接收更新版本。
             if let existing, hasExistingProgress, existing.updatedAt >= record.updatedAt {
                 state.report.skippedItemCount += 1
@@ -970,11 +970,12 @@ struct LocalBackupModuleWriter {
         }
         if layoutPayload.globalDayLayoutJSON != nil || layoutPayload.globalNightLayoutJSON != nil {
             let existing = userDefaults.string(forKey: LocalBackupSettingPartition.globalAppearanceKey)
+            let canonicalLayoutJSON = layoutPayload.globalDayLayoutJSON ?? layoutPayload.globalNightLayoutJSON
             if let merged = LocalBackupSettingPartition.mergingGlobalAppearanceJSON(
                 existingJSON: existing,
                 colors: nil,
-                dayLayoutJSON: layoutPayload.globalDayLayoutJSON,
-                nightLayoutJSON: layoutPayload.globalNightLayoutJSON
+                dayLayoutJSON: canonicalLayoutJSON,
+                nightLayoutJSON: canonicalLayoutJSON
             ) {
                 userDefaults.set(merged, forKey: LocalBackupSettingPartition.globalAppearanceKey)
                 ReaderPreferencesStore.notifyGlobalAppearanceReloaded(in: userDefaults)

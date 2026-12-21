@@ -254,6 +254,7 @@ final class ThemeIndependenceTests: XCTestCase {
         XCTAssertEqual(CatalogAppearanceKind.active, .classic)
         XCTAssertFalse(CatalogAppearanceKind.active.usesInkLayout)
         XCTAssertEqual(ShelfCoverAppearanceKind.active.headerStyle, .standard)
+        XCTAssertEqual(HomeHeaderAppearanceKind.active.headerStyle, .standard)
         XCTAssertEqual(DiscoverAppearanceKind.active, .classic)
         XCTAssertEqual(DiscoverAppearanceKind.active.tabBarStyle, .classicUnderline)
 
@@ -263,6 +264,7 @@ final class ThemeIndependenceTests: XCTestCase {
         XCTAssertEqual(CatalogAppearanceKind.active, .ink)
         XCTAssertTrue(CatalogAppearanceKind.active.usesInkLayout)
         XCTAssertEqual(ShelfCoverAppearanceKind.active.headerStyle, .standard)
+        XCTAssertEqual(HomeHeaderAppearanceKind.active.headerStyle, .standard)
         XCTAssertEqual(DiscoverAppearanceKind.active, .ink)
         XCTAssertEqual(DiscoverAppearanceKind.active.tabBarStyle, .capsule)
 
@@ -272,6 +274,7 @@ final class ThemeIndependenceTests: XCTestCase {
         XCTAssertEqual(CatalogAppearanceKind.active, .dengxia)
         XCTAssertTrue(CatalogAppearanceKind.active.usesInkLayout)
         XCTAssertEqual(ShelfCoverAppearanceKind.active.headerStyle, .masthead)
+        XCTAssertEqual(HomeHeaderAppearanceKind.active.headerStyle, .dengxia)
         XCTAssertEqual(DiscoverAppearanceKind.active, .dengxia)
         XCTAssertEqual(DiscoverAppearanceKind.active.tabBarStyle, .plainText)
 
@@ -281,6 +284,7 @@ final class ThemeIndependenceTests: XCTestCase {
         XCTAssertEqual(CatalogAppearanceKind.active, .ink)
         XCTAssertTrue(CatalogAppearanceKind.active.usesInkLayout)
         XCTAssertEqual(ShelfCoverAppearanceKind.active.headerStyle, .standard)
+        XCTAssertEqual(HomeHeaderAppearanceKind.active.headerStyle, .standard)
         XCTAssertEqual(DiscoverAppearanceKind.active, .yelan)
         XCTAssertEqual(DiscoverAppearanceKind.active.tabBarStyle, .capsule)
     }
@@ -295,6 +299,7 @@ final class ThemeIndependenceTests: XCTestCase {
         XCTAssertEqual(CatalogAppearanceKind.active, .classic)
         XCTAssertEqual(ShelfCoverAppearanceKind.active, .ink)
         XCTAssertEqual(ShelfCoverAppearanceKind.active.headerStyle, .standard)
+        XCTAssertEqual(HomeHeaderAppearanceKind.active.headerStyle, .standard)
         XCTAssertEqual(DiscoverAppearanceKind.active, .classic)
         XCTAssertEqual(ReaderChromeAppearanceKind.active, .ink)
 
@@ -306,6 +311,7 @@ final class ThemeIndependenceTests: XCTestCase {
         XCTAssertTrue(CatalogAppearanceKind.active.usesInkLayout)
         XCTAssertEqual(ShelfCoverAppearanceKind.active, .classic)
         XCTAssertEqual(ShelfCoverAppearanceKind.active.headerStyle, .standard)
+        XCTAssertEqual(HomeHeaderAppearanceKind.active.headerStyle, .standard)
         XCTAssertEqual(DiscoverAppearanceKind.active, .classic)
         XCTAssertEqual(ReaderChromeAppearanceKind.active, .classic)
     }

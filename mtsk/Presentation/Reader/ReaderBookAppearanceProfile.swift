@@ -52,6 +52,23 @@ struct ReaderBookAppearanceProfile: Codable, Equatable, Sendable {
             else { day = newValue }
         }
     }
+
+    /// 白天与夜间共用同一套排版（以白天 `day.layout` 为准），日夜方案仅区分背景配色。
+    var unifiedLayout: ReaderLayoutPreferences {
+        get { day.layout }
+        set {
+            day.layout = newValue
+            night.layout = newValue
+        }
+    }
+
+    /// 将历史方案中可能分叉的夜间排版同步为白天排版，确保昼夜排版统一。
+    func synchronizingLayoutToDay() -> ReaderBookAppearanceProfile {
+        guard night.layout != day.layout else { return self }
+        var copy = self
+        copy.night.layout = copy.day.layout
+        return copy
+    }
 }
 
 struct ReaderBookAppearanceDraft: Identifiable, Sendable {

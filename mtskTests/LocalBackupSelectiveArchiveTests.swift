@@ -407,18 +407,20 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
         XCTAssertEqual(midH.style, .wave)
         XCTAssertEqual(midH.color, .plum)
         XCTAssertEqual(midH.noteText, "本机旧笔记")
-        _ = try await fixture.coordinator.executeRestore(prepared: prepared, selectedItems: [.notes])
-        let fetchedAfterHN = try await fixture.container.bookAnnotationRepository.fetch(bookID: bookID).first
-        let afterHN = try XCTUnwrap(fetchedAfterHN)
-        XCTAssertEqual(afterHN.style, .wave)
-        XCTAssertEqual(afterHN.color, .plum)
-        XCTAssertEqual(afterHN.noteText, "备份新笔记")
 
         // Verify UserDefaults pending state stores only SHA-256 hash, never plaintext noteText.
         let pendingRaw = try XCTUnwrap(fixture.defaults.data(forKey: LocalBackupSettingPartition.annotationFieldPendingKey))
         let pendingText = try XCTUnwrap(String(data: pendingRaw, encoding: .utf8))
         XCTAssertFalse(pendingText.contains("本机旧笔记"))
         XCTAssertFalse(pendingText.contains("备份新笔记"))
+
+        _ = try await fixture.coordinator.executeRestore(prepared: prepared, selectedItems: [.notes])
+        let fetchedAfterHN = try await fixture.container.bookAnnotationRepository.fetch(bookID: bookID).first
+        let afterHN = try XCTUnwrap(fetchedAfterHN)
+        XCTAssertEqual(afterHN.style, .wave)
+        XCTAssertEqual(afterHN.color, .plum)
+        XCTAssertEqual(afterHN.noteText, "备份新笔记")
+        XCTAssertNil(fixture.defaults.data(forKey: LocalBackupSettingPartition.annotationFieldPendingKey))
 
         // Case 2: N -> H on existing record must finish with full T2 state
         try await seedLocalOld()
@@ -748,8 +750,15 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
         let preparedWS = try await fixture.coordinator.inspectRestoreSource(at: wsURL)
         defer { preparedWS.cleanup() }
         XCTAssertEqual(preparedWS.searchHistoryMode, .none)
-        let wsReport = try await fixture.coordinator.executeRestore(prepared: preparedWS, selectedItems: [.searchHistory])
-        XCTAssertEqual(wsReport.outcome, .skipped)
+        XCTAssertFalse(preparedWS.availableIDs.contains(.searchHistory))
+        do {
+            _ = try await fixture.coordinator.executeRestore(prepared: preparedWS, selectedItems: [.searchHistory])
+            XCTFail("Expected emptySelection when whitespace-only searchHistory is omitted from availableIDs")
+        } catch LocalBackupArchiveError.emptySelection {
+            // Expected.
+        } catch {
+            XCTFail("Unexpected error type: \(error)")
+        }
         XCTAssertEqual(fixture.fetchSearchHistory.execute().map(\.keyword), ["原有搜索词"])
 
         // 4. Corrupt layoutPresets MUST fail at inspectRestoreSource before any write.

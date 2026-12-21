@@ -458,13 +458,13 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         draft.bookProfile.night.layout.fontSize = 28
         try await storeA.saveBookAppearance(draft)
 
-        // Switch book-a to night variant and edit via ReaderLayoutEditSession.
+        // Switch book-a to night mode: typography uses unified day layout (26), scope token drops isDark.
         storeA.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-a", systemIsDark: true))
-        XCTAssertEqual(storeA.currentLayoutEditScopeToken, .book(bookID: "book-a", isDark: true))
-        XCTAssertEqual(storeA.fontSize, 28)
+        XCTAssertEqual(storeA.currentLayoutEditScopeToken, .book(bookID: "book-a"))
+        XCTAssertEqual(storeA.fontSize, 26)
 
         var nightSession = storeA.makeLayoutEditSession()
-        XCTAssertEqual(nightSession.scopeToken, .book(bookID: "book-a", isDark: true))
+        XCTAssertEqual(nightSession.scopeToken, .book(bookID: "book-a"))
         XCTAssertFalse(nightSession.hasUnsavedChanges)
         nightSession.draft.fontSize = 34
         nightSession.draft.footerFontSize = 16
@@ -477,17 +477,17 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         XCTAssertEqual(storeA.footerFontSize, 16)
         XCTAssertEqual(storeA.titleAlignmentRaw, 1)
 
-        // Verify book-a day untouched.
+        // Verify book-a day shares the same unified layout.
         storeA.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-a", systemIsDark: false))
-        XCTAssertEqual(storeA.fontSize, 26)
-        XCTAssertEqual(storeA.footerFontSize, 11)
-        XCTAssertEqual(storeA.titleAlignmentRaw, 0)
+        XCTAssertEqual(storeA.fontSize, 34)
+        XCTAssertEqual(storeA.footerFontSize, 16)
+        XCTAssertEqual(storeA.titleAlignmentRaw, 1)
 
-        // Verify another book (book-b) still uses global night profile, untouched by book-a night.
+        // Verify another book (book-b) still uses global unified layout (day 22), untouched by book-a.
         let storeB = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
         storeB.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-b", systemIsDark: true))
-        XCTAssertEqual(storeB.currentLayoutEditScopeToken, .global(isDark: true))
-        XCTAssertEqual(storeB.fontSize, 24)
+        XCTAssertEqual(storeB.currentLayoutEditScopeToken, .global)
+        XCTAssertEqual(storeB.fontSize, 22)
         XCTAssertEqual(storeB.footerFontSize, 11)
 
         // Verify standard defaults untouched.
@@ -503,8 +503,8 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
 
         XCTAssertEqual(defaults.object(forKey: "tr_fontSize") as? Double, 21)
         XCTAssertEqual(defaults.object(forKey: "reader.line.spacing") as? Double, 12)
-        // Book-a day and night overrides remain intact.
-        XCTAssertEqual(storeA.fontSize, 26)
+        // Book-a day and night overrides remain intact and unified.
+        XCTAssertEqual(storeA.fontSize, 34)
         storeA.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-a", systemIsDark: true))
         XCTAssertEqual(storeA.fontSize, 34)
     }
@@ -523,7 +523,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
 
         // Open session on book-a day and mutate draft.
         var session = store.makeLayoutEditSession()
-        XCTAssertEqual(session.scopeToken, .book(bookID: "book-a", isDark: false))
+        XCTAssertEqual(session.scopeToken, .book(bookID: "book-a"))
         session.draft.fontSize = 40
         session.draft.lineSpacing = 18
         XCTAssertTrue(session.hasUnsavedChanges)
@@ -531,21 +531,20 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
         // Cancel semantics: discarding without committing leaves persisted preferences unchanged.
         XCTAssertEqual(store.fontSize, 26)
 
-        // Scope mismatch guard (day -> night while session is open): commit throws & mutates nothing.
-        store.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-a", systemIsDark: true))
-        XCTAssertThrowsError(try store.commitLayoutEditSession(session))
-        XCTAssertEqual(store.fontSize, 28)
-
-        store.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-a", systemIsDark: false))
-        XCTAssertEqual(store.fontSize, 26)
-
         // Scope mismatch guard (book-a -> book-b while session is open): commit throws & mutates nothing.
         store.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-b", systemIsDark: false))
         XCTAssertThrowsError(try store.commitLayoutEditSession(session))
         XCTAssertEqual(store.fontSize, 20)
 
+        // Switching book-a from day to night keeps the same unified layout scope and applies to both.
+        store.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-a", systemIsDark: true))
+        XCTAssertNoThrow(try store.commitLayoutEditSession(session))
+        XCTAssertEqual(store.fontSize, 40)
+        XCTAssertEqual(store.lineSpacing, 18)
+
         store.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-a", systemIsDark: false))
-        XCTAssertEqual(store.fontSize, 26)
+        XCTAssertEqual(store.fontSize, 40)
+        XCTAssertEqual(store.lineSpacing, 18)
     }
 
     // MARK: - 3. Built-in & Custom Preset Library Lifecycle

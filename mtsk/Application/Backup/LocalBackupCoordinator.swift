@@ -405,7 +405,7 @@ final class LocalBackupCoordinator {
         } else if case .failure(let error) = localBooksResult {
             appendFailure(.readingProgress, error)
         } else {
-            let online = ((try? progressResult.get()) ?? []).filter { !$0.chapterURL.isEmpty || $0.offset > 0 || $0.locator != nil }.count
+            let online = ((try? progressResult.get()) ?? []).filter(LocalBackupRestorePlanBuilder.hasMeaningfulReadingProgress).count
             let comic = ((try? comicsResult.get()) ?? []).count
             let local = ((try? localBooksResult.get()) ?? []).filter { $0.lastReadAt != nil || $0.chapterIndex > 0 || $0.progression > 0 }.count
             appendCount(.readingProgress, count: online + comic + local, unit: String(localized: "条"), emptyReason: String(localized: "暂无阅读进度"))
@@ -706,7 +706,7 @@ final class LocalBackupCoordinator {
 
         if selectedItems.contains(.readingProgress) {
             let online = allProgress.compactMap { entry -> BackupOnlineProgressRecord? in
-                guard !entry.chapterURL.isEmpty || entry.offset > 0 || entry.locator != nil else { return nil }
+                guard LocalBackupRestorePlanBuilder.hasMeaningfulReadingProgress(entry) else { return nil }
                 return BackupOnlineProgressRecord(
                     bookID: entry.bookID,
                     bookTitle: entry.bookTitle,
