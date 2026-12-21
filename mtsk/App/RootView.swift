@@ -1215,10 +1215,10 @@ struct RootView: View {
     private func homeHeader(menuWidth: CGFloat, screenWidth: CGFloat) -> some View {
         let metrics = RootHomeHeaderMetrics(screenWidth: screenWidth)
 
-        if HomeHeaderAppearanceKind.active.headerStyle == .dengxia {
-            dengxiaHomeHeader(metrics: metrics, menuWidth: menuWidth)
-        } else if homeMode == .discover {
+        if homeMode == .discover {
             discoverHomeHeader(metrics: metrics)
+        } else if HomeHeaderAppearanceKind.active.headerStyle == .dengxia {
+            dengxiaHomeHeader(metrics: metrics, menuWidth: menuWidth)
         } else {
             ZStack {
                 AppSegmentedControl(
