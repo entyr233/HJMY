@@ -285,10 +285,25 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
         ch.isLetter || ch.isNumber || ch == "_" || ch == "$"
     }
 
-    /// 模板插值与普通表达式共享作用域，字符串正文和注释不参与音色判断。
+    /// 模板插值与普通表达式共享作用域，字符串正文和注释不参与音色判断；支持显式 `globalThis` 读取，排除普通对象属性。
     private static func scriptReferencesRuntimeVoice(_ script: String) -> Bool {
-        struct Token { let text: String; let isIdentifier: Bool }
-        struct ScopeFrame { let isFunction: Bool; var shadowsVoice: Bool; let isObjectLiteral: Bool }
+        struct Token {
+            let text: String
+            let isIdentifier: Bool
+            let stringLiteral: String?
+
+            init(text: String, isIdentifier: Bool, stringLiteral: String? = nil) {
+                self.text = text
+                self.isIdentifier = isIdentifier
+                self.stringLiteral = stringLiteral
+            }
+        }
+        struct ScopeFrame {
+            let isFunction: Bool
+            var shadowsVoice: Bool
+            var shadowsGlobalThis: Bool
+            let isObjectLiteral: Bool
+        }
 
         let chars = Array(script)
         let end = chars.count
@@ -340,11 +355,18 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
             }
             if ch == "'" || ch == "\"" {
                 let q = ch; i += 1
+                var literalChars: [Character] = []
                 while i < end {
-                    if chars[i] == "\\" { i += 2; continue }
+                    if chars[i] == "\\" {
+                        if i + 1 < end { literalChars.append(chars[i + 1]) }
+                        i += 2
+                        continue
+                    }
                     if chars[i] == q { i += 1; break }
+                    literalChars.append(chars[i])
                     i += 1
                 }
+                tokens.append(Token(text: "\"\"", isIdentifier: false, stringLiteral: String(literalChars)))
                 continue
             }
             if isJSIdentifierStart(ch) {
@@ -357,8 +379,8 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
             }
         }
 
-        var scopes: [ScopeFrame] = [ScopeFrame(isFunction: true, shadowsVoice: false, isObjectLiteral: false)]
-        var pendingFuncShadow: Bool?
+        var scopes: [ScopeFrame] = [ScopeFrame(isFunction: true, shadowsVoice: false, shadowsGlobalThis: false, isObjectLiteral: false)]
+        var pendingFuncShadow: (voice: Bool, globalThis: Bool)?
         var varKind: String?
         var varDeclDepth = 0
         var expectBinding = false
@@ -377,15 +399,53 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
             }
         }
 
-        func markVarShadow(hoistToFunction: Bool) {
-            if hoistToFunction, let fnIdx = scopes.lastIndex(where: { $0.isFunction }) {
-                scopes[fnIdx].shadowsVoice = true
-            } else if !scopes.isEmpty {
-                scopes[scopes.count - 1].shadowsVoice = true
+        func markVarShadow(hoistToFunction: Bool, isGlobalThis: Bool) {
+            let targetIdx = hoistToFunction
+                ? scopes.lastIndex(where: { $0.isFunction })
+                : (scopes.isEmpty ? nil : scopes.count - 1)
+            guard let targetIdx else { return }
+            if isGlobalThis {
+                scopes[targetIdx].shadowsGlobalThis = true
+            } else {
+                scopes[targetIdx].shadowsVoice = true
             }
         }
 
         func isShadowed() -> Bool { scopes.contains(where: { $0.shadowsVoice }) }
+        func isGlobalThisShadowed() -> Bool { scopes.contains(where: { $0.shadowsGlobalThis }) }
+
+        func isExplicitGlobalObject(at ownerIdx: Int) -> Bool {
+            guard ownerIdx >= 0,
+                  !isGlobalThisShadowed(),
+                  tokens[ownerIdx].isIdentifier,
+                  tokens[ownerIdx].text == "globalThis" else {
+                return false
+            }
+            return ownerIdx == 0 || tokens[ownerIdx - 1].text != "."
+        }
+
+        func isSimpleAssignment(after valueEndIdx: Int) -> Bool {
+            let opIdx = valueEndIdx + 1
+            guard opIdx < tokens.count, tokens[opIdx].text == "=" else { return false }
+            return opIdx + 1 >= tokens.count || tokens[opIdx + 1].text != "="
+        }
+
+        func isGlobalVoiceRead(at pos: Int) -> Bool {
+            let token = tokens[pos]
+            if token.isIdentifier, token.text == "voice", pos > 0, tokens[pos - 1].text == "." {
+                let ownerIdx = (pos >= 3 && tokens[pos - 2].text == "?") ? pos - 3 : pos - 2
+                return isExplicitGlobalObject(at: ownerIdx) && !isSimpleAssignment(after: pos)
+            }
+            if token.stringLiteral == "voice",
+               pos > 0, tokens[pos - 1].text == "[",
+               pos + 1 < tokens.count, tokens[pos + 1].text == "]" {
+                let ownerIdx = (pos >= 4 && tokens[pos - 2].text == "." && tokens[pos - 3].text == "?")
+                    ? pos - 4
+                    : pos - 2
+                return isExplicitGlobalObject(at: ownerIdx) && !isSimpleAssignment(after: pos + 1)
+            }
+            return false
+        }
 
         var idx = 0
         while idx < tokens.count {
@@ -398,31 +458,36 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
                 var c = idx + 1
                 if c < tokens.count, tokens[c].isIdentifier { c += 1 }
                 if c < tokens.count, tokens[c].text == "(" {
-                    var pd = 0; var shadows = false
+                    var pd = 0; var shadowsVoice = false; var shadowsGlobalThis = false
                     while c < tokens.count {
                         let pt = tokens[c]
                         if pt.text == "(" { pd += 1 }
                         else if pt.text == ")" { pd -= 1; if pd == 0 { break } }
-                        else if pd == 1, pt.isIdentifier, pt.text == "voice" { shadows = true }
+                        else if pd == 1, pt.isIdentifier {
+                            if pt.text == "voice" { shadowsVoice = true }
+                            else if pt.text == "globalThis" { shadowsGlobalThis = true }
+                        }
                         c += 1
                     }
-                    pendingFuncShadow = shadows
+                    pendingFuncShadow = (shadowsVoice, shadowsGlobalThis)
                     idx = c + 1
                     continue
                 }
             }
 
             if let arrow = arrowAt[idx] {
-                let shadows = tokens[idx..<arrow].contains { $0.text == "voice" }
+                let shadowsVoice = tokens[idx..<arrow].contains { $0.isIdentifier && $0.text == "voice" }
+                let shadowsGlobalThis = tokens[idx..<arrow].contains { $0.isIdentifier && $0.text == "globalThis" }
                 idx = arrow + 1
                 if idx < tokens.count, tokens[idx].text == "{" {
-                    pendingFuncShadow = shadows
-                } else if shadows {
-                    // 表达式体结束后仍须检查外部变量。
+                    pendingFuncShadow = (shadowsVoice, shadowsGlobalThis)
+                } else if shadowsVoice || shadowsGlobalThis {
+                    // 表达式体结束后仍须检查外部变量；若仅遮蔽 voice，仍需识别体内的 globalThis.voice。
                     var depth = 0
                     while idx < tokens.count {
                         let text = tokens[idx].text
                         if depth == 0, [",", ";", ")", "]", "}"].contains(text) { break }
+                        if !shadowsGlobalThis, isGlobalVoiceRead(at: idx) { return true }
                         if ["(", "[", "{"].contains(text) { depth += 1 }
                         if [")", "]", "}"].contains(text) { depth -= 1 }
                         idx += 1
@@ -434,7 +499,12 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
             if tok.text == "{" {
                 let isFn = pendingFuncShadow != nil
                 let isObj = !isFn && (prev == nil || ["=", "(", ",", ":", "?", "return", "["].contains(prev?.text ?? ""))
-                scopes.append(ScopeFrame(isFunction: isFn, shadowsVoice: pendingFuncShadow ?? false, isObjectLiteral: isObj))
+                scopes.append(ScopeFrame(
+                    isFunction: isFn,
+                    shadowsVoice: pendingFuncShadow?.voice ?? false,
+                    shadowsGlobalThis: pendingFuncShadow?.globalThis ?? false,
+                    isObjectLiteral: isObj
+                ))
                 pendingFuncShadow = nil
                 idx += 1
                 continue
@@ -445,7 +515,7 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
                 idx += 1
                 continue
             }
-            if tok.text == "?" { ternaryDepth += 1 }
+            if tok.text == "?", next?.text != ".", next?.text != "?" { ternaryDepth += 1 }
             else if tok.text == ":", ternaryDepth > 0, !(scopes.last?.isObjectLiteral == true && next != nil) { ternaryDepth -= 1 }
 
             if tok.isIdentifier, ["var", "let", "const"].contains(tok.text), prev?.text != "." {
@@ -465,7 +535,8 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
                     if tok.text == ";" { varKind = nil; expectBinding = false; idx += 1; continue }
                     if tok.text == "," { expectBinding = true; idx += 1; continue }
                     if expectBinding, tok.isIdentifier {
-                        if tok.text == "voice" { markVarShadow(hoistToFunction: kind == "var") }
+                        if tok.text == "voice" { markVarShadow(hoistToFunction: kind == "var", isGlobalThis: false) }
+                        else if tok.text == "globalThis" { markVarShadow(hoistToFunction: kind == "var", isGlobalThis: true) }
                         expectBinding = false
                         idx += 1
                         continue
@@ -473,6 +544,9 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
                 }
             }
 
+            if isGlobalVoiceRead(at: idx) {
+                return true
+            }
             if tok.isIdentifier, tok.text == "voice", !isShadowed() {
                 let isProp = (prev?.text == ".")
                 let isKey = (next?.text == ":" && scopes.last?.isObjectLiteral == true && ternaryDepth == 0)

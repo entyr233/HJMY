@@ -421,4 +421,82 @@ struct HTTPTTSVoiceSelectionTests {
             #expect(!rule.supportsVoiceSelection)
         }
     }
+
+    @Test func globalThisVoiceReadEnablesVoiceSelectionWhilePlainObjectPropertyDoesNot() async throws {
+        let voices = [
+            TTSVoiceOption(id: "voiceA", name: "晓晓"),
+            TTSVoiceOption(id: "voiceB", name: "云健")
+        ]
+        let credentials = InMemoryCredentialStore()
+
+        // Positive: explicit globalThis binding reads enable voice selection and expose voice list.
+        let globalThisRule = LegadoHTTPTTSRule(
+            id: 410,
+            name: "GlobalThisVoice",
+            url: #"@js:"https://tts.example.test/synth?voice=" + encodeURIComponent(globalThis.voice) + "&text=" + encodeURIComponent(speakText)"#
+        )
+        #expect(globalThisRule.supportsVoiceSelection)
+
+        let globalThisConfig = TTSVoicePackConfig(
+            origin: .legadoHTTPTTS,
+            httpRule: globalThisRule,
+            availableVoices: voices
+        )
+        #expect(globalThisConfig.supportsVoiceSelection)
+        let globalThisProfile = TTSProviderProfile(
+            name: "GlobalThisVoice",
+            kind: .httpTTS,
+            endpoint: "https://tts.example.test",
+            voice: "voiceA",
+            voicePackConfig: globalThisConfig
+        )
+        let globalThisProvider = HTTPTTSProvider(profile: globalThisProfile, secureStore: credentials)
+        #expect(globalThisProvider.capabilities.supportsVoiceList)
+        #expect(try await globalThisProvider.voices().map(\.id) == ["voiceA", "voiceB"])
+
+        for script in [
+            #""https://tts.example.test/synth?voice=" + encodeURIComponent(globalThis?.voice || "fallback")"#,
+            #""https://tts.example.test/synth?voice=" + encodeURIComponent(globalThis["voice"])"#,
+            #"var voice = globalThis.voice || "fallback"; "https://tts.example.test/synth?voice=" + voice"#,
+            #"var pick = (voice) => globalThis.voice; "https://tts.example.test/synth?voice=" + pick("fixed")"#
+        ] {
+            let rule = LegadoHTTPTTSRule(id: 411, name: "GlobalVariant", url: "@js:" + script)
+            #expect(rule.supportsVoiceSelection)
+        }
+
+        // Negative control: plain object property reads, nested globalThis property, shadowed globalThis, and pure writes remain fixed.
+        let plainObjectRule = LegadoHTTPTTSRule(
+            id: 412,
+            name: "PlainObjectVoice",
+            url: #"@js:var obj = { voice: "fixed" }; "https://tts.example.test/synth?voice=" + encodeURIComponent(obj.voice) + "&text=" + encodeURIComponent(speakText)"#
+        )
+        #expect(!plainObjectRule.supportsVoiceSelection)
+
+        let plainObjectConfig = TTSVoicePackConfig(
+            origin: .legadoHTTPTTS,
+            httpRule: plainObjectRule,
+            availableVoices: voices
+        )
+        #expect(!plainObjectConfig.supportsVoiceSelection)
+        let plainObjectProfile = TTSProviderProfile(
+            name: "PlainObjectVoice",
+            kind: .httpTTS,
+            endpoint: "https://tts.example.test",
+            voice: "voiceA",
+            voicePackConfig: plainObjectConfig
+        )
+        let plainObjectProvider = HTTPTTSProvider(profile: plainObjectProfile, secureStore: credentials)
+        #expect(!plainObjectProvider.capabilities.supportsVoiceList)
+        #expect(try await plainObjectProvider.voices().isEmpty)
+
+        for script in [
+            #"var obj = { globalThis: { voice: "fixed" } }; "https://tts.example.test/synth?voice=" + encodeURIComponent(obj.globalThis.voice)"#,
+            #"var globalThis = { voice: "fixed" }; "https://tts.example.test/synth?voice=" + encodeURIComponent(globalThis.voice)"#,
+            #"var obj = { voice: "fixed" }; "https://tts.example.test/synth?voice=" + encodeURIComponent(obj["voice"])"#,
+            #"globalThis.voice = "fixed"; "https://tts.example.test/synth?text=" + encodeURIComponent(speakText)"#
+        ] {
+            let rule = LegadoHTTPTTSRule(id: 413, name: "NonGlobalControl", url: "@js:" + script)
+            #expect(!rule.supportsVoiceSelection)
+        }
+    }
 }
