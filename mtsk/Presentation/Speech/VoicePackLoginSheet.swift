@@ -11,6 +11,8 @@ struct VoicePackLoginSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let profile: TTSProviderProfile
+    let service: LegadoAccessActionService
+    @State private var actionURL: URL?
     @State private var fieldValues: [String: String] = [:]
     @State private var isExecuting = false
     @State private var feedbackMessage: String?
@@ -20,7 +22,7 @@ struct VoicePackLoginSheet: View {
         profile.voicePackConfig?.httpRule
     }
 
-    private var fields: [LegadoLoginUIField] {
+    private var fields: [LegadoLoginUIRow] {
         rule?.parseLoginUIFields() ?? []
     }
 
@@ -61,11 +63,15 @@ struct VoicePackLoginSheet: View {
                 if !fields.isEmpty {
                     Section {
                         ForEach(fields) { field in
-                            if field.isButton {
-                                Button(field.name) {
-                                    submitLogin()
+                            let kind = field.type.lowercased()
+                            if kind == "button" {
+                                Button(field.name) { submitLogin(field) }
+                            } else if ["select", "toggle"].contains(kind), !field.chars.isEmpty {
+                                Picker(field.name, selection: selection(for: field)) {
+                                    ForEach(field.chars, id: \.self) { Text($0).tag($0) }
                                 }
-                            } else if field.isPassword {
+                                .pickerStyle(.menu)
+                            } else if kind == "password" {
                                 SecureField(field.name, text: binding(for: field.name))
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
@@ -98,6 +104,9 @@ struct VoicePackLoginSheet: View {
                     }
                 }
 
+                if let actionURL {
+                    Link("打开操作返回的网页", destination: actionURL)
+                }
                 if let feedbackMessage {
                     Section {
                         Text(feedbackMessage)
@@ -127,6 +136,7 @@ struct VoicePackLoginSheet: View {
                     .disabled(isExecuting)
                 }
             }
+            .disabled(isExecuting)
             .navigationTitle("语音包登录配置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -146,45 +156,55 @@ struct VoicePackLoginSheet: View {
         )
     }
 
-    private func loadExistingLoginInfo() {
-        let raw = profile.loadCredential("loginInfo")
-        guard !raw.isEmpty,
-              let data = raw.data(using: .utf8),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
-            return
-        }
-        fieldValues = dict
+    private func selection(for row: LegadoLoginUIRow) -> Binding<String> {
+        Binding(get: { fieldValues[row.name] ?? "" }, set: { value in
+            guard fieldValues[row.name] != value else { return }
+            fieldValues[row.name] = value
+            if trimmedNonEmptyString(row.action) != nil { submitLogin(row) }
+        })
     }
 
-    private func submitLogin() {
+    private func loadExistingLoginInfo() {
+        let stored = try? JSONDecoder().decode([String: String].self, from: Data(profile.loadCredential("loginInfo").utf8))
+        let rows = fields
+        fieldValues = LegadoLoginUIRow.valuesApplyingDefaults(rows: rows, stored: stored ?? [:])
+        for row in rows where ["select", "toggle"].contains(row.type.lowercased()) && fieldValues[row.name] == nil {
+            fieldValues[row.name] = row.chars.first
+        }
+    }
+
+    private func submitLogin(_ row: LegadoLoginUIRow? = nil) {
+        guard !isExecuting else { return }
         isExecuting = true
+        actionURL = nil
         feedbackMessage = nil
         isError = false
-
-        let capturedProfile = profile
         let values = fieldValues
-        Task {
+        Task { @MainActor in
+            defer { isExecuting = false }
             do {
-                let provider = HTTPTTSProvider(profile: capturedProfile)
-                try await provider.executeLoginAsync(formValues: values)
-                await MainActor.run {
-                    isExecuting = false
-                    isError = false
+                let provider = HTTPTTSProvider(profile: profile)
+                if let row, trimmedNonEmptyString(row.action) != nil {
+                    let before = profile.loadCredential("loginInfo")
+                    let url = try await provider.performFormAction(row, values: values, using: service)
+                    if let url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") { actionURL = url }
+                    if profile.loadCredential("loginInfo") != before { loadExistingLoginInfo() }
+                    feedbackMessage = String(localized: "已执行「\(row.name)」")
+                } else {
+                    try await provider.executeLoginAsync(formValues: values)
                     feedbackMessage = String(localized: "登录信息已安全保存到钥匙串。")
                 }
             } catch {
-                await MainActor.run {
-                    isExecuting = false
-                    isError = true
-                    feedbackMessage = error.localizedDescription
-                }
+                isError = true
+                feedbackMessage = error.localizedDescription
             }
         }
     }
 
     private func clearSavedCredentials() {
         profile.deleteCredentials()
-        fieldValues = [:]
+        actionURL = nil
+        loadExistingLoginInfo()
         isError = false
         feedbackMessage = String(localized: "已清除该语音包的本地登录凭据与 Token。")
     }

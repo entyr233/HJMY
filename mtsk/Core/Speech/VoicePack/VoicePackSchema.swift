@@ -9,27 +9,6 @@
 import CryptoKit
 import Foundation
 
-struct LegadoLoginUIField: Codable, Equatable, Identifiable, Sendable {
-    var id: String { name }
-    let name: String
-    let type: String
-    let action: String?
-
-    init(name: String, type: String = "text", action: String? = nil) {
-        self.name = name
-        self.type = type
-        self.action = action
-    }
-
-    var isPassword: Bool {
-        type.lowercased() == "password"
-    }
-
-    var isButton: Bool {
-        type.lowercased() == "button"
-    }
-}
-
 /// Compatible with Android Legado `HttpTTS` entity.
 struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
     var id: Int64
@@ -178,22 +157,11 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
         return nil
     }
 
-    func parseLoginUIFields() -> [LegadoLoginUIField] {
-        guard let raw = loginUi?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty,
-              let data = raw.data(using: .utf8),
-              let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+    func parseLoginUIFields() -> [LegadoLoginUIRow] {
+        guard let loginUi, let rows = try? JSONDecoder().decode([LegadoLoginUIRow].self, from: Data(loginUi.utf8)) else {
             return []
         }
-        return array.compactMap { item in
-            guard let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !name.isEmpty else {
-                return nil
-            }
-            let type = (item["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "text"
-            let action = item["action"] as? String
-            return LegadoLoginUIField(name: name, type: type, action: action)
-        }
+        return rows.filter { trimmedNonEmptyString($0.name) != nil }
     }
 
     /// True when the rule template/script reads the runtime `voice` variable injected by `HTTPTTSProvider`.

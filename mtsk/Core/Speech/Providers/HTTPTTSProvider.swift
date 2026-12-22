@@ -236,6 +236,20 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
         }
     }
 
+    func performFormAction(_ row: LegadoLoginUIRow, values: [String: String],
+                           using service: LegadoAccessActionService) async throws -> URL? {
+        guard let rule = profile.voicePackConfig?.httpRule else {
+            throw TTSServiceError.unconfigured("缺少语音包规则")
+        }
+        return try await runOffCooperativePool {
+            let source = self.makeLegadoSource(from: rule)
+            self.seedCookieManagerCredentialsIfNeeded(sourceKey: source.bookSourceUrl)
+            let url = try service.performLoginButtonAction(source: source, row: row, values: values)
+            self.syncCookieManagerCredentialsBackToProfileStore(sourceKey: source.bookSourceUrl)
+            return url
+        }
+    }
+
     func executeLoginAsync(formValues: [String: String]) async throws {
         try await runOffCooperativePool {
             try self.executeLogin(formValues: formValues)

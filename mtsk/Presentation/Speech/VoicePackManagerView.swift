@@ -12,6 +12,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct VoicePackManagerView: View {
+    @EnvironmentObject private var container: DependencyContainer
     @ObservedObject var store: TTSProfileStore
     @ObservedObject var importCoordinator: VoicePackImportCoordinator
     @ObservedObject var sessionStore: ReadAloudSessionStore
@@ -181,7 +182,7 @@ struct VoicePackManagerView: View {
     private func applyActionPresentation<Content: View>(to content: Content) -> some View {
         content
             .sheet(item: $loginSheetProfile) { target in
-                VoicePackLoginSheet(profile: target)
+                VoicePackLoginSheet(profile: target, service: container.legadoAccessActionService)
             }
             .sheet(item: $consentPromptProfile, onDismiss: {
                 let action = pendingAfterConsentAction
@@ -358,7 +359,7 @@ struct VoicePackManagerView: View {
                     if pack.kind == .httpTTS, let httpRule = pack.voicePackConfig?.httpRule,
                        (!httpRule.parseLoginUIFields().isEmpty || !(httpRule.loginUrl ?? "").isEmpty) {
                         Button {
-                            loginSheetProfile = pack
+                            withConsent(pack) { loginSheetProfile = $0 }
                         } label: {
                             Label("账号 / 登录凭据", systemImage: "person.badge.key")
                         }
@@ -535,32 +536,26 @@ struct VoicePackManagerView: View {
         return types
     }
 
-    private func activatePack(_ pack: TTSProviderProfile) {
+    private func withConsent(_ pack: TTSProviderProfile, perform: @escaping (TTSProviderProfile) -> Void) {
         requireCustomThirdPartyAccess {
             if pack.kind.isCloudProvider && !consentStore.isGranted(for: pack) {
-                pendingAfterConsentAction = { consented in
-                    store.selectProfile(consented)
-                    statusBanner = String(localized: "已切换到「\(consented.name)」")
-                }
+                pendingAfterConsentAction = perform
                 consentPromptProfile = pack
-                return
+            } else {
+                perform(pack)
             }
-            store.selectProfile(pack)
-            statusBanner = String(localized: "已切换到「\(pack.name)」")
+        }
+    }
+
+    private func activatePack(_ pack: TTSProviderProfile) {
+        withConsent(pack) { selected in
+            store.selectProfile(selected)
+            statusBanner = String(localized: "已切换到「\(selected.name)」")
         }
     }
 
     private func runTestWithConsentGuard(_ pack: TTSProviderProfile) {
-        requireCustomThirdPartyAccess {
-            if pack.kind.isCloudProvider && !consentStore.isGranted(for: pack) {
-                pendingAfterConsentAction = { consented in
-                    runConnectionTest(consented)
-                }
-                consentPromptProfile = pack
-                return
-            }
-            runConnectionTest(pack)
-        }
+        withConsent(pack, perform: runConnectionTest)
     }
 
     private func runConnectionTest(_ pack: TTSProviderProfile) {
