@@ -268,7 +268,7 @@ struct ConfigTransferView: View {
                     }
                     .padding(.horizontal, 24)
                     .padding(.vertical, 20)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                    .appGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
                 .accessibilityElement(children: .combine)
             }

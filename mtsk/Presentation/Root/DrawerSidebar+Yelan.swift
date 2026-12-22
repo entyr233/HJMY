@@ -25,7 +25,9 @@ extension DrawerSidebar {
             .padding(.horizontal, 20).padding(.top, topSpacerHeight).padding(.bottom, 40)
         }
         .accessibilityIdentifier("drawer.menu.scroll")
-        .background(InkPaper.drawerTop.ignoresSafeArea()).ignoresSafeArea()
+        // 抽屉透出液态玻璃质感。
+        .drawerGlassBackground()
+        .ignoresSafeArea()
     }
 
     private func yelanMenuGroup(_ heading: String?, items: [DrawerMenuItem]) -> some View {

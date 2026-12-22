@@ -419,7 +419,19 @@ enum ConfigTransferCatalog {
 
     private static let appearanceSwitches: [ConfigTransferSwitch] = [
         ConfigTransferSwitch("app.skin", .string, "应用皮肤", .appearance),
-        ConfigTransferSwitch("yelan.appearance", .string, "夜阑主题外观", .appearance)
+        ConfigTransferSwitch("yelan.appearance", .string, "夜阑主题外观", .appearance),
+        ConfigTransferSwitch(HomeDockSettings.modeKey, .int, "悬浮导航栏", .appearance,
+                             validator: intIn(0...2)),
+        ConfigTransferSwitch(HomeDockLayout.displayModeKey, .int, "悬浮导航栏显示方式", .appearance,
+                             validator: intIn(0...1)),
+        ConfigTransferSwitch(HomeDockLayout.positionKey, .int, "悬浮导航栏位置", .appearance,
+                             validator: intIn(0...2)),
+        ConfigTransferSwitch(HomeDockLayout.autoShrinkKey, .bool, "悬浮导航栏自动收缩", .appearance),
+        ConfigTransferSwitch(HomeDockLayout.orderKey, .string, "悬浮导航栏按键", .appearance,
+                             validator: { value in
+                                 guard case .string(let raw) = value else { return false }
+                                 return HomeDockLayout.encode(HomeDockLayout.decode(raw)) == raw
+                             })
     ]
 
     // MARK: 备份与同步（不含账号密码）
@@ -443,6 +455,7 @@ enum ConfigTransferCatalog {
 
     private static let interfaceSwitches: [ConfigTransferSwitch] = [
         ConfigTransferSwitch("home.showReadingStatsTab", .bool, "首页显示阅读统计", .interface),
+        ConfigTransferSwitch("home.showReadingProgressCard", .bool, "首页显示阅读进度", .interface),
         ConfigTransferSwitch("sourceCheck.showBanner", .bool, "显示书源检测横幅", .interface),
         ConfigTransferSwitch("discover.displayMode", .string, "发现页展示模式", .interface,
                              validator: stringIn(["followTheme", "list", "curated"])),

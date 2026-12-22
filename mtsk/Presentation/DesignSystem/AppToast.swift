@@ -13,22 +13,26 @@ struct AppToastBanner: View {
             .lineLimit(lineLimit)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background {
-                // 新版 HUD 是毛玻璃上叠半透明墨色（token 里的 hudMaterial，之前没人读）；经典是实色。
-                let shape = RoundedRectangle(cornerRadius: AppRadius.medium, style: .continuous)
-                if AppSkinTokens.active.hudMaterial == .ultraThin {
-                    shape.fill(.ultraThinMaterial).overlay(shape.fill(AppPalette.hudBackground))
-                } else {
-                    shape.fill(AppPalette.hudBackground)
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: AppRadius.medium, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: AppRadius.medium, style: .continuous)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
-            )
-            .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 4)
+            .modifier(AppToastBackdrop())
             .appAnnounces(message)
+    }
+}
+
+/// Toast 底：新版（hudMaterial == .ultraThin）统一走 appGlass，叠主题墨色；经典保持实色。
+private struct AppToastBackdrop: ViewModifier {
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: AppRadius.medium, style: .continuous)
+        if AppSkinTokens.active.hudMaterial == .ultraThin {
+            content.appGlass(
+                in: shape,
+                tint: AppPalette.hudBackground,
+                fallback: AppPalette.hudBackground,
+                opaqueFallback: AppPalette.hudBackground,
+                tintOpacity: 0.6
+            )
+        } else {
+            content.background(shape.fill(AppPalette.hudBackground))
+        }
     }
 }
 

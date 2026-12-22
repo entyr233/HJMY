@@ -49,7 +49,7 @@ struct ReaderAutoReadControls: View {
             }
             .foregroundStyle(.primary)
             .padding(.horizontal, 4)
-            .background(.regularMaterial, in: Capsule())
+            .appGlass(in: Capsule())
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("reader.autoRead.controls")
         }

@@ -119,16 +119,23 @@ struct LegadoLoginUIRow: Decodable, Hashable, Identifiable, Sendable {
         self.type = decodedType.isBlank ? "text" : decodedType
         self.action = try container.decodeIfPresent(String.self, forKey: .action)
         self.style = try container.decodeIfPresent(LegadoLoginUIStyle.self, forKey: .style)
-        if let text = try? container.decodeIfPresent(String.self, forKey: .defaultValue) {
-            self.defaultValue = text
-        } else if let number = try? container.decodeIfPresent(Double.self, forKey: .defaultValue) {
-            self.defaultValue = number == number.rounded() ? String(Int(number)) : String(number)
-        } else if let flag = try? container.decodeIfPresent(Bool.self, forKey: .defaultValue) {
-            self.defaultValue = flag ? "true" : "false"
-        } else {
-            self.defaultValue = nil
+        self.defaultValue = (try? container.decodeIfPresent(SourceScalar.self, forKey: .defaultValue))
+            .flatMap(Self.optionText)
+        self.chars = ((try? container.decodeIfPresent([SourceScalar].self, forKey: .chars)) ?? [])
+            .compactMap(Self.optionText)
+    }
+
+    private static func optionText(_ scalar: SourceScalar) -> String? {
+        switch scalar {
+        case .string, .int, .double, .bool: return scalar.stringValue
+        case .array, .object, .null: return nil
         }
-        self.chars = ((try? container.decodeIfPresent([String].self, forKey: .chars)) ?? nil) ?? []
+    }
+
+    var isButton: Bool { type.lowercased() == "button" }
+
+    var isSelect: Bool {
+        ["select", "toggle"].contains(type.lowercased()) && !chars.isEmpty
     }
 
     /// 输入类行（非按钮 / 占位说明）才有可编辑的值。

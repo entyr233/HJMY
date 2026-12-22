@@ -41,6 +41,7 @@ final class ReaderPageTurnUITests: XCTestCase {
         let data = try JSONSerialization.data(withJSONObject: layout)
         app.launchArguments = ["-ui-testing", "-ui-test-reading-fixture", "-ui-test-collection-fixture",
                                "-app.skin", "refined", "-app.theme", "builtin.refined",
+                               "-ui.homeDock.mode.v2", "1",
                                "-discover.displayMode", "curated"]
         if longChapters { app.launchArguments.append("-ui-test-long-reader-pages") }
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "mtsk-reading-flow-\(UUID().uuidString).sqlite"
@@ -54,8 +55,13 @@ final class ReaderPageTurnUITests: XCTestCase {
             await MainActor.run { app.terminate() }
         }
 
-        let picker = app.descendants(matching: .any)["home.mode.picker"].firstMatch
-        let discover = picker.buttons["发现"]
+        let discover: XCUIElement
+        if #available(iOS 26.0, *) {
+            discover = app.buttons["home.dock.discover"].firstMatch
+        } else {
+            let picker = app.descendants(matching: .any)["home.mode.picker"].firstMatch
+            discover = picker.buttons["发现"]
+        }
         XCTAssertTrue(discover.waitForExistence(timeout: 10))
         discover.tap()
         XCTAssertTrue(app.buttons["discover.source.c15-reading-flow"].waitForExistence(timeout: 10))

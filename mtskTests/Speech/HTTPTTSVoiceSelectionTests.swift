@@ -487,7 +487,9 @@ struct HTTPTTSVoiceSelectionTests {
         )
         let plainObjectProvider = HTTPTTSProvider(profile: plainObjectProfile, secureStore: credentials)
         #expect(!plainObjectProvider.capabilities.supportsVoiceList)
-        #expect(try await plainObjectProvider.voices().isEmpty)
+        let fixedVoices = try await plainObjectProvider.voices()
+        #expect(fixedVoices.count == 1)
+        #expect(fixedVoices.first?.name == plainObjectProfile.name)
 
         for script in [
             #"var obj = { globalThis: { voice: "fixed" } }; "https://tts.example.test/synth?voice=" + encodeURIComponent(obj.globalThis.voice)"#,

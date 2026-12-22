@@ -60,7 +60,7 @@ struct LocalTXTChapterEditor: View {
                 }
             }
             .disabled(busy)
-            .overlay { if busy { ProgressView("正在处理…").padding().background(.regularMaterial).cornerRadius(12) } }
+            .overlay { if busy { ProgressView("正在处理…").padding().appGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous)) } }
             .navigationTitle("重新识别目录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(busy) } }

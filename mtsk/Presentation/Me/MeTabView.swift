@@ -157,7 +157,7 @@ struct MeTabView: View {
         .sheet(isPresented: $showsDictionaryRules) { ReaderDictionaryRulesView() }
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
-        .hidesNavigationBarCompat(false)
+        .immersiveNavigationBarCompat()
         .task {
             await viewModel.loadSummary()
         }
@@ -258,7 +258,7 @@ struct MeTabView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .hidesNavigationBarCompat(false)
+        .immersiveNavigationBarCompat()
     }
 }
 
@@ -1794,6 +1794,9 @@ private struct AppearanceSettingsSection: View {
     @ObservedObject var store: AppSkinStore
     let premiumGate: PremiumGate
     @AppStorage(AppHaptics.userDefaultsKey) private var hapticsEnabled = true
+    @AppStorage(HomeDockSettings.modeKey) private var homeDockModeRaw = HomeDockSettings.defaultMode.rawValue
+    @AppStorage(HomeDockLayout.orderKey) private var dockOrderRaw = HomeDockLayout.defaultOrderRaw
+    @AppStorage(HomeDockLayout.displayModeKey) private var dockDisplayModeRaw = HomeDockDisplayMode.iconAndText.rawValue
     @State private var isSwitching = false
     @State private var switchTask: Task<Void, Never>?
     @State private var applyError: String?
@@ -1812,6 +1815,13 @@ private struct AppearanceSettingsSection: View {
     }
 
     private var currentTitle: String { store.theme.title }
+
+    /// 设置页入口右侧摘要，例如「5 个 · 图标 + 文字」。
+    private var dockSummaryText: String {
+        let count = HomeDockLayout.decode(dockOrderRaw).count
+        let mode = HomeDockDisplayMode(rawValue: dockDisplayModeRaw) ?? .iconAndText
+        return "\(count) 个 · \(mode.title)"
+    }
 
     private var brokenThemes: [ThemeLibrary.Entry] { store.installed.filter { !$0.isUsable } }
 
@@ -1908,13 +1918,33 @@ private struct AppearanceSettingsSection: View {
             }
             .accessibilityIdentifier("settings.appIcons")
 
+            Picker("悬浮导航栏", selection: $homeDockModeRaw) {
+                ForEach(HomeDockMode.allCases, id: \.rawValue) { mode in
+                    Text(mode.title).tag(mode.rawValue)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("settings.homeDock.mode")
+
+            NavigationLink {
+                HomeDockSettingsView()
+            } label: {
+                HStack {
+                    Text("悬浮导航栏按键")
+                    Spacer(minLength: 8)
+                    Text(dockSummaryText)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityIdentifier("settings.homeDock.manage")
+
             Toggle("振动反馈", isOn: $hapticsEnabled)
                 .accessibilityIdentifier("settings.haptics.enabled")
         } header: {
             Text("外观与反馈")
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                Text("切换界面风格后会重新加载；关闭振动反馈后，App 内的按键、目录和列表操作均不触发振动。")
+                Text("切换界面风格后会重新加载；关闭振动反馈后，App 内的按键、目录和列表操作均不触发振动。“悬浮导航栏”是顶部沉浸标题 + 底部可收缩悬浮栏的新布局，默认跟随系统（iOS 26+ 开启），玻璃质感按系统版本自动适配、对所有主题生效；开启后若出现显示异常，把这里改回“关闭”即可恢复原样。")
                 if let reason = store.fallbackReason {
                     (Text(Image(systemName: "exclamationmark.triangle.fill")) + Text(" " + reason))
                         .foregroundStyle(.orange)

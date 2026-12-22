@@ -89,8 +89,6 @@ enum InkChrome {
     static var glassTint: Color { palette[.inkChromeGlassTint] }
     /// 凹槽：浅色淡墨 / 深色压暗。
     static var well: Color { palette[.inkChromeWell] }
-    /// 玻璃描边高光。
-    static var rim: Color { palette[.inkChromeRim] }
 }
 
 /// 纸墨阅读器 chrome 的原始取值，只用来构造 `AppSkinPalette` 的基础表。

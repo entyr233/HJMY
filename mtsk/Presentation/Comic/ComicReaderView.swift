@@ -271,10 +271,6 @@ import UIKit
         }
     }
 
-    private func refreshEngineContent() {
-        // 模式切换由 id 重建引擎；章节内容由会话缓冲驱动。
-    }
-
     // MARK: - 工具栏（参考漫画阅读页：深色顶栏导航 + 深色底栏四 tab + 右下进度浮标）
 
     /// chrome 常深色，不跟随系统浅色/深色模式；色板与文字阅读器共享。
@@ -283,17 +279,31 @@ import UIKit
 
     private var topToolbar: some View {
         HStack(spacing: AppSpacing.xSmall) {
-            Button(action: exitReader) {
-                Image("target_back")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 34, height: 34)
-                    .frame(width: 44, height: ReadingChromeStyle.topBarHeight)
-                    .contentShape(Rectangle())
+            if AppSkinLayout.active.readerBars.isInk {
+                // 新版主题顶栏与文字阅读器一致：SF Symbol + 统一按压反馈。
+                Button(action: exitReader) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(ReadingChromeStyle.iconTint)
+                        .frame(width: 44, height: ReadingChromeStyle.topBarHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(InkReaderPressStyle())
+                .accessibilityLabel("返回")
+                .accessibilityIdentifier("comic.back.button")
+            } else {
+                Button(action: exitReader) {
+                    Image("target_back")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: ReadingChromeStyle.topBarHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(ReaderAssetButtonStyle(highlightedAssetName: "target_back_hl", imageSize: 34))
+                .accessibilityLabel("返回")
+                .accessibilityIdentifier("comic.back.button")
             }
-            .buttonStyle(ReaderAssetButtonStyle(highlightedAssetName: "target_back_hl", imageSize: 34))
-            .accessibilityLabel("返回")
-            .accessibilityIdentifier("comic.back.button")
 
             // 香色顶栏只放书名；当前话数在右下进度浮标里。
             Text(bookTitle)
@@ -303,17 +313,30 @@ import UIKit
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityValue(viewModel.currentManifest?.title ?? "")
 
-            Button { isCacheActionPresented = true } label: {
-                Image("target_more")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 34, height: 34)
-                    .frame(width: 44, height: ReadingChromeStyle.topBarHeight)
-                    .contentShape(Rectangle())
+            if AppSkinLayout.active.readerBars.isInk {
+                Button { isCacheActionPresented = true } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(ReadingChromeStyle.iconTint)
+                        .frame(width: 44, height: ReadingChromeStyle.topBarHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(InkReaderPressStyle())
+                .accessibilityLabel("更多")
+                .accessibilityIdentifier("comic.more.button")
+            } else {
+                Button { isCacheActionPresented = true } label: {
+                    Image("target_more")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: ReadingChromeStyle.topBarHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(ReaderAssetButtonStyle(highlightedAssetName: "target_more_hl", imageSize: 34))
+                .accessibilityLabel("更多")
+                .accessibilityIdentifier("comic.more.button")
             }
-            .buttonStyle(ReaderAssetButtonStyle(highlightedAssetName: "target_more_hl", imageSize: 34))
-            .accessibilityLabel("更多")
-            .accessibilityIdentifier("comic.more.button")
         }
         .padding(.horizontal, 6)
         .padding(.leading, viewportSafeAreaInsets.leading)

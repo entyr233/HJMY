@@ -807,6 +807,7 @@ final class ReaderUnifiedTypographyTests: XCTestCase {
 
             // Re-importing the font resolves .apply again without modifying the preset
             let reimported = try await library.importFont(probeURL)
+            defer { try? library.deleteFont(reimported, selectedName: "") }
             XCTAssertEqual(
                 probePreset.font.resolve(appearanceLibrary: library),
                 .apply(fontName: reimported.postScriptName)

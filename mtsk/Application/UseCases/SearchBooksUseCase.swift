@@ -1010,10 +1010,6 @@ struct SourceCheckResult: Codable, Hashable, Identifiable {
         case .skipped, .cancelled: return false
         }
     }
-
-    var resolvedCheckMode: SourceCheckMode {
-        checkMode ?? .full
-    }
 }
 
 struct SourceCheckOptions: Codable, Hashable, Sendable {
@@ -1297,6 +1293,10 @@ struct SourceCheckService {
                     failureGroups.append("搜索失效")
                     collector.report(stage: "search", outcome: .fail, message: "搜索结果为空")
                 }
+            } else if firstDiscoveryAction(in: source)?.canRun == true {
+                // 发现专用源：没有搜索规则但有可用发现入口，属于健康源。
+                // 搜索阶段按跳过处理，不写失败组，避免全量检测+自动禁用时误伤。
+                collector.report(stage: "search", outcome: .skipped, message: "无搜索规则，走发现入口")
             } else {
                 failureGroups.append("搜索链接规则为空")
                 collector.report(stage: "search", outcome: .fail, message: "搜索链接规则为空")
@@ -1374,8 +1374,8 @@ struct SourceCheckService {
             return failureResult(source: source, keyword: keyword, group: "搜索失效", stages: collector.snapshot())
         }
         guard let discoveryAction = firstDiscoveryAction(in: source), discoveryAction.canRun else {
-            collector.report(stage: "discovery", outcome: .fail, message: "搜索链接规则为空")
-            return failureResult(source: source, keyword: keyword, group: "搜索链接规则为空", stages: collector.snapshot())
+            collector.report(stage: "discovery", outcome: .fail, message: "发现规则为空")
+            return failureResult(source: source, keyword: keyword, group: "发现规则为空", stages: collector.snapshot())
         }
         let output = try await runner.runBookWorld(
             source: normalized,

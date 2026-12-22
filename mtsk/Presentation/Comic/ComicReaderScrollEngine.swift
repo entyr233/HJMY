@@ -76,7 +76,17 @@ private final class NativeComicPendingChapterCell: UITableViewCell {
         panel.clipsToBounds = true
         panel.layer.cornerRadius = 5
         contentView.addSubview(panel)
-        let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
+        // 与 SwiftUI 的 AppGlass 对齐：iOS 26 原生玻璃，iOS 18–25 超薄材质，开启「降低透明度」用不透明底。
+        let material: UIView
+        if UIAccessibility.isReduceTransparencyEnabled {
+            let solid = UIView()
+            solid.backgroundColor = .secondarySystemBackground
+            material = solid
+        } else if #available(iOS 26.0, *) {
+            material = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+        } else {
+            material = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
+        }
         material.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         material.frame = panel.bounds
         panel.addSubview(material)

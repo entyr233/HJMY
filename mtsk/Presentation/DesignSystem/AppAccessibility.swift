@@ -31,15 +31,10 @@ extension Color {
 }
 
 private struct AppBlurBackground<S: InsettableShape>: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let shape: S
 
     func body(content: Content) -> some View {
-        if reduceTransparency {
-            content.background(Color(.secondarySystemBackground), in: shape)
-        } else {
-            content.background(.ultraThinMaterial, in: shape)
-        }
+        content.appGlass(in: shape)
     }
 }
 

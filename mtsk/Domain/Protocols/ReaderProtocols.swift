@@ -324,6 +324,9 @@ protocol ComicReadingProgressRepositoryProtocol: Sendable {
     func remove(bookID: String) async throws
 }
 
+/// Removes every record whose lifecycle is owned by a bookshelf entry.
+/// Chapter caches are intentionally excluded because their schema is keyed by
+/// source/chapter URL and the same cached response may be shared by another entry.
 protocol BookshelfRemovalRepositoryProtocol: Sendable {
     func remove(bookID: String) async throws
 }

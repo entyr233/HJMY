@@ -65,7 +65,11 @@ struct SiteManagerReplicaView: View {
                     // 与 totalCount 同一范围（当前搜索 / 启用筛选后的结果），不会出现「共 2 个 · 已启用 169」。
                     enabledCount: snapshot.filteredSources.reduce(0) { $0 + ($1.isEnabled ? 1 : 0) },
                     onBack: { dismiss() },
-                    onImport: { isImportMenuPresented = true },
+                    isImportPresented: $isImportMenuPresented,
+                    onScanQRCode: { dismissImportMenuThen { isQRScannerPresented = true } },
+                    onClipboardImport: { dismissImportMenuThen { importFromClipboard() } },
+                    onURLImport: { dismissImportMenuThen { isURLImportPresented = true } },
+                    onLocalFileImport: { dismissImportMenuThen { isLocalFilePickerPresented = true } },
                     moreMenu: {
                         siteMoreMenuContent(
                             filteredSources: snapshot.filteredSources,
@@ -284,23 +288,6 @@ struct SiteManagerReplicaView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text(disableRedundantMirrorsMessage)
-        }
-        .confirmationDialog("导入书源", isPresented: $isImportMenuPresented, titleVisibility: .visible) {
-            Button("扫码导入书源") {
-                isQRScannerPresented = true
-            }
-            Button("从剪贴板一键导入") {
-                importFromClipboard()
-            }
-            Button("从 URL 导入") {
-                isURLImportPresented = true
-            }
-            Button("从本地文件选择") {
-                isLocalFilePickerPresented = true
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("支持香色 (.xbs) 与阅读 (.json) 书源直链、一键导入链接、二维码扫描或本地文件导入。")
         }
         .sheet(isPresented: $isQRScannerPresented) {
             SourceQRCodeScannerSheet { scannedText in
@@ -1005,6 +992,14 @@ struct SiteManagerReplicaView: View {
             }
         }
         #endif
+    }
+
+    /// 先收起导入浮层，再执行动作（避免 popover 与后续 sheet 同时呈现）。
+    private func dismissImportMenuThen(_ action: @escaping () -> Void) {
+        isImportMenuPresented = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            action()
+        }
     }
 
     private func importFromClipboard() {

@@ -105,9 +105,6 @@ struct DiscoverDengxiaSourceTitleLabel: View {
                 .dengxiaTitle(size: 22, bold: true)
                 .foregroundStyle(InkPaper.ink)
                 .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(InkPaper.inkTertiary)
         }
         .frame(minHeight: 44)
         .contentShape(Rectangle())
@@ -165,6 +162,33 @@ struct DiscoverDengxiaSettingsLabel: View {
             .foregroundStyle(InkPaper.ink)
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
+    }
+}
+
+/// 新界面（悬浮导航栏）里的灯下操作行：书源名与登录已经在滚动顶栏里，
+/// 这里只摆设置与筛选，避免同一条书源名 / 登录入口出现两次。
+struct DiscoverDengxiaTrailingActions<Settings: View, Controls: View>: View {
+    private let settings: Settings
+    private let controls: Controls
+
+    init(
+        @ViewBuilder settings: () -> Settings,
+        @ViewBuilder controls: () -> Controls
+    ) {
+        self.settings = settings()
+        self.controls = controls()
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            settings
+            controls
+        }
+        .foregroundStyle(InkPaper.ink)
+        .padding(.leading, 24)
+        .padding(.trailing, 14)
+        .padding(.top, 2)
     }
 }
 

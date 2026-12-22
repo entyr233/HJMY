@@ -9,7 +9,7 @@ final class DiscoverBookDetailSmokeTests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app = XCUIApplication()
-        app.launchArguments = ["-ui-testing", "-ui-test-reading-fixture", "-ui-test-collection-fixture",
+        app.launchArguments = ["-ui-testing", "-ui.homeDock.mode.v2", "2", "-ui-test-reading-fixture", "-ui-test-collection-fixture",
                                "-app.skin", "refined", "-app.theme", "builtin.refined",
                                "-discover.displayMode", "curated"]
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "mtsk-reading-flow-\(UUID().uuidString).sqlite"
@@ -94,7 +94,7 @@ final class DiscoverThemeDefaultsSmokeTests: XCTestCase {
     @MainActor
     func testRefinedFollowThemeDefaultsToListWithoutModePicker() throws {
         app = XCUIApplication()
-        app.launchArguments = ["-ui-testing", "-ui-test-reading-fixture", "-ui-test-collection-fixture",
+        app.launchArguments = ["-ui-testing", "-ui.homeDock.mode.v2", "2", "-ui-test-reading-fixture", "-ui-test-collection-fixture",
                                "-app.skin", "refined", "-app.theme", "builtin.refined"]
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "mtsk-refined-defaults-\(UUID().uuidString).sqlite"
         app.launchInSimplifiedChinese()
@@ -111,7 +111,7 @@ final class DiscoverThemeDefaultsSmokeTests: XCTestCase {
     @MainActor
     func testDengxiaFollowThemeDefaultsToCuratedWithDiscoverHeader() throws {
         app = XCUIApplication()
-        app.launchArguments = ["-ui-testing", "-ui-test-reading-fixture", "-ui-test-collection-fixture",
+        app.launchArguments = ["-ui-testing", "-ui.homeDock.mode.v2", "2", "-ui-test-reading-fixture", "-ui-test-collection-fixture",
                                "-premium.entryVisible", "NO",
                                "-app.skin", "refined", "-app.theme", "builtin.dengxia"]
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "mtsk-dengxia-defaults-\(UUID().uuidString).sqlite"
@@ -138,7 +138,9 @@ final class DiscoverThemeDefaultsSmokeTests: XCTestCase {
     @MainActor
     func testDengxiaDiscoverHeaderRendersSourceSwitchAndLoginButton() throws {
         app = XCUIApplication()
-        app.launchArguments = ["-ui-testing", "-ui-test-reading-fixture", "-ui-test-discover-login-fixture",
+        continueAfterFailure = false
+        app.launchArguments = ["-ui-testing", "-ui.homeDock.mode.v2", "2", "-ui-test-reading-fixture", "-ui-test-discover-login-fixture",
+                               "-discover.preferredSourceAlias", "c15-reading-flow",
                                "-premium.entryVisible", "NO",
                                "-app.skin", "refined", "-app.theme", "builtin.dengxia"]
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "mtsk-dengxia-discover-header-\(UUID().uuidString).sqlite"

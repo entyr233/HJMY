@@ -68,7 +68,7 @@ struct CloudBackupPage: View {
         .tint(XiangseStyle.accent)
         .navigationTitle("备份与同步")
         .navigationBarTitleDisplayMode(.inline)
-        .hidesNavigationBarCompat(false)
+        .immersiveNavigationBarCompat()
         .onAppear {
             loadCredentialsIfNeeded()
             triggerWebDAVAutoSyncOnceIfNeeded()

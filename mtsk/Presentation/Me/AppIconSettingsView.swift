@@ -137,7 +137,7 @@ struct AppIconSettingsView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .padding(6)
-                                .background(.regularMaterial, in: Circle())
+                                .appGlass(in: Circle())
                                 .padding(4)
                         }
                     }

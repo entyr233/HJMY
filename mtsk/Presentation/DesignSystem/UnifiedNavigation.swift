@@ -174,84 +174,19 @@ struct UnifiedToolButton: View {
     }
 }
 
-// MARK: - 统一导航栏配置
-
-/// 页面导航栏配置
-struct AppNavigationConfig {
-    /// 返回按钮样式
-    var backStyle: AppNavigationBackStyle = .standard
-    /// 返回按钮标题
-    var backTitle: String?
-    /// 返回按钮色调
-    var backTint: Color?
-    /// 是否隐藏导航栏
-    var hidesBar: Bool = false
-    /// 标题显示模式
-    var titleMode: NavigationBarItem.TitleDisplayMode = .inline
-    /// 工具按钮样式
-    var toolButtonStyle: AppNavigationToolButtonStyle = .standard
-    
-    /// 详情页配置 (玻璃圆形)
-    static var detailPage: AppNavigationConfig {
-        AppNavigationConfig(
-            backStyle: .glassmorphic,
-            hidesBar: true,
-            toolButtonStyle: .glassmorphic
-        )
-    }
-    
-    /// 标准页面配置
-    static var standardPage: AppNavigationConfig {
-        AppNavigationConfig(
-            backStyle: .standard,
-            hidesBar: false,
-            titleMode: .inline,
-            toolButtonStyle: .standard
-        )
-    }
-    
-    /// 阅读器配置 (玻璃圆形 + 隐藏栏)
-    static var readerOverlay: AppNavigationConfig {
-        AppNavigationConfig(
-            backStyle: .glassmorphic,
-            hidesBar: true,
-            toolButtonStyle: .glassmorphic
-        )
-    }
-}
-
 // MARK: - 圆形顶栏按钮背景
 
 private struct AppCircularTopBarButtonBackgroundModifier: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let enabled: Bool
     let interactive: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if !enabled {
-            content
-        } else if reduceTransparency {
-            content.background {
-                ZStack {
-                    Color(.secondarySystemBackground)
-                    InkPaper.canvas
-                    InkPaper.surface
-                }
-                .compositingGroup()
-                .clipShape(Circle())
-            }
-        } else if #available(iOS 26.0, *) {
-            content.appGlass(in: Circle(), interactive: interactive)
+        if enabled {
+            // 统一走全 App 的 appGlass：iOS 26 原生玻璃 / iOS 18–25 超薄材质 / 更低与「降低透明度」用纸面实底。
+            content.appGlass(in: Circle(), interactive: interactive, opaqueFallback: InkPaper.surface)
         } else {
-            content.background {
-                Circle()
-                    .fill(InkPaper.surface.opacity(0.6))
-                    .background {
-                        Circle()
-                            .fill(.ultraThinMaterial)
-                    }
-            }
+            content
         }
     }
 }
@@ -264,38 +199,6 @@ extension View {
         modifier(AppCircularTopBarButtonBackgroundModifier(enabled: enabled, interactive: interactive))
     }
 
-    /// 应用统一导航配置
-    func unifiedNavigation(
-        config: AppNavigationConfig,
-        onBack: (() -> Void)? = nil
-    ) -> some View {
-        self.modifier(UnifiedNavigationModifier(config: config, onBack: onBack))
-    }
-}
-
-private struct UnifiedNavigationModifier: ViewModifier {
-    let config: AppNavigationConfig
-    let onBack: (() -> Void)?
-    @Environment(\.dismiss) private var dismiss
-    
-    func body(content: Content) -> some View {
-        content
-            .navigationBarTitleDisplayMode(config.titleMode)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    if let onBack {
-                        UnifiedBackButton(
-                            title: config.backTitle,
-                            style: config.backStyle,
-                            tint: config.backTint,
-                            action: onBack
-                        )
-                    }
-                }
-            }
-            .navigationBarBackButtonHidden(onBack != nil)
-            .hidesNavigationBarCompat(config.hidesBar)
-    }
 }
 
 // MARK: - 兼容性扩展
@@ -309,5 +212,10 @@ extension View {
         } else {
             self.navigationBarHidden(hidden)
         }
+    }
+
+    /// 沉浸式顶栏：隐藏系统导航栏背景，内容延伸到栏下。
+    func immersiveNavigationBarCompat() -> some View {
+        modifier(ImmersiveNavigationModifier())
     }
 }

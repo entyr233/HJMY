@@ -534,25 +534,20 @@ struct ReaderFloatingActionColumn: View {
     }
 }
 
-/// 纸墨：深灰实心圆、白字；灯下：一枚纸色圆片、墨色字、发丝描边，和正文同一张纸。
+/// 正文右侧悬浮圆钮：统一走 appGlass。灯下保留纸面（不透明纸色圆片），其余主题是原生玻璃。
 private struct FloatingCircleFace: ViewModifier {
     let paper: Bool
     func body(content: Content) -> some View {
-        if paper {
-            content
-                .foregroundStyle(InkReader.text)
-                .frame(width: 48, height: 48)
-                .background(Circle().fill(InkReader.glassTint))
-                .overlay(Circle().strokeBorder(InkChrome.rim, lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.08), radius: 8, x: 0, y: 3)
-        } else {
-            content
-                .foregroundStyle(InkReader.text)
-                .frame(width: 52, height: 52)
-                .background(Circle().fill(InkReader.glassTint))
-                .overlay(Circle().strokeBorder(InkChrome.rim, lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 3)
-        }
+        content
+            .foregroundStyle(InkReader.text)
+            .frame(width: paper ? 48 : 52, height: paper ? 48 : 52)
+            .appGlass(
+                in: Circle(),
+                fallback: InkReader.glassTint,
+                interactive: true,
+                opaqueFallback: InkReader.glassTint,
+                forceOpaque: paper
+            )
     }
 }
 

@@ -6,7 +6,7 @@ final class AppLaunchDiscoverSmokeTests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
         app = XCUIApplication()
-        app.launchArguments = ["-ui-testing", "-ui-test-discover-fixture", "-discover.displayMode", "list"]
+        app.launchArguments = ["-ui-testing", "-ui.homeDock.mode.v2", "2", "-ui-test-discover-fixture", "-discover.displayMode", "list"]
         app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "mtsk-discover-\(UUID().uuidString).sqlite"
         app.launchInSimplifiedChinese()
     }

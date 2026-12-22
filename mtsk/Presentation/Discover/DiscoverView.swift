@@ -26,10 +26,16 @@ struct DiscoverView: View {
     @AppStorage(DiscoverDisplayModePreference.discoverModeStorageKey)
     private var discoverDisplayModeRaw = DiscoverDisplayModePreference.followTheme.rawValue
     let bottomSafeAreaInset: CGFloat
+    /// 沉浸式顶部内边距：内容顶到屏幕最上沿后，初始内容靠它让开状态栏 + 透明顶栏。0 = 旧布局。
+    let topContentInset: CGFloat
     let onManageSources: () -> Void
     let onOpenSourceSettings: (String) -> Void
     let onSearch: (String, String?) -> Void
     let onSelectBook: (SearchBookItem) -> Void
+    /// 页面滚动方向回调：true = 手指上滑（Dock 收起），false = 手指下滑（Dock 展开）。
+    let onDockScrollDirection: ((Bool) -> Void)?
+    /// 沉浸式标题栏：放在滚动内容最上方，随内容一起滚走（玻璃开启时由根视图传入）。
+    let scrollHeader: AnyView?
 
     private var accent: Color { appearance.accent }
     /// 筛选区超过这么多行才折叠（香色默认全部展开）。
@@ -38,27 +44,40 @@ struct DiscoverView: View {
     init(
         viewModel: DiscoverViewModel,
         bottomSafeAreaInset: CGFloat,
+        topContentInset: CGFloat = 0,
         onManageSources: @escaping () -> Void,
         onOpenSourceSettings: @escaping (String) -> Void,
         onSearch: @escaping (String, String?) -> Void,
-        onSelectBook: @escaping (SearchBookItem) -> Void
+        onSelectBook: @escaping (SearchBookItem) -> Void,
+        onDockScrollDirection: ((Bool) -> Void)? = nil,
+        scrollHeader: AnyView? = nil
     ) {
         self.viewModel = viewModel
         self.bottomSafeAreaInset = bottomSafeAreaInset
+        self.topContentInset = topContentInset
         self.onManageSources = onManageSources
         self.onOpenSourceSettings = onOpenSourceSettings
         self.onSearch = onSearch
         self.onSelectBook = onSelectBook
+        self.onDockScrollDirection = onDockScrollDirection
+        self.scrollHeader = scrollHeader
     }
 
     var body: some View {
         VStack(spacing: 0) {
             // 图书瀑布流列表与流式分类容器 (可完整原生滑动，绝不锁屏)
             ScrollView {
+                if let scrollHeader {
+                    scrollHeader
+                        .padding(.top, topContentInset)
+                }
                 discoverContent
+                    .padding(.top, scrollHeader == nil ? topContentInset : 0)
                     .padding(.bottom, bottomSafeAreaInset)
             }
-            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(.container, edges: topContentInset > 0 ? Edge.Set([.top, .bottom]) : Edge.Set.bottom)
+            .hideTopScrollEdgeWhenImmersive(topContentInset > 0)
+            .modifier(DockScrollCollapseModifier(onChange: onDockScrollDirection))
             .accessibilityIdentifier("discover.scroll")
             .scrollViewRefreshable {
                 await viewModel.refreshCurrentSource()
@@ -237,27 +256,43 @@ struct DiscoverView: View {
         .padding(.bottom, AppSpacing.large)
     }
 
+    /// 新界面（悬浮导航栏）里，顶栏已经放了「换书源胶囊 + 登录按钮」，
+    /// 灯下的书源行再画一遍就是重复入口，这里只保留设置与筛选。
+    private var embedsInDockHeader: Bool { scrollHeader != nil }
+
     @ViewBuilder
     private var sourceActionBar: some View {
         switch appearance {
         case .dengxia:
-            DiscoverDengxiaSourceRow {
-                discoverSourceSwitchTrigger {
-                    DiscoverDengxiaSourceTitleLabel(title: currentSourceName)
-                }
-            } login: {
-                discoverLoginTrigger { source in
-                    DiscoverDengxiaLoginCapsule {
-                        SourceLoginStatusLabel(source: source, compact: true)
+            if embedsInDockHeader {
+                DiscoverDengxiaTrailingActions {
+                    discoverSettingsTrigger {
+                        DiscoverDengxiaSettingsLabel()
+                    }
+                } controls: {
+                    discoverControlsTrigger { _, activeSummary in
+                        DiscoverDengxiaControlsLabel(activeSummary: activeSummary)
                     }
                 }
-            } settings: {
-                discoverSettingsTrigger {
-                    DiscoverDengxiaSettingsLabel()
-                }
-            } controls: {
-                discoverControlsTrigger { _, activeSummary in
-                    DiscoverDengxiaControlsLabel(activeSummary: activeSummary)
+            } else {
+                DiscoverDengxiaSourceRow {
+                    discoverSourceSwitchTrigger {
+                        DiscoverDengxiaSourceTitleLabel(title: currentSourceName)
+                    }
+                } login: {
+                    discoverLoginTrigger { source in
+                        DiscoverDengxiaLoginCapsule {
+                            SourceLoginStatusLabel(source: source, compact: true)
+                        }
+                    }
+                } settings: {
+                    discoverSettingsTrigger {
+                        DiscoverDengxiaSettingsLabel()
+                    }
+                } controls: {
+                    discoverControlsTrigger { _, activeSummary in
+                        DiscoverDengxiaControlsLabel(activeSummary: activeSummary)
+                    }
                 }
             }
         case .classic, .ink, .yelan:
@@ -352,11 +387,6 @@ struct DiscoverView: View {
             .filter { !$0.isEmpty }
         guard !values.isEmpty else { return nil }
         return values.prefix(3).joined(separator: " · ")
-    }
-
-    /// 入口上显示当前已选条件；没有可摘要的值就只显示「筛选」。
-    private var controlsSummary: String {
-        activeControlsSummary ?? String(localized: "筛选")
     }
 
     /// 书源自带的控件（搜索、刷新、登录、各类下拉）放在底部弹窗里，页面本身只留列表。

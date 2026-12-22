@@ -64,10 +64,15 @@ struct VoicePackLoginSheet: View {
                     Section {
                         ForEach(fields) { field in
                             let kind = field.type.lowercased()
-                            if kind == "button" {
+                            if field.isButton {
                                 Button(field.name) { submitLogin(field) }
-                            } else if ["select", "toggle"].contains(kind), !field.chars.isEmpty {
+                            } else if field.isSelect {
                                 Picker(field.name, selection: selection(for: field)) {
+                                    if let current = fieldValues[field.name],
+                                       !current.isEmpty,
+                                       !field.chars.contains(current) {
+                                        Text(current).tag(current)
+                                    }
                                     ForEach(field.chars, id: \.self) { Text($0).tag($0) }
                                 }
                                 .pickerStyle(.menu)

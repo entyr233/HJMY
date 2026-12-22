@@ -75,9 +75,11 @@ struct SourceDetailView: View {
             .padding(.bottom, AppSpacing.small)
         }
         .background(InkPaper.pageCanvas)
+        // 沉浸式：系统导航栏背景透明，上滑时内容透过栏显示、不再被一条不透明白 bar 截断。
+        // 返回按钮、标题布局保持系统行为，只去掉白底。
         .navigationTitle(viewModel.source.source.sourceName)
         .navigationBarTitleDisplayMode(.inline)
-        .hidesNavigationBarCompat(false)
+        .immersiveNavigationBarCompat()
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 NavigationLink {

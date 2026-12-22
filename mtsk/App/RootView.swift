@@ -118,7 +118,7 @@ private enum QuickGroupMoveTarget: Equatable, Identifiable {
     }
 }
 
-private enum HomeMode: String, CaseIterable, Identifiable {
+enum HomeMode: String, CaseIterable, Identifiable {
     case bookshelf = "书架"
     case discover = "发现"
     case stats = "统计"
@@ -159,8 +159,6 @@ private struct RootHomeHeaderMetrics {
     var textButtonSpacing: CGFloat { isCompactPhone ? 8 : 14 }
     var folderIconSize: CGFloat { isCompactPhone ? 21 : 22 }
     var actionIconSize: CGFloat { isCompactPhone ? 20 : 21 }
-    var backIconSize: CGFloat { isCompactPhone ? 19 : 20 }
-    var textButtonSize: CGFloat { isCompactPhone ? 16 : 17 }
     var discoverTitleSize: CGFloat { isCompactPhone ? 17 : 18 }
     /// 香色首页导航栏：UIKit 标准 44pt，图标贴边 8pt（加 44pt 点击区后视觉边距约 16pt）。
     var bookshelfHorizontalPadding: CGFloat { 8 }
@@ -255,6 +253,56 @@ struct RootView: View {
 
     @State private var homeMode: HomeMode = .bookshelf
     @AppStorage(ReadingStatsHomePreference.key) private var showHomeReadingStats = ReadingStatsHomePreference.defaultValue
+
+    /// 悬浮导航栏（沉浸顶栏 + 底部悬浮导航栏）开关。
+    @AppStorage(HomeDockSettings.modeKey) private var homeDockModeRaw = HomeDockSettings.defaultMode.rawValue
+    /// 悬浮导航栏停靠位置（居左 / 居中 / 居右）。
+    @AppStorage(HomeDockLayout.positionKey) private var dockPositionRaw = HomeDockPosition.center.rawValue
+    /// 滚动时是否自动收缩（设置里可关）。
+    @AppStorage(HomeDockLayout.autoShrinkKey) private var dockAutoShrink = true
+    /// 悬浮导航栏是否收起成加号胶囊：由三个主页面的滚动方向驱动（上滑收起、下滑展开）。
+    @State private var dockShrunk = false
+    private var homeDockEnabled: Bool {
+        HomeDockSettings.isEnabled(mode: HomeDockSettings.mode(fromRaw: homeDockModeRaw))
+    }
+
+    private var dockPosition: HomeDockPosition {
+        HomeDockPosition(rawValue: dockPositionRaw) ?? .center
+    }
+
+    /// 悬浮导航栏容器内的水平对齐。
+    private var dockStackAlignment: HorizontalAlignment {
+        switch dockPosition {
+        case .left: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+
+    /// 悬浮导航栏在整屏里的停靠对齐。
+    private var dockFrameAlignment: Alignment {
+        switch dockPosition {
+        case .left: return .bottomLeading
+        case .center: return .bottom
+        case .right: return .bottomTrailing
+        }
+    }
+
+    /// 三个主页面滚动方向变化：上滑（内容往下看）悬浮导航栏收起成当前页图标，下滑（往回看）展开。
+    private func handleDockScroll(_ scrollingDown: Bool) {
+        guard dockAutoShrink else { return }
+        guard homeDockEnabled, !isBookshelfEditing, drawerOffset < 0.5 else { return }
+        guard dockShrunk != scrollingDown else { return }
+        withAnimation(AppMotion.navigation(reduceMotion: reduceMotion)) {
+            dockShrunk = scrollingDown
+        }
+    }
+
+    /// 只在悬浮导航栏开启时才把滚动方向回调传给子页面，旧界面不挂任何额外监听。
+    private var dockScrollCallback: ((Bool) -> Void)? {
+        guard homeDockEnabled else { return nil }
+        return { scrollingDown in handleDockScroll(scrollingDown) }
+    }
 
     private var visibleHomeModes: [HomeMode] {
         showHomeReadingStats ? [.bookshelf, .discover, .stats] : [.bookshelf, .discover]
@@ -504,7 +552,8 @@ struct RootView: View {
 
                 ZStack(alignment: .leading) {
                     if AppSkinLayout.active.rootDrawer.isInk {
-                        // 新版：纸色打底；抽屉拉出时书架页后退，露出的地方随进度渐变成抽屉的墨色。
+                        // 新版：纸色打底（灯下为山水底）。抽屉本身是液态玻璃，背后保持浅色纸面，
+                        // 不再随抽屉进度压成墨色（否则玻璃采样到深色底，整块抽屉发黑）。
                         ZStack {
                             if HomeHeaderAppearanceKind.active.usesPaperBackdrop {
                                 // 灯下：山水底铺满整屏（含状态栏和底部指示条），书架和发现页本身透明。
@@ -512,10 +561,6 @@ struct RootView: View {
                             } else {
                                 InkPaper.canvas
                             }
-                            LinearGradient(colors: [InkPaper.drawerTop, InkPaper.drawerBottom],
-                                           startPoint: .top, endPoint: .bottom)
-                                .opacity(homeMode == .bookshelf && menuWidth > 0
-                                    ? min(max(drawerOffset / menuWidth, 0), 1) : 0)
                         }
                         .ignoresSafeArea()
                     } else {
@@ -616,7 +661,7 @@ struct RootView: View {
                     } else if initialDestination == .rssSubscriptions {
                         RSSSubscriptionsPage(container: container)
                             .navigationBarTitleDisplayMode(.inline)
-                            .hidesNavigationBarCompat(false)
+                            .immersiveNavigationBarCompat()
                     } else {
                         MeTabView(
                             viewModel: makeMeViewModel(),
@@ -758,6 +803,8 @@ struct RootView: View {
             localLibrary: localBookLibrary
         )
     }
+    // 底部 Dock 的「+」已改用原生 Menu（在 HomeDockView 内锚定按钮弹出），
+    // 不再用居中的 confirmationDialog。
     .alert("本地书籍", isPresented: Binding(get: { localBookLibrary.errorMessage != nil }, set: { if !$0 { localBookLibrary.errorMessage = nil } })) {
         Button("确定", role: .cancel) { localBookLibrary.errorMessage = nil }
     } message: { Text(localBookLibrary.errorMessage ?? "") }
@@ -1057,17 +1104,27 @@ struct RootView: View {
 
     private func homeRootPage(screenSize: CGSize, menuWidth: CGFloat, bottomSafeAreaInset: CGFloat) -> some View {
         let counts = shelfCounts
+        // 新界面 Dock 常驻，给三个子页面多留底部空间，避免最后一行被胶囊盖住。
+        let dockInset: CGFloat = (homeDockEnabled && !isBookshelfEditing) ? 84 : 0
+        // 沉浸式（新界面）：三个主页面内容顶到屏幕最上沿，标题栏随内容滚动——
+        // 不再有固定占位/固定标题遮挡内容，滚下去标题自然滚走，回到顶部再出现（参考的沉浸式）。
+        let immersiveHeader = homeDockEnabled && !isBookshelfEditing
+        let pageTopInset: CGFloat = immersiveHeader ? currentKeyWindowSafeAreaInsets.top : 0
+        let scrollHeader: AnyView? = immersiveHeader ? AnyView(dockHeaderContent(menuWidth: menuWidth)) : nil
         let pageHeight = screenSize.height + bottomSafeAreaInset
         return ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
-                homeHeader(menuWidth: menuWidth, screenWidth: screenSize.width)
+                if !immersiveHeader {
+                    homeHeader(menuWidth: menuWidth, screenWidth: screenSize.width)
+                }
 
                 ZStack {
                     BookshelfHomePane(
                         viewModel: bookshelfViewModel,
                         localLibrary: localBookLibrary,
                         viewportWidth: screenSize.width,
-                        bottomSafeAreaInset: bottomSafeAreaInset,
+                        bottomSafeAreaInset: bottomSafeAreaInset + dockInset,
+                        topContentInset: pageTopInset,
                         displayMode: bookshelfDisplayMode,
                         selectedShelf: selectedShelf,
                         customGroups: customGroups,
@@ -1105,7 +1162,9 @@ struct RootView: View {
                         },
                         onDelete: { item in
                             pendingBookshelfDeletion = item
-                        }
+                        },
+                        onDockScrollDirection: dockScrollCallback,
+                        scrollHeader: scrollHeader
                     )
                     .alert(
                         "从书架删除《\(pendingBookshelfDeletion?.title ?? "")》？",
@@ -1130,11 +1189,14 @@ struct RootView: View {
                     if homeMode == .discover {
                         DiscoverView(
                             viewModel: discoverViewModel,
-                            bottomSafeAreaInset: bottomSafeAreaInset,
+                            bottomSafeAreaInset: bottomSafeAreaInset + dockInset,
+                            topContentInset: pageTopInset,
                             onManageSources: { navigationCoordinator.present(.siteManager) },
                             onOpenSourceSettings: { navigationCoordinator.present(.sourceDetail(alias: $0)) },
                             onSearch: { query, sourceID in presentSearch(query: query, sourceID: sourceID) },
-                            onSelectBook: { discoverDetailBook = $0 }
+                            onSelectBook: { discoverDetailBook = $0 },
+                            onDockScrollDirection: dockScrollCallback,
+                            scrollHeader: scrollHeader
                         )
                     }
 
@@ -1142,7 +1204,10 @@ struct RootView: View {
                         ReadingStatsPage(
                             viewModel: readingStatsViewModel,
                             embedsInHome: true,
-                            bottomSafeAreaInset: bottomSafeAreaInset
+                            bottomSafeAreaInset: bottomSafeAreaInset + dockInset,
+                            topContentInset: pageTopInset,
+                            onDockScrollDirection: dockScrollCallback,
+                            scrollHeader: scrollHeader
                         )
                     }
                 }
@@ -1153,6 +1218,40 @@ struct RootView: View {
                 progress: homeMode == .bookshelf && menuWidth > 0 ? min(max(drawerOffset / menuWidth, 0), 1) : 0
             ))
             .offset(x: homeMode == .bookshelf ? drawerOffset : 0)
+
+            // 全新书架界面：底部 Dock 固定在屏幕底部，不跟随抽屉内容位移。
+            // 抽屉展开、多选编辑态下隐藏，避免与原生选择工具栏重叠。
+            if homeDockEnabled, !isBookshelfEditing, drawerOffset < 0.5 {
+                // 停靠位置跟随设置（居左 / 居中 / 居右）；收缩态缩成加号胶囊时同样按该位置停靠。
+                VStack(alignment: dockStackAlignment) {
+                    Spacer(minLength: 0)
+                    HomeDockView(
+                        mode: $homeMode,
+                        showsStats: showHomeReadingStats,
+                        onSearch: { presentSearch() },
+                        importActions: homeImportActions,
+                        shrunk: $dockShrunk,
+                        availableWidth: screenSize.width - 32
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, bottomSafeAreaInset + 6)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    // 不在这里加 accessibilityIdentifier：外层标识会覆盖 HomeDockView 自己的
+                    // "home.dock"，UI 冒烟测试就再也找不到 Dock 容器。
+                    .onChangeCompat(of: homeMode) { _ in
+                        if dockShrunk { dockShrunk = false }
+                    }
+                    .onChangeCompat(of: dockAutoShrink) { enabled in
+                        // 关掉「滚动时自动收缩」时，若当前正缩着，立刻展开。
+                        if !enabled, dockShrunk { dockShrunk = false }
+                    }
+                    .onChangeCompat(of: homeDockEnabled) { enabled in
+                        if !enabled, dockShrunk { dockShrunk = false }
+                    }
+                }
+                .frame(width: screenSize.width, height: pageHeight, alignment: dockFrameAlignment)
+                .animation(AppMotion.navigation(reduceMotion: reduceMotion), value: isBookshelfEditing)
+            }
 
             if drawerOffset > 0.5, homeMode == .bookshelf {
                 // 参考截图里露出的书架是原色（#FAFAFA），香色抽屉不压暗，只拦截点击用来收起（对标 CWMaskView）。
@@ -1209,6 +1308,88 @@ struct RootView: View {
                 settleDrawer(menuWidth: menuWidth, translation: deltaX, predicted: deltaX)
             }
         }
+    }
+
+    /// 新界面顶栏内容（大标题 + 菜单/搜索按钮），不含背景。
+    /// 直接放在三个主页面的滚动内容最上方，随内容一起滚走（参考的悬浮沉浸式），不压内容。
+    @ViewBuilder
+    private func dockHeaderContent(menuWidth: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            switch homeMode {
+            case .bookshelf:
+                HomeDockHeader(title: String(localized: "书架")) {
+                    toggleDrawer(menuWidth: menuWidth)
+                }
+            case .discover:
+                HomeDockHeader(
+                    title: String(localized: "发现"),
+                    subtitle: nil,
+                    actionIcon: "magnifyingglass",
+                    actionLabel: String(localized: "搜索"),
+                    actionIdentifier: "home.dock.header.search"
+                ) {
+                    presentSearch()
+                }
+                discoverHeaderControls
+            case .stats:
+                HomeDockHeader(
+                    title: String(localized: "home.mode.stats", defaultValue: "统计"),
+                    subtitle: nil,
+                    actionIcon: nil
+                ) {}
+            }
+        }
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .top)
+    }
+
+    /// 新界面发现页的第二行控件：更换书源胶囊 + 登录按钮。
+    /// 和标题一样放在滚动内容顶部随内容滚走，保持沉浸式、不叠固定浮层压住书封。
+    @ViewBuilder
+    private var discoverHeaderControls: some View {
+        HStack(spacing: 8) {
+            Button {
+                discoverViewModel.isSourceSheetPresented = true
+            } label: {
+                HStack(spacing: 6) {
+                    Text(discoverSourceName.replacingOccurrences(of: "🦁", with: ""))
+                        .modifier(InkDiscoverTitleFont())
+                        .foregroundStyle(InkPaper.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 40)
+                .modifier(DiscoverHeaderCapsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(AppPressableButtonStyle())
+            .accessibilityLabel("当前书源\(discoverSourceName)，切换书源")
+            .accessibilityIdentifier(discoverSourceIdentifier)
+
+            Spacer(minLength: 0)
+
+            DiscoverSourceLoginButton(
+                source: discoverViewModel.selectedSource,
+                container: container,
+                viewModel: discoverViewModel,
+                authCoordinator: container.sourceAuthCoordinator
+            ) { source in
+                HStack(spacing: 5) {
+                    Image(systemName: "person.crop.circle")
+                        .font(.system(size: 15, weight: .semibold))
+                    SourceLoginStatusLabel(source: source, compact: true)
+                        .appFont(size: 15, weight: .semibold)
+                }
+                .foregroundStyle(InkPaper.ink)
+                .padding(.horizontal, 14)
+                .frame(height: 40)
+                .modifier(DiscoverHeaderCapsule())
+                .contentShape(Capsule())
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 10)
     }
 
     @ViewBuilder
@@ -1315,9 +1496,6 @@ struct RootView: View {
                         .foregroundStyle(InkPaper.ink)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(InkPaper.inkSecondary)
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 36)
@@ -2339,10 +2517,6 @@ struct RootView: View {
             }
     }
 
-    private func showRootToast(_ message: String) {
-        appState.showToast(message)
-    }
-
     private func loadDiscoverUITestFixture() async {
         let fixture = """
         {
@@ -2857,7 +3031,7 @@ struct RootView: View {
             ReadingStatsPage(
                 viewModel: ReadingStatsViewModel(repository: container.readingStatsRepository)
             )
-            .hidesNavigationBarCompat(false)
+            .immersiveNavigationBarCompat()
         }
     }
 
@@ -3340,6 +3514,8 @@ extension View {
         fullScreenBack: FullScreenBackAction? = nil
     ) -> some View {
         // 栈底页没有可返回的地方，照旧真隐藏：它的安全区会随首页内容自己变，透明栏的高度校正跟不住。
+        // compiler(>=6.2)：scrollEdgeEffectHidden 是 iOS 26 新 API，旧版 Xcode 应急出包时走下面的分支。
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *), hidden, !isNavigationRoot {
             // iOS 26 起栏一隐藏（或藏掉返回键），系统返回手势（边缘与正文左侧）就收不到触摸，左滑返回整页失效。
             // 栏和返回键都留着但看不见：NavigationBackGesture 把栏调成全透明、不接触摸，并把栏占的高度退回给页面。
@@ -3364,6 +3540,21 @@ extension View {
                                           interactiveClose: interactiveClose, fullScreenBack: fullScreenBack)
                 }
         }
+        #else
+        if #available(iOS 17.0, *) {
+            toolbar(hidden ? .hidden : .visible, for: .navigationBar)
+                .background {
+                    navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
+                                          interactiveClose: interactiveClose, fullScreenBack: fullScreenBack)
+                }
+        } else {
+            navigationBarHidden(hidden)
+                .background {
+                    navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
+                                          interactiveClose: interactiveClose, fullScreenBack: fullScreenBack)
+                }
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -3495,6 +3686,17 @@ private struct InkDiscoverTitleFont: ViewModifier {
             content.dengxiaTitle(size: 17, bold: true)
         } else {
             content.appFont(size: 15.5, weight: .semibold)
+        }
+    }
+}
+
+/// 新界面发现页控件的底：灯下顶栏按钮不铺玻璃，用浅色纸面胶囊；其余主题用原生玻璃。
+private struct DiscoverHeaderCapsule: ViewModifier {
+    func body(content: Content) -> some View {
+        if HomeHeaderAppearanceKind.active == .dengxia {
+            content.background(Capsule(style: .continuous).fill(InkPaper.surface.opacity(0.75)))
+        } else {
+            content.appGlass(in: Capsule(style: .continuous))
         }
     }
 }

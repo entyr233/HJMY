@@ -162,6 +162,9 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     @Namespace private var detailZoomNamespace
     let viewportWidth: CGFloat
     let bottomSafeAreaInset: CGFloat
+    /// 沉浸式顶部内边距：内容顶到屏幕最上沿后，初始内容靠它让开状态栏 + 透明顶栏；
+    /// 滚动时内容从状态栏与透明顶栏下方直接穿过。0 = 旧布局（不沉浸）。
+    let topContentInset: CGFloat
     let displayMode: BookshelfDisplayMode
     let selectedShelf: BookshelfShelfSelection
     let customGroups: [BookshelfCustomGroup]
@@ -186,6 +189,10 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     /// 书架不再推阅读页、也不播翻书动画；同样不在书架这里判断 sourceType。
     var opensOutsideNavigation: ((BookshelfItemViewData) -> Bool)? = nil
     let onDelete: (BookshelfItemViewData) -> Void
+    /// 页面滚动方向回调：true = 手指上滑（内容往下看，Dock 收起），false = 手指下滑（Dock 展开）。
+    var onDockScrollDirection: ((Bool) -> Void)? = nil
+    /// 沉浸式标题栏：放在滚动内容最上方，随内容一起滚走（悬浮导航栏开启时由根视图传入）。
+    var scrollHeader: AnyView? = nil
     @State private var pendingRoute: BookshelfSecondaryRoute?
     /// 阅读器里点「换源」：带换源页的详情页挂在阅读器的导航目标里面，叠在阅读器上（书架 → 阅读器 → 详情 → 换源）。
     /// 以前是设 pendingRoute，它和 readingItem 是并列在书架上的两个 isPresented 目标，同时为真时
@@ -275,6 +282,9 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                if let scrollHeader {
+                    scrollHeader
+                }
                 if showsResumeCard, selectedShelf == .primary, !isEditing,
                    let book = ShelfResumeBook.latest(online: filteredBooks, local: filteredLocalBooks,
                                                      lastReading: LastActualReadingStore.shared.latest) {
@@ -330,6 +340,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                 }
             }
             .frame(width: viewportWidth, alignment: .leading)
+            .padding(.top, topContentInset)
             .padding(.bottom, bottomSafeAreaInset)
             .background {
                 BookshelfTopActionsScrollProbe(
@@ -343,7 +354,9 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                 if #unavailable(iOS 16.4) { BookshelfVerticalBounceProbe().allowsHitTesting(false) }
             }
         }
-        .ignoresSafeArea(.container, edges: .bottom)
+        .ignoresSafeArea(.container, edges: topContentInset > 0 ? Edge.Set([.top, .bottom]) : Edge.Set.bottom)
+        .hideTopScrollEdgeWhenImmersive(topContentInset > 0)
+        .modifier(DockScrollCollapseModifier(onChange: onDockScrollDirection))
         .frame(width: viewportWidth)
         .bookshelfVerticalBounce()
         .accessibilityIdentifier("bookshelf.scroll")
@@ -1312,7 +1325,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, AppSpacing.compact)
             .padding(.vertical, 8)
-            .background(.regularMaterial, in: Capsule())
+            .appGlass(in: Capsule())
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("bookshelf.refresh.progress")
     }

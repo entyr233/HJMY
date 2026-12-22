@@ -185,8 +185,6 @@ enum BookDetailAppearanceKind: Equatable {
 
     // MARK: 头部（左封面、右侧标签 / 书名 / 作者）
 
-    var heroAlignment: VerticalAlignment { .bottom }
-
     /// 夜阑的封面是铺开的，不用这里的预设（`yelanHero` 自己按屏宽算）。
     var heroCoverPreset: AppBookCoverPreset {
         switch self {
@@ -204,8 +202,6 @@ enum BookDetailAppearanceKind: Equatable {
     }
     var heroCoverShadowRadius: CGFloat { self == .dengxia ? 10 : 16 }
     var heroCoverShadowY: CGFloat { self == .dengxia ? 6 : 10 }
-
-    var usesPlainHeroTags: Bool { self == .dengxia }
 
     var usesDengxiaTitleStyle: Bool { self == .dengxia }
 
@@ -326,9 +322,6 @@ enum ShelfListAppearanceKind: Equatable {
     /// 列表底透明，透出首页的宣纸（灯下）。
     var hasTransparentBackground: Bool { self == .dengxia }
 
-    /// 「停更」「N 章未读」只留文字，不铺胶囊底（灯下）。
-    var usesPlainTags: Bool { self == .dengxia }
-
     /// 书名使用灯下的系统字体样式。
     var usesDengxiaTitleStyle: Bool { self == .dengxia }
 }
@@ -373,6 +366,9 @@ enum HomeHeaderAppearanceKind: Equatable {
 
     /// 发现页顶栏书源名使用灯下的系统字体样式。
     var usesDengxiaDiscoverTitleStyle: Bool { self == .dengxia }
+
+    /// 沉浸式大标题用宋体（灯下）；其余主题用圆体粗字。
+    var usesSerifHomeTitle: Bool { self == .dengxia }
 }
 
 // MARK: - 阅读器外框 readerChrome（PR-T10）
@@ -396,12 +392,8 @@ enum ReaderChromeAppearanceKind: Equatable {
 
     // MARK: 玻璃底（inkGlass）
 
-    /// 玻璃底不铺系统毛玻璃，是一张几乎不透明的纸（灯下）。
+    /// 玻璃底不铺系统玻璃，是一张几乎不透明的纸（灯下）。
     var usesOpaquePaperGlass: Bool { self == .dengxia }
-    var glassRimWidth: CGFloat { self == .dengxia ? 0.5 : 0.7 }
-    var glassShadowOpacity: Double { self == .dengxia ? 0.07 : 0.14 }
-    var glassShadowRadius: CGFloat { self == .dengxia ? 16 : 20 }
-    var glassShadowY: CGFloat { self == .dengxia ? 6 : 8 }
 
     // MARK: 按压与面板
 
