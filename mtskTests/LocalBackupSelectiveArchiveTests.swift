@@ -617,6 +617,85 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
     }
 
     @MainActor
+    func testColorOnlyRestoreWithoutGlobalAppearancePreservesLegacyVerticalWidgetPositionsAndKeys() async throws {
+        let safeArea = BackupVerticalSafeArea(top: 59, bottom: 34)
+        let sourceFixture = try await makeFixture(deviceClass: .notch, verticalSafeArea: safeArea)
+        defer { sourceFixture.cleanup() }
+
+        // Export a backup containing both readingColors (with globalAppearanceColors) and a distinct currentLayout.
+        var backupLayout = ReaderLayoutPreferences(snapshot: ReaderLayoutSnapshot(), fontName: "", layoutPresetID: "default1")
+        backupLayout.fontSize = 26
+        backupLayout.widgetTitleTop = 2
+        backupLayout.widgetBottom = 3
+        let backupProfile = ReaderBookAppearanceProfile(
+            enabled: true,
+            mode: .system,
+            day: .init(themeIndex: 4, layout: backupLayout),
+            night: .init(themeIndex: 11, layout: backupLayout)
+        )
+        let backupProfileJSON = try XCTUnwrap(String(data: try JSONEncoder().encode(backupProfile), encoding: .utf8))
+        sourceFixture.defaults.set(backupProfileJSON, forKey: LocalBackupSettingPartition.globalAppearanceKey)
+        sourceFixture.defaults.set(4, forKey: ReaderPreferencesStore.themeIndexStorageKey)
+        sourceFixture.defaults.set(26.0, forKey: "tr_fontSize")
+
+        let archiveURL = try await sourceFixture.coordinator.exportBackup(selectedItems: [.readingColors, .currentLayout])
+        defer { try? FileManager.default.removeItem(at: archiveURL.deletingLastPathComponent()) }
+
+        // Target device has NO globalAppearance yet, and uses legacy absolute widget coordinates (v1, unmigrated).
+        let targetFixture = try await makeFixture(deviceClass: .notch, verticalSafeArea: safeArea)
+        defer { targetFixture.cleanup() }
+        targetFixture.defaults.set(19.0, forKey: "tr_fontSize")
+        targetFixture.defaults.set(80.0, forKey: ReaderPreferencesStore.widgetTitleTopKey)
+        targetFixture.defaults.set(50.0, forKey: ReaderPreferencesStore.widgetBottomKey)
+        XCTAssertNil(targetFixture.defaults.object(forKey: LocalBackupSettingPartition.globalAppearanceKey))
+        XCTAssertNil(targetFixture.defaults.object(forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey))
+        XCTAssertNil(targetFixture.defaults.object(forKey: "reader.layout.marginsAreExtraSpace.v1"))
+
+        let expectedTitleTopOffset = ReaderViewportLayout.migratedLegacyWidgetTitleTop(80, safeAreaTop: safeArea.top)
+        let expectedFooterBottomOffset = ReaderViewportLayout.migratedLegacyWidgetBottom(50, safeAreaBottom: safeArea.bottom)
+        let expectedEffectiveTitleTop = ReaderViewportLayout.resolvedTitleTop(CGFloat(expectedTitleTopOffset), safeAreaTop: safeArea.top)
+        let expectedEffectiveFooterBottom = ReaderViewportLayout.resolvedFooterBottom(CGFloat(expectedFooterBottomOffset), safeAreaBottom: safeArea.bottom)
+        XCTAssertEqual(expectedTitleTopOffset, 13)
+        XCTAssertEqual(expectedFooterBottomOffset, 12)
+        XCTAssertEqual(expectedEffectiveTitleTop, 80)
+        XCTAssertEqual(expectedEffectiveFooterBottom, 50)
+
+        let prepared = try await targetFixture.coordinator.inspectRestoreSource(at: archiveURL)
+        defer { prepared.cleanup() }
+        let report = try await targetFixture.coordinator.executeRestore(prepared: prepared, selectedItems: [.readingColors])
+        XCTAssertEqual(report.outcome, .completed)
+
+        // 1. Untouched legacy layout keys in UserDefaults must remain unchanged (no silent migration write-back).
+        XCTAssertEqual(targetFixture.defaults.object(forKey: ReaderPreferencesStore.widgetTitleTopKey) as? Double, 80.0)
+        XCTAssertEqual(targetFixture.defaults.object(forKey: ReaderPreferencesStore.widgetBottomKey) as? Double, 50.0)
+        XCTAssertNil(targetFixture.defaults.object(forKey: ReaderPreferencesStore.widgetVerticalMarginsAreRelativeKey))
+        XCTAssertNil(targetFixture.defaults.object(forKey: "reader.layout.marginsAreExtraSpace.v1"))
+        XCTAssertEqual(targetFixture.defaults.object(forKey: "tr_fontSize") as? Double, 19.0)
+
+        // 2. Synthesized globalAppearance carries restored colors + migrated relative offsets keeping effective positions identical.
+        let restoredStore = ReaderPreferencesStore(defaults: targetFixture.defaults, premiumGate: nil)
+        restoredStore.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-color-only", systemIsDark: false))
+        XCTAssertTrue(restoredStore.isGlobalAppearanceEnabled)
+        XCTAssertEqual(restoredStore.themeIndex, 4)
+        XCTAssertEqual(restoredStore.fontSize, 19.0)
+        XCTAssertEqual(restoredStore.widgetTitleTop, expectedTitleTopOffset)
+        XCTAssertEqual(restoredStore.widgetBottom, expectedFooterBottomOffset)
+        XCTAssertEqual(
+            ReaderViewportLayout.resolvedTitleTop(CGFloat(restoredStore.widgetTitleTop), safeAreaTop: safeArea.top),
+            expectedEffectiveTitleTop
+        )
+        XCTAssertEqual(
+            ReaderViewportLayout.resolvedFooterBottom(CGFloat(restoredStore.widgetBottom), safeAreaBottom: safeArea.bottom),
+            expectedEffectiveFooterBottom
+        )
+
+        restoredStore.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-color-only", systemIsDark: true))
+        XCTAssertEqual(restoredStore.themeIndex, 11)
+        XCTAssertEqual(restoredStore.widgetTitleTop, expectedTitleTopOffset)
+        XCTAssertEqual(restoredStore.widgetBottom, expectedFooterBottomOffset)
+    }
+
+    @MainActor
     func testCorruptLayoutPresetsInventoryAndPartialRestoreReport() async throws {
         let fixture = try await makeFixture()
         defer { fixture.cleanup() }
@@ -1334,7 +1413,11 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
     }
 
     @MainActor
-    private func makeFixture(customCoversRootURL: URL = BookCustomCoverFiles.root) async throws -> Fixture {
+    private func makeFixture(
+        deviceClass: ReaderLayoutPreset.DeviceClass? = nil,
+        verticalSafeArea: BackupVerticalSafeArea? = nil,
+        customCoversRootURL: URL = BookCustomCoverFiles.root
+    ) async throws -> Fixture {
         let token = UUID().uuidString
         let suiteName = "LocalBackupSelectiveArchiveTests.\(token)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -1363,6 +1446,8 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
             premiumGate: premiumGate,
             appLogger: nil,
             rssStoreFactory: { RSSSubscriptionStore(userDefaults: $0, snapshotURL: rssSnapshotURL) },
+            deviceClass: deviceClass,
+            verticalSafeArea: verticalSafeArea,
             customCoversRootURL: customCoversRootURL
         )
 

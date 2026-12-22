@@ -224,6 +224,7 @@ final class LocalBackupCoordinator {
     private let appLogger: AppLogger?
     private let rssStoreFactory: @MainActor (UserDefaults) -> RSSSubscriptionStore
     private let deviceClass: ReaderLayoutPreset.DeviceClass?
+    private let verticalSafeArea: BackupVerticalSafeArea?
     private let customCoversRootURL: URL
     private let readingModeOverrideStore: BookReadingModeOverrideStore?
 
@@ -240,6 +241,7 @@ final class LocalBackupCoordinator {
         appLogger: AppLogger? = nil,
         rssStoreFactory: @escaping @MainActor (UserDefaults) -> RSSSubscriptionStore = { RSSSubscriptionStore(userDefaults: $0) },
         deviceClass: ReaderLayoutPreset.DeviceClass? = nil,
+        verticalSafeArea: BackupVerticalSafeArea? = nil,
         customCoversRootURL: URL = BookCustomCoverFiles.root,
         readingModeOverrideStore: BookReadingModeOverrideStore? = nil
     ) {
@@ -255,6 +257,7 @@ final class LocalBackupCoordinator {
         self.appLogger = appLogger
         self.rssStoreFactory = rssStoreFactory
         self.deviceClass = deviceClass
+        self.verticalSafeArea = verticalSafeArea
         self.customCoversRootURL = customCoversRootURL
         self.readingModeOverrideStore = readingModeOverrideStore
     }
@@ -1021,6 +1024,7 @@ final class LocalBackupCoordinator {
             appearanceLibrary: appearanceLibrary,
             rssStoreFactory: rssStoreFactory,
             deviceClass: deviceClass,
+            verticalSafeArea: verticalSafeArea,
             customCoversRootURL: customCoversRootURL,
             readingModeOverrideStore: readingModeOverrideStore
         )

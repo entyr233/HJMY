@@ -21,6 +21,7 @@ struct LocalBackupModuleWriter {
     let appearanceLibrary: ReaderAppearanceLibrary?
     var rssStoreFactory: @MainActor (UserDefaults) -> RSSSubscriptionStore = { RSSSubscriptionStore(userDefaults: $0) }
     var deviceClass: ReaderLayoutPreset.DeviceClass? = nil
+    var verticalSafeArea: BackupVerticalSafeArea? = nil
     var customCoversRootURL: URL = BookCustomCoverFiles.root
     var readingModeOverrideStore: BookReadingModeOverrideStore? = nil
 
@@ -1027,7 +1028,11 @@ struct LocalBackupModuleWriter {
             let existing = userDefaults.string(forKey: LocalBackupSettingPartition.globalAppearanceKey)
             // 安全约束：仅用本机当前有效排版补全缺失结构（按真实设备类型），严禁读取未选中的备份排版。
             let localLayoutJSON = existing == nil
-                ? ReaderPreferencesStore.currentStandardLayoutJSON(in: userDefaults, deviceClass: deviceClass)
+                ? ReaderPreferencesStore.currentStandardLayoutJSON(
+                    in: userDefaults,
+                    deviceClass: deviceClass,
+                    verticalSafeArea: verticalSafeArea
+                )
                 : nil
             if let merged = LocalBackupSettingPartition.mergingGlobalAppearanceJSON(
                 existingJSON: existing,
@@ -1041,15 +1046,22 @@ struct LocalBackupModuleWriter {
                 if let result = ReaderPreferencesStore.decodeAppearanceProfileWithMigrationInfo(
                     defaults: userDefaults,
                     key: LocalBackupSettingPartition.globalAppearanceKey,
-                    migrationSafeArea: nil
+                    verticalSafeArea: verticalSafeArea
                 ) {
                     let reconciled = ReaderPreferencesStore.reconcileGlobalAppearanceForRestore(
                         result.profile,
                         using: appearanceLibrary
                     )
-                    if let encoded = try? JSONEncoder().encode(reconciled.profile),
-                       let json = String(data: encoded, encoding: .utf8) {
-                        userDefaults.set(json, forKey: LocalBackupSettingPartition.globalAppearanceKey)
+                    let shouldPersist = reconciled.profile != result.profile
+                        || (result.didBackfillLegacyFields && !result.hasDeferredVerticalWidgetMigration)
+                    if shouldPersist,
+                       let encoded = try? JSONEncoder().encode(reconciled.profile) {
+                        let json = result.hasDeferredVerticalWidgetMigration
+                            ? ReaderPreferencesStore.markingLegacyVerticalMarginsVersion(inProfileData: encoded)
+                            : String(data: encoded, encoding: .utf8)
+                        if let json {
+                            userDefaults.set(json, forKey: LocalBackupSettingPartition.globalAppearanceKey)
+                        }
                     }
                 }
                 didWriteGlobal = true

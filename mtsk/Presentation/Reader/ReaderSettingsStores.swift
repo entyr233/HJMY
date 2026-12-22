@@ -1443,20 +1443,57 @@ final class ReaderPreferencesStore: ObservableObject {
     }
 
     /// 从本机 `UserDefaults` 读取当前有效标准排版并序列化为 JSON，供仅恢复阅读配色时补全缺失的本地 `reader.globalAppearance`。
-    /// 传入 `persistMigrations: false` 避免只读构造时静默改写未选中的本机排版键。
+    /// 计算迁移后的有效值但不写回未选中的本机排版键；若当前无法取得安全区，则保留旧坐标版本标记以延后换算。
     static func currentStandardLayoutJSON(
         in defaults: UserDefaults,
-        deviceClass: ReaderLayoutPreset.DeviceClass? = nil
+        deviceClass: ReaderLayoutPreset.DeviceClass? = nil,
+        verticalSafeArea: BackupVerticalSafeArea? = nil
     ) -> String? {
         let resolvedDeviceClass = deviceClass ?? Self.defaultDeviceClass
-        let layout = loadStandardLayout(
+        let migrationSafeArea = verticalSafeArea.map {
+            UIEdgeInsets(top: $0.top, left: 0, bottom: $0.bottom, right: 0)
+        }
+        let result = loadStandardLayoutWithMigrationInfo(
             from: defaults,
             deviceClass: resolvedDeviceClass,
-            migrationSafeArea: nil,
+            migrationSafeArea: migrationSafeArea,
             persistMigrations: false
         )
-        guard let data = try? JSONEncoder().encode(layout),
-              let json = String(data: data, encoding: .utf8) else {
+        guard let data = try? JSONEncoder().encode(result.layout) else {
+            return nil
+        }
+        if result.hasDeferredVerticalWidgetMigration {
+            return Self.markingLegacyVerticalMarginsVersion(inLayoutData: data)
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private static func markingLegacyVerticalMarginsVersion(inLayoutData data: Data) -> String? {
+        guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        object["widgetVerticalMarginsVersion"] = 1
+        guard let updated = try? JSONSerialization.data(withJSONObject: object),
+              let json = String(data: updated, encoding: .utf8) else {
+            return nil
+        }
+        return json
+    }
+
+    static func markingLegacyVerticalMarginsVersion(inProfileData data: Data) -> String? {
+        guard var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        for variantKey in ["day", "night"] {
+            if var variant = object[variantKey] as? [String: Any],
+               var layout = variant["layout"] as? [String: Any] {
+                layout["widgetVerticalMarginsVersion"] = 1
+                variant["layout"] = layout
+                object[variantKey] = variant
+            }
+        }
+        guard let updated = try? JSONSerialization.data(withJSONObject: object),
+              let json = String(data: updated, encoding: .utf8) else {
             return nil
         }
         return json
@@ -1468,6 +1505,20 @@ final class ReaderPreferencesStore: ObservableObject {
         migrationSafeArea: UIEdgeInsets? = nil,
         persistMigrations: Bool = true
     ) -> ReaderLayoutPreferences {
+        loadStandardLayoutWithMigrationInfo(
+            from: defaults,
+            deviceClass: deviceClass,
+            migrationSafeArea: migrationSafeArea,
+            persistMigrations: persistMigrations
+        ).layout
+    }
+
+    private static func loadStandardLayoutWithMigrationInfo(
+        from defaults: UserDefaults,
+        deviceClass: ReaderLayoutPreset.DeviceClass,
+        migrationSafeArea: UIEdgeInsets? = nil,
+        persistMigrations: Bool = true
+    ) -> (layout: ReaderLayoutPreferences, hasDeferredVerticalWidgetMigration: Bool) {
         let rawPresetID = defaults.string(forKey: Key.layoutPresetID)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let storedPresetID = (rawPresetID?.isEmpty == false) ? rawPresetID! : "default1"
         let preset = ReaderLayoutPreset.preset(
@@ -1475,14 +1526,26 @@ final class ReaderPreferencesStore: ObservableObject {
             deviceClass: deviceClass
         )
         let typography = preset.typography
+        let verticalResolution = Self.resolveWidgetVerticalMargins(
+            defaults: defaults,
+            safeAreaInsets: migrationSafeArea
+        )
         if persistMigrations {
-            Self.migrateWidgetVerticalMarginsToRelative(defaults: defaults, safeAreaInsets: migrationSafeArea)
-            Self.migrateMarginsToExtraSpace(defaults: defaults, preset: preset, deviceClass: deviceClass)
+            Self.persistWidgetVerticalMarginResolution(verticalResolution, to: defaults)
+        }
+        let marginResolution = Self.resolveExtraSpaceMargins(
+            defaults: defaults,
+            preset: preset,
+            deviceClass: deviceClass,
+            verticalMargins: verticalResolution
+        )
+        if persistMigrations {
+            Self.persistExtraSpaceMarginResolution(marginResolution, to: defaults)
         }
         let storedHorizontal = defaults.object(forKey: Key.horizontalPadding) as? Double
-        let storedTop = defaults.object(forKey: Key.topMargin) as? Double
-        let storedBottom = defaults.object(forKey: Key.bottomMargin) as? Double
-        let isLegacyPadPreset = storedHorizontal == 44 && storedTop == 87 && storedBottom == 60
+        let rawStoredTop = defaults.object(forKey: Key.topMargin) as? Double
+        let rawStoredBottom = defaults.object(forKey: Key.bottomMargin) as? Double
+        let isLegacyPadPreset = storedHorizontal == 44 && rawStoredTop == 87 && rawStoredBottom == 60
         let horizontalPadding = ReaderTypographyLimits.clamped(
             (isLegacyPadPreset ? nil : storedHorizontal) ?? preset.horizontalMargin,
             to: ReaderTypographyLimits.horizontalPadding
@@ -1505,7 +1568,7 @@ final class ReaderPreferencesStore: ObservableObject {
         let footerFollowsBody = (defaults.object(forKey: Key.footerHorizontalFollowsBody) as? Bool)
             ?? (abs(widgetLeft - horizontalPadding) < 0.01 && abs(widgetRight - horizontalPadding) < 0.01)
 
-        return ReaderLayoutPreferences(
+        let layout = ReaderLayoutPreferences(
             fontName: defaults.string(forKey: Key.fontName) ?? "",
             fontSize: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.fontSize) as? Double ?? 20, to: ReaderTypographyLimits.fontSize),
             layoutPresetID: storedPresetID,
@@ -1513,13 +1576,13 @@ final class ReaderPreferencesStore: ObservableObject {
             lineSpacing: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.lineSpacing) as? Double ?? preset.lineSpacing, to: ReaderTypographyLimits.lineSpacing),
             horizontalPadding: horizontalPadding,
             verticalPadding: (isLegacyPadPreset ? nil : (defaults.object(forKey: Key.verticalPadding) as? Double)) ?? preset.topMargin,
-            topMargin: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : storedTop) ?? preset.topMargin, to: ReaderTypographyLimits.topMargin),
-            bottomMargin: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : storedBottom) ?? preset.bottomMargin, to: ReaderTypographyLimits.bottomMargin),
+            topMargin: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : marginResolution.topMargin) ?? preset.topMargin, to: ReaderTypographyLimits.topMargin),
+            bottomMargin: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : marginResolution.bottomMargin) ?? preset.bottomMargin, to: ReaderTypographyLimits.bottomMargin),
             widgetLeft: widgetLeft,
             widgetRight: widgetRight,
-            widgetBottom: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetBottom) as? Double)) ?? preset.widgetBottom, to: ReaderTypographyLimits.widgetBottom),
+            widgetBottom: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : verticalResolution.widgetBottom) ?? preset.widgetBottom, to: ReaderTypographyLimits.widgetBottom),
             widgetTitleLeft: widgetTitleLeft,
-            widgetTitleTop: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetTitleTop) as? Double)) ?? preset.widgetTitleTop, to: ReaderTypographyLimits.widgetTitleTop),
+            widgetTitleTop: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : verticalResolution.widgetTitleTop) ?? preset.widgetTitleTop, to: ReaderTypographyLimits.widgetTitleTop),
             headIndentCharacters: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.headIndentCharacters) as? Double ?? typography.headIndentCharacters, to: ReaderTypographyLimits.headIndentCharacters),
             fontWeight: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.fontWeight) as? Double ?? typography.fontWeight, to: ReaderTypographyLimits.fontWeight),
             wordSpacing: ReaderTypographyLimits.clampedOneDecimal(defaults.object(forKey: Key.wordSpacing) as? Double ?? typography.wordSpacing, to: ReaderTypographyLimits.wordSpacing),
@@ -1553,6 +1616,7 @@ final class ReaderPreferencesStore: ObservableObject {
             headerHorizontalFollowsBody: headerFollowsBody,
             footerHorizontalFollowsBody: footerFollowsBody
         )
+        return (layout, !isLegacyPadPreset && verticalResolution.hasDeferredMigration)
     }
 
     /// 从 UserDefaults 重新同步最新落盘的默认排版、默认背景、自动深色和全局方案，
@@ -2190,37 +2254,87 @@ final class ReaderPreferencesStore: ObservableObject {
         )
     }
 
+    private struct WidgetVerticalMarginMigrationResolution {
+        let widgetTitleTop: Double?
+        let widgetBottom: Double?
+        let shouldMarkRelative: Bool
+        let didMigrateValues: Bool
+        let hasDeferredMigration: Bool
+    }
+
+    private static func resolveWidgetVerticalMargins(
+        defaults: UserDefaults,
+        safeAreaInsets: UIEdgeInsets? = nil
+    ) -> WidgetVerticalMarginMigrationResolution {
+        let storedTitleTop = defaults.object(forKey: Key.widgetTitleTop) as? Double
+        let storedBottom = defaults.object(forKey: Key.widgetBottom) as? Double
+        guard !defaults.bool(forKey: Key.widgetVerticalMarginsAreRelative) else {
+            return WidgetVerticalMarginMigrationResolution(
+                widgetTitleTop: storedTitleTop,
+                widgetBottom: storedBottom,
+                shouldMarkRelative: false,
+                didMigrateValues: false,
+                hasDeferredMigration: false
+            )
+        }
+        guard storedTitleTop != nil || storedBottom != nil else {
+            return WidgetVerticalMarginMigrationResolution(
+                widgetTitleTop: nil,
+                widgetBottom: nil,
+                shouldMarkRelative: true,
+                didMigrateValues: false,
+                hasDeferredMigration: false
+            )
+        }
+        guard let resolvedSafeArea = safeAreaInsets ?? ReaderViewportLayout.currentWindowSafeAreaInsetsIfAvailable() else {
+            return WidgetVerticalMarginMigrationResolution(
+                widgetTitleTop: storedTitleTop,
+                widgetBottom: storedBottom,
+                shouldMarkRelative: false,
+                didMigrateValues: false,
+                hasDeferredMigration: true
+            )
+        }
+        let migratedTitleTop = storedTitleTop.map {
+            ReaderViewportLayout.migratedLegacyWidgetTitleTop($0, safeAreaTop: resolvedSafeArea.top)
+        }
+        let migratedBottom = storedBottom.map {
+            ReaderViewportLayout.migratedLegacyWidgetBottom($0, safeAreaBottom: resolvedSafeArea.bottom)
+        }
+        return WidgetVerticalMarginMigrationResolution(
+            widgetTitleTop: migratedTitleTop,
+            widgetBottom: migratedBottom,
+            shouldMarkRelative: true,
+            didMigrateValues: true,
+            hasDeferredMigration: false
+        )
+    }
+
+    @discardableResult
+    private static func persistWidgetVerticalMarginResolution(
+        _ resolution: WidgetVerticalMarginMigrationResolution,
+        to defaults: UserDefaults
+    ) -> Bool {
+        guard resolution.shouldMarkRelative else { return false }
+        if resolution.didMigrateValues {
+            if let migratedTitleTop = resolution.widgetTitleTop {
+                defaults.set(migratedTitleTop, forKey: Key.widgetTitleTop)
+            }
+            if let migratedBottom = resolution.widgetBottom {
+                defaults.set(migratedBottom, forKey: Key.widgetBottom)
+            }
+        }
+        defaults.set(true, forKey: Key.widgetVerticalMarginsAreRelative)
+        return resolution.didMigrateValues
+    }
+
     @discardableResult
     static func migrateWidgetVerticalMarginsToRelative(
         defaults: UserDefaults,
         safeAreaInsets: UIEdgeInsets? = nil
     ) -> Bool {
-        guard !defaults.bool(forKey: Key.widgetVerticalMarginsAreRelative) else { return false }
-        let storedTitleTop = defaults.object(forKey: Key.widgetTitleTop) as? Double
-        let storedBottom = defaults.object(forKey: Key.widgetBottom) as? Double
-        guard storedTitleTop != nil || storedBottom != nil else {
-            defaults.set(true, forKey: Key.widgetVerticalMarginsAreRelative)
-            return false
-        }
-        guard let resolvedSafeArea = safeAreaInsets ?? ReaderViewportLayout.currentWindowSafeAreaInsetsIfAvailable() else {
-            return false
-        }
-        if let storedTitleTop {
-            let migrated = ReaderViewportLayout.migratedLegacyWidgetTitleTop(
-                storedTitleTop,
-                safeAreaTop: resolvedSafeArea.top
-            )
-            defaults.set(migrated, forKey: Key.widgetTitleTop)
-        }
-        if let storedBottom {
-            let migrated = ReaderViewportLayout.migratedLegacyWidgetBottom(
-                storedBottom,
-                safeAreaBottom: resolvedSafeArea.bottom
-            )
-            defaults.set(migrated, forKey: Key.widgetBottom)
-        }
-        defaults.set(true, forKey: Key.widgetVerticalMarginsAreRelative)
-        return true
+        let resolution = resolveWidgetVerticalMargins(defaults: defaults, safeAreaInsets: safeAreaInsets)
+        return persistWidgetVerticalMarginResolution(resolution, to: defaults)
     }
 
     /// 仅对单个旧版绝对坐标垂直边距值执行相对安全基准换算，不改动 `UserDefaults` 中的未包含字段，
@@ -2258,22 +2372,47 @@ final class ReaderPreferencesStore: ObservableObject {
         }
     }
 
-    /// 旧版本（构建 39 及以前）存的上/下边距是「正文到屏幕边的距离」，而且只有超过状态栏、页眉标题
-    /// 或页脚占的位置才生效；现在改成在这些位置之外「额外」留的空白。换算一次：减去旧版本本来就会让出的那段，
-    /// 保持老用户的版面不变（默认值 72/46 等都换成 0）。窗口安全区此时还拿不到，按各设备类型的常见值估。
-    static func migrateMarginsToExtraSpace(
+    private struct ExtraSpaceMarginMigrationResolution {
+        let topMargin: Double?
+        let bottomMargin: Double?
+        let shouldMarkExtraSpace: Bool
+        let didMigrateValues: Bool
+    }
+
+    private static func resolveExtraSpaceMargins(
         defaults: UserDefaults,
         preset: ReaderLayoutPreset,
-        deviceClass: ReaderLayoutPreset.DeviceClass
-    ) {
-        guard !defaults.bool(forKey: Key.marginsAreExtraSpace) else { return }
-        defaults.set(true, forKey: Key.marginsAreExtraSpace)
+        deviceClass: ReaderLayoutPreset.DeviceClass,
+        verticalMargins: WidgetVerticalMarginMigrationResolution? = nil
+    ) -> ExtraSpaceMarginMigrationResolution {
         let storedTop = defaults.object(forKey: Key.topMargin) as? Double
         let storedBottom = defaults.object(forKey: Key.bottomMargin) as? Double
-        guard storedTop != nil || storedBottom != nil else { return }
+        guard !defaults.bool(forKey: Key.marginsAreExtraSpace) else {
+            return ExtraSpaceMarginMigrationResolution(
+                topMargin: storedTop,
+                bottomMargin: storedBottom,
+                shouldMarkExtraSpace: false,
+                didMigrateValues: false
+            )
+        }
+        guard storedTop != nil || storedBottom != nil else {
+            return ExtraSpaceMarginMigrationResolution(
+                topMargin: nil,
+                bottomMargin: nil,
+                shouldMarkExtraSpace: true,
+                didMigrateValues: false
+            )
+        }
         // 旧 iPad 预设（44/87/60）由 init 整体换回当前预设，这里不动，免得改了数值认不出来。
         let storedHorizontal = defaults.object(forKey: Key.horizontalPadding) as? Double
-        guard !(storedHorizontal == 44 && storedTop == 87 && storedBottom == 60) else { return }
+        guard !(storedHorizontal == 44 && storedTop == 87 && storedBottom == 60) else {
+            return ExtraSpaceMarginMigrationResolution(
+                topMargin: storedTop,
+                bottomMargin: storedBottom,
+                shouldMarkExtraSpace: true,
+                didMigrateValues: false
+            )
+        }
         let safeArea: UIEdgeInsets
         switch deviceClass {
         case .notch: safeArea = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
@@ -2283,9 +2422,12 @@ final class ReaderPreferencesStore: ObservableObject {
         func stored(_ key: String, _ fallback: Double) -> CGFloat {
             CGFloat(defaults.object(forKey: key) as? Double ?? fallback)
         }
-        let verticalAlreadyRelative = defaults.bool(forKey: Key.widgetVerticalMarginsAreRelative)
+        let verticalAlreadyRelative = verticalMargins.map { !$0.hasDeferredMigration }
+            ?? defaults.bool(forKey: Key.widgetVerticalMarginsAreRelative)
+        let rawWidgetBottom = verticalMargins?.widgetBottom ?? (defaults.object(forKey: Key.widgetBottom) as? Double)
+        let rawWidgetTitleTop = verticalMargins?.widgetTitleTop ?? (defaults.object(forKey: Key.widgetTitleTop) as? Double)
         let resolvedWidgetBottom: CGFloat = {
-            guard let raw = defaults.object(forKey: Key.widgetBottom) as? Double else {
+            guard let raw = rawWidgetBottom else {
                 return CGFloat(preset.widgetBottom)
             }
             return verticalAlreadyRelative
@@ -2293,7 +2435,7 @@ final class ReaderPreferencesStore: ObservableObject {
                 : CGFloat(ReaderViewportLayout.migratedLegacyWidgetBottom(raw, safeAreaBottom: safeArea.bottom))
         }()
         let resolvedWidgetTitleTop: CGFloat = {
-            guard let raw = defaults.object(forKey: Key.widgetTitleTop) as? Double else {
+            guard let raw = rawWidgetTitleTop else {
                 return CGFloat(preset.widgetTitleTop)
             }
             return verticalAlreadyRelative
@@ -2319,12 +2461,39 @@ final class ReaderPreferencesStore: ObservableObject {
         let protected = ReaderViewportLayout.protectedInsets(
             safeAreaInsets: safeArea, widgetInsets: widgets, visibility: visibility, isScroll: isScroll
         )
-        if let storedTop {
-            defaults.set(max(0, storedTop - Double(protected.top)).rounded(), forKey: Key.topMargin)
+        return ExtraSpaceMarginMigrationResolution(
+            topMargin: storedTop.map { max(0, $0 - Double(protected.top)).rounded() },
+            bottomMargin: storedBottom.map { max(0, $0 - Double(protected.bottom)).rounded() },
+            shouldMarkExtraSpace: true,
+            didMigrateValues: true
+        )
+    }
+
+    private static func persistExtraSpaceMarginResolution(
+        _ resolution: ExtraSpaceMarginMigrationResolution,
+        to defaults: UserDefaults
+    ) {
+        guard resolution.shouldMarkExtraSpace else { return }
+        defaults.set(true, forKey: Key.marginsAreExtraSpace)
+        guard resolution.didMigrateValues else { return }
+        if let migratedTop = resolution.topMargin {
+            defaults.set(migratedTop, forKey: Key.topMargin)
         }
-        if let storedBottom {
-            defaults.set(max(0, storedBottom - Double(protected.bottom)).rounded(), forKey: Key.bottomMargin)
+        if let migratedBottom = resolution.bottomMargin {
+            defaults.set(migratedBottom, forKey: Key.bottomMargin)
         }
+    }
+
+    /// 旧版本（构建 39 及以前）存的上/下边距是「正文到屏幕边的距离」，而且只有超过状态栏、页眉标题
+    /// 或页脚占的位置才生效；现在改成在这些位置之外「额外」留的空白。换算一次：减去旧版本本来就会让出的那段，
+    /// 保持老用户的版面不变（默认值 72/46 等都换成 0）。窗口安全区此时还拿不到，按各设备类型的常见值估。
+    static func migrateMarginsToExtraSpace(
+        defaults: UserDefaults,
+        preset: ReaderLayoutPreset,
+        deviceClass: ReaderLayoutPreset.DeviceClass
+    ) {
+        let resolution = resolveExtraSpaceMargins(defaults: defaults, preset: preset, deviceClass: deviceClass)
+        persistExtraSpaceMarginResolution(resolution, to: defaults)
     }
 
     static var defaultDeviceClass: ReaderLayoutPreset.DeviceClass {
