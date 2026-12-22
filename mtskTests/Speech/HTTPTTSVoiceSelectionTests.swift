@@ -208,7 +208,7 @@ struct HTTPTTSVoiceSelectionTests {
 
     // MARK: - 2. Migrated Legacy HTTP TTS Template
 
-    @Test func migratedLegacyHTTPURLUsesDynamicVoiceInsteadOfShadowing() {
+    @Test @MainActor func migratedLegacyHTTPURLUsesDynamicVoiceInsteadOfShadowing() {
         let getScript = TTSProfileStore.buildMigratedLegadoHTTPURL(
             endpoint: "https://tts.example.test/legacy",
             isGet: true,
@@ -501,20 +501,22 @@ struct HTTPTTSVoiceSelectionTests {
     }
 
     @Test func arrowExpressionBodyAppliesVoiceAndGlobalThisShadowingIndependently() {
-        for (id, script) in [
+        let positiveCases: [(Int64, String)] = [
             (420, #"const pick = (globalThis) => voice; "https://tts.example.test/synth?voice=" + pick({})"#),
             (421, #"const pick = (voice) => globalThis.voice; "https://tts.example.test/synth?voice=" + pick("fixed")"#),
             (422, #"const pick = (globalThis) => globalThis.voice; "https://tts.example.test/synth?voice=" + encodeURIComponent(globalThis.voice)"#)
-        ] {
+        ]
+        for (id, script) in positiveCases {
             let rule = LegadoHTTPTTSRule(id: id, name: "ArrowIndependentPositive", url: "@js:" + script)
             #expect(rule.supportsVoiceSelection)
         }
 
-        for (id, script) in [
+        let negativeCases: [(Int64, String)] = [
             (423, #"const pick = (globalThis) => globalThis.voice; "https://tts.example.test/synth?voice=" + pick({ voice: "x" })"#),
             (424, #"const pick = (globalThis, voice) => globalThis.voice || voice; "https://tts.example.test/synth?voice=" + pick({ voice: "x" }, "y")"#),
             (425, #"const pick = (globalThis) => ({ voice: "fixed" }); "https://tts.example.test/synth?voice=" + pick({}).voice"#)
-        ] {
+        ]
+        for (id, script) in negativeCases {
             let rule = LegadoHTTPTTSRule(id: id, name: "ArrowIndependentNegative", url: "@js:" + script)
             #expect(!rule.supportsVoiceSelection)
         }
