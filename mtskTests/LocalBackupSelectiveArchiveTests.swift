@@ -1389,6 +1389,112 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
         XCTAssertNotNil(split.dayLayoutJSON)
     }
 
+    func testSelectiveLocalProgressRestoreReportsMissingBookAndRecoversAfterImport() async throws {
+        let baseDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("local-progress-missing-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: baseDir) }
+
+        let bookAURL = baseDir.appendingPathComponent("bookA.txt")
+        let bookBURL = baseDir.appendingPathComponent("bookB.txt")
+        try "第一章 起点\n甲书第一章正文内容。\n\n第二章 远行\n甲书第二章正文内容。\n".write(to: bookAURL, atomically: true, encoding: .utf8)
+        try "第一章 启程\n乙书第一章正文内容。\n\n第二章 重逢\n乙书第二章正文内容。\n".write(to: bookBURL, atomically: true, encoding: .utf8)
+
+        let sourceLibrary = LocalBookLibrary(rootURL: baseDir.appendingPathComponent("source", isDirectory: true))
+        try await sourceLibrary.importFile(bookAURL)
+        try await sourceLibrary.importFile(bookBURL)
+        let sourceBooks = try await sourceLibrary.snapshotForBackup()
+        let bookA = try XCTUnwrap(sourceBooks.first(where: { $0.title == "bookA" }))
+        let bookB = try XCTUnwrap(sourceBooks.first(where: { $0.title == "bookB" }))
+
+        let backupTime = Date().addingTimeInterval(-3600)
+        var payload = LocalBackupArchivePayload()
+        payload.readingProgress = BackupReadingProgressPayload(
+            online: [],
+            comic: [],
+            local: [
+                BackupLocalProgressRecord(
+                    bookID: bookA.id,
+                    chapterIndex: 1,
+                    progression: 0.45,
+                    lastReadAt: backupTime,
+                    lastResourcePath: nil,
+                    textOffset: 12,
+                    comicPageOffset: nil
+                ),
+                BackupLocalProgressRecord(
+                    bookID: bookB.id,
+                    chapterIndex: 1,
+                    progression: 0.72,
+                    lastReadAt: backupTime,
+                    lastResourcePath: nil,
+                    textOffset: 24,
+                    comicPageOffset: nil
+                )
+            ]
+        )
+        let archiveURL = baseDir.appendingPathComponent("local-progress.mtskarchive")
+        _ = try LocalBackupArchiveWriter.write(
+            payload: payload,
+            includedItems: [.readingProgress],
+            assets: [],
+            to: archiveURL
+        )
+
+        // 1. 目标书库仅有 A、缺少 B：结果必须为部分完成，单独统计缺书并提示导入原书后重试。
+        let targetLibrary = LocalBookLibrary(rootURL: baseDir.appendingPathComponent("target", isDirectory: true))
+        try await targetLibrary.importFile(bookAURL)
+        let fixture = try await makeFixture(localLibrary: targetLibrary)
+        defer { fixture.cleanup() }
+
+        let prepared1 = try await fixture.coordinator.inspectRestoreSource(at: archiveURL)
+        defer { prepared1.cleanup() }
+        let report1 = try await fixture.coordinator.executeRestore(prepared: prepared1, selectedItems: [.readingProgress])
+        XCTAssertEqual(report1.outcome, .partial)
+        XCTAssertEqual(report1.writtenItemCount, 1)
+        XCTAssertEqual(report1.skippedMissingBookItems, 1)
+        XCTAssertEqual(report1.skippedItemCount, 0)
+        XCTAssertTrue(report1.warnings.contains(where: { $0.contains("导入同一本原书") }))
+
+        let afterFirst = try await targetLibrary.snapshotForBackup()
+        let restoredA = try XCTUnwrap(afterFirst.first(where: { $0.id == bookA.id }))
+        XCTAssertEqual(restoredA.chapterIndex, 1)
+        XCTAssertEqual(restoredA.progression, 0.45, accuracy: 0.0001)
+        XCTAssertEqual(restoredA.textOffset, 12)
+
+        // 2. A 在本机继续推进（时间更新），导入原始 B 后重试：A 保留新进度且不报缺书，B 正常恢复。
+        await targetLibrary.saveProgress(id: bookA.id, chapter: 1, progression: 0.9, resourcePath: nil, textOffset: 30, refreshShelf: true)
+        try await targetLibrary.importFile(bookBURL)
+
+        let prepared2 = try await fixture.coordinator.inspectRestoreSource(at: archiveURL)
+        defer { prepared2.cleanup() }
+        let report2 = try await fixture.coordinator.executeRestore(prepared: prepared2, selectedItems: [.readingProgress])
+        XCTAssertEqual(report2.outcome, .completed)
+        XCTAssertEqual(report2.writtenItemCount, 1)
+        XCTAssertEqual(report2.skippedItemCount, 1)
+        XCTAssertEqual(report2.skippedMissingBookItems, 0)
+        XCTAssertTrue(report2.warnings.isEmpty)
+
+        let afterSecond = try await targetLibrary.snapshotForBackup()
+        let keptA = try XCTUnwrap(afterSecond.first(where: { $0.id == bookA.id }))
+        let restoredB = try XCTUnwrap(afterSecond.first(where: { $0.id == bookB.id }))
+        XCTAssertEqual(keptA.progression, 0.9, accuracy: 0.0001)
+        XCTAssertEqual(keptA.textOffset, 30)
+        XCTAssertEqual(restoredB.chapterIndex, 1)
+        XCTAssertEqual(restoredB.progression, 0.72, accuracy: 0.0001)
+        XCTAssertEqual(restoredB.textOffset, 24)
+
+        // 3. 再次重试：两本书均已有不早于备份的进度，应报告 skipped 且无缺书提示。
+        let prepared3 = try await fixture.coordinator.inspectRestoreSource(at: archiveURL)
+        defer { prepared3.cleanup() }
+        let report3 = try await fixture.coordinator.executeRestore(prepared: prepared3, selectedItems: [.readingProgress])
+        XCTAssertEqual(report3.outcome, .skipped)
+        XCTAssertEqual(report3.writtenItemCount, 0)
+        XCTAssertEqual(report3.skippedItemCount, 2)
+        XCTAssertEqual(report3.skippedMissingBookItems, 0)
+        XCTAssertTrue(report3.warnings.isEmpty)
+    }
+
     // MARK: - Fixture
 
     @MainActor
@@ -1414,6 +1520,7 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
 
     @MainActor
     private func makeFixture(
+        localLibrary: LocalBookLibrary? = nil,
         deviceClass: ReaderLayoutPreset.DeviceClass? = nil,
         verticalSafeArea: BackupVerticalSafeArea? = nil,
         customCoversRootURL: URL = BookCustomCoverFiles.root
@@ -1440,7 +1547,7 @@ final class LocalBackupSelectiveArchiveTests: XCTestCase {
             bookDataStore: container.backupBookDataStore,
             fetchSearchHistoryUseCase: fetchSearch,
             saveSearchHistoryUseCase: saveSearch,
-            localLibrary: nil,
+            localLibrary: localLibrary,
             userDefaults: defaults,
             appearanceLibrary: nil,
             premiumGate: premiumGate,

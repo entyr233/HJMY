@@ -349,6 +349,9 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
 
         var scopes: [ScopeFrame] = [ScopeFrame(isFunction: true, shadowsVoice: false, shadowsGlobalThis: false, isObjectLiteral: false)]
         var pendingFuncShadow: (voice: Bool, globalThis: Bool)?
+        var exprArrowFrames: [(scopeCount: Int, paren: Int, bracket: Int)] = []
+        var globalParen = 0
+        var globalBracket = 0
         var varKind: String?
         var varDeclDepth = 0
         var expectBinding = false
@@ -421,6 +424,15 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
             let prev = idx > 0 ? tokens[idx - 1] : nil
             let next = idx + 1 < tokens.count ? tokens[idx + 1] : nil
 
+            while let top = exprArrowFrames.last,
+                  scopes.count == top.scopeCount,
+                  globalParen == top.paren,
+                  globalBracket == top.bracket,
+                  [",", ";", ")", "]", "}"].contains(tok.text) {
+                scopes.removeLast()
+                exprArrowFrames.removeLast()
+            }
+
             // Function declaration / expression parameter shadowing
             if tok.isIdentifier, tok.text == "function", prev?.text != "." {
                 var c = idx + 1
@@ -450,16 +462,15 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
                 if idx < tokens.count, tokens[idx].text == "{" {
                     pendingFuncShadow = (shadowsVoice, shadowsGlobalThis)
                 } else if shadowsVoice || shadowsGlobalThis {
-                    // 表达式体结束后仍须检查外部变量；若仅遮蔽 voice，仍需识别体内的 globalThis.voice。
-                    var depth = 0
-                    while idx < tokens.count {
-                        let text = tokens[idx].text
-                        if depth == 0, [",", ";", ")", "]", "}"].contains(text) { break }
-                        if !shadowsGlobalThis, isGlobalVoiceRead(at: idx) { return true }
-                        if ["(", "[", "{"].contains(text) { depth += 1 }
-                        if [")", "]", "}"].contains(text) { depth -= 1 }
-                        idx += 1
-                    }
+                    // 表达式体同样作为独立函数作用域压栈，使 voice 与 globalThis 遮蔽互不干扰，
+                    // 并沿用主循环的对象字面量键、属性读取与嵌套箭头函数判定。
+                    scopes.append(ScopeFrame(
+                        isFunction: true,
+                        shadowsVoice: shadowsVoice,
+                        shadowsGlobalThis: shadowsGlobalThis,
+                        isObjectLiteral: false
+                    ))
+                    exprArrowFrames.append((scopeCount: scopes.count, paren: globalParen, bracket: globalBracket))
                 }
                 continue
             }
@@ -483,6 +494,10 @@ struct LegadoHTTPTTSRule: Codable, Equatable, Sendable {
                 idx += 1
                 continue
             }
+            if tok.text == "(" { globalParen += 1 }
+            else if tok.text == ")", globalParen > 0 { globalParen -= 1 }
+            else if tok.text == "[" { globalBracket += 1 }
+            else if tok.text == "]", globalBracket > 0 { globalBracket -= 1 }
             if tok.text == "?", next?.text != ".", next?.text != "?" { ternaryDepth += 1 }
             else if tok.text == ":", ternaryDepth > 0, !(scopes.last?.isObjectLiteral == true && next != nil) { ternaryDepth -= 1 }
 

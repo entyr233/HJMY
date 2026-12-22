@@ -694,7 +694,7 @@ struct LocalBackupModuleWriter {
             if let localLibrary {
                 let batch = try await localLibrary.applyRestoredGroupsBatch(localAssignments)
                 assigned += batch.applied
-                skippedMissing += batch.skipped
+                skippedMissing += batch.missingBooks
             } else {
                 skippedMissing += localAssignments.count
             }
@@ -709,14 +709,20 @@ struct LocalBackupModuleWriter {
         var onlineCount = 0
         var comicCount = 0
         var localCount = 0
+        var missingLocalCount = 0
         defer {
             state.report.writtenItemCount += onlineCount + comicCount + localCount
+            state.report.skippedMissingBookItems += missingLocalCount
             if onlineCount > 0 || comicCount > 0 || localCount > 0 {
                 state.didChangeBookshelf = true
             }
             var line = String(localized: "阅读进度：更新在线 \(onlineCount) 条")
             if comicCount > 0 { line += String(localized: "，漫画 \(comicCount) 条") }
             if localCount > 0 { line += String(localized: "，本地 \(localCount) 本") }
+            if missingLocalCount > 0 {
+                line += String(localized: "，缺书跳过 \(missingLocalCount) 本")
+                state.report.warnings.append(String(localized: "有 \(missingLocalCount) 本本地书籍不在当前书库中，其阅读进度未写入；请先导入同一本原书后再重试恢复。"))
+            }
             state.report.summaryLines.append(line)
         }
 
@@ -757,10 +763,15 @@ struct LocalBackupModuleWriter {
             }
         }
 
-        if let localLibrary, !progressPayload.local.isEmpty {
-            let batch = try await localLibrary.applyRestoredProgressBatch(progressPayload.local)
-            localCount += batch.applied
-            state.report.skippedItemCount += batch.skipped
+        if !progressPayload.local.isEmpty {
+            if let localLibrary {
+                let batch = try await localLibrary.applyRestoredProgressBatch(progressPayload.local)
+                localCount += batch.applied
+                state.report.skippedItemCount += batch.skipped
+                missingLocalCount += batch.missingBooks
+            } else {
+                missingLocalCount += progressPayload.local.count
+            }
         }
     }
 

@@ -210,10 +210,11 @@ actor LocalBookLibraryWorker {
         let books: [LocalBook]
         let applied: Int
         let skipped: Int
+        let missingBooks: Int
         let changed: Bool
     }
 
-    /// 同一批记录只保存一次索引。分组统计匹配数，进度统计接受的记录数。
+    /// 同一批记录只保存一次索引。缺书与已存在但未更新（如本机进度更新）分开统计。
     private func restoreBatch<Record>(
         _ records: [Record], keyedBy id: KeyPath<Record, String>,
         update: (inout LocalBook, Record) -> Bool
@@ -223,11 +224,19 @@ actor LocalBookLibraryWorker {
         for (index, book) in books.enumerated() { indexByID[book.id] = index }
 
         var applied = 0
+        var skipped = 0
+        var missingBooks = 0
         var changed = false
         for record in records {
-            guard let index = indexByID[record[keyPath: id]] else { continue }
+            guard let index = indexByID[record[keyPath: id]] else {
+                missingBooks += 1
+                continue
+            }
             var book = books[index]
-            guard update(&book, record) else { continue }
+            guard update(&book, record) else {
+                skipped += 1
+                continue
+            }
             applied += 1
             if book != books[index] {
                 books[index] = book
@@ -235,7 +244,7 @@ actor LocalBookLibraryWorker {
             }
         }
         if changed { try save(books) }
-        return RestoreBatch(books: books, applied: applied, skipped: records.count - applied, changed: changed)
+        return RestoreBatch(books: books, applied: applied, skipped: skipped, missingBooks: missingBooks, changed: changed)
     }
 
     func applyRestoredGroupsBatch(_ assignments: [BackupBookGroupAssignment]) throws -> RestoreBatch {
@@ -677,17 +686,17 @@ final class LocalBookLibrary: ObservableObject {
         return true
     }
 
-    private func publishRestoredBatch(_ batch: LocalBookLibraryWorker.RestoreBatch) -> (applied: Int, skipped: Int) {
+    private func publishRestoredBatch(_ batch: LocalBookLibraryWorker.RestoreBatch) -> (applied: Int, skipped: Int, missingBooks: Int) {
         if batch.changed || !hasLoadedOnce { books = batch.books }
         if !hasLoadedOnce { hasLoadedOnce = true }
-        return (batch.applied, batch.skipped)
+        return (batch.applied, batch.skipped, batch.missingBooks)
     }
 
-    func applyRestoredGroupsBatch(_ assignments: [BackupBookGroupAssignment]) async throws -> (applied: Int, skipped: Int) {
+    func applyRestoredGroupsBatch(_ assignments: [BackupBookGroupAssignment]) async throws -> (applied: Int, skipped: Int, missingBooks: Int) {
         publishRestoredBatch(try await worker.applyRestoredGroupsBatch(assignments))
     }
 
-    func applyRestoredProgressBatch(_ records: [BackupLocalProgressRecord]) async throws -> (applied: Int, skipped: Int) {
+    func applyRestoredProgressBatch(_ records: [BackupLocalProgressRecord]) async throws -> (applied: Int, skipped: Int, missingBooks: Int) {
         publishRestoredBatch(try await worker.applyRestoredProgressBatch(records))
     }
 

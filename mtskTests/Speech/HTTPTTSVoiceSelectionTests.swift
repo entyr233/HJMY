@@ -499,4 +499,24 @@ struct HTTPTTSVoiceSelectionTests {
             #expect(!rule.supportsVoiceSelection)
         }
     }
+
+    @Test func arrowExpressionBodyAppliesVoiceAndGlobalThisShadowingIndependently() {
+        for (id, script) in [
+            (420, #"const pick = (globalThis) => voice; "https://tts.example.test/synth?voice=" + pick({})"#),
+            (421, #"const pick = (voice) => globalThis.voice; "https://tts.example.test/synth?voice=" + pick("fixed")"#),
+            (422, #"const pick = (globalThis) => globalThis.voice; "https://tts.example.test/synth?voice=" + encodeURIComponent(globalThis.voice)"#)
+        ] {
+            let rule = LegadoHTTPTTSRule(id: id, name: "ArrowIndependentPositive", url: "@js:" + script)
+            #expect(rule.supportsVoiceSelection)
+        }
+
+        for (id, script) in [
+            (423, #"const pick = (globalThis) => globalThis.voice; "https://tts.example.test/synth?voice=" + pick({ voice: "x" })"#),
+            (424, #"const pick = (globalThis, voice) => globalThis.voice || voice; "https://tts.example.test/synth?voice=" + pick({ voice: "x" }, "y")"#),
+            (425, #"const pick = (globalThis) => ({ voice: "fixed" }); "https://tts.example.test/synth?voice=" + pick({}).voice"#)
+        ] {
+            let rule = LegadoHTTPTTSRule(id: id, name: "ArrowIndependentNegative", url: "@js:" + script)
+            #expect(!rule.supportsVoiceSelection)
+        }
+    }
 }
