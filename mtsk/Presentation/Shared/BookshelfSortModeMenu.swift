@@ -18,37 +18,24 @@ extension BookshelfSortMode {
     }
 }
 
-/// A menu row in Settings that opens the shared Bookshelf sort options.
+/// A picker row in Settings backed by `BookshelfSortMode` (matches sibling Settings pickers' native tint & layout).
 struct BookshelfSortModeMenuRow: View {
     @Binding var selectionRaw: String
-    var title = "书架排序方式"
+    var title: LocalizedStringKey = "书架排序方式"
 
-    private var selectedMode: BookshelfSortMode {
-        BookshelfSortMode.fromPersistedValue(selectionRaw)
+    private var selection: Binding<BookshelfSortMode> {
+        Binding(
+            get: { BookshelfSortMode.fromPersistedValue(selectionRaw) },
+            set: { selectionRaw = $0.rawValue }
+        )
     }
 
     var body: some View {
-        Menu {
-            BookshelfSortMode.menuItems(selected: selectedMode) { mode in
-                selectionRaw = mode.rawValue
+        Picker(title, selection: selection) {
+            ForEach(BookshelfSortMode.allCases) { mode in
+                Text(mode.title).tag(mode)
             }
-        } label: {
-            HStack(spacing: 8) {
-                Text(title)
-                    .foregroundStyle(Color.primary)
-                Spacer(minLength: 12)
-                Text(selectedMode.title)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .contentShape(Rectangle())
-            .accessibilityElement(children: .combine)
         }
-        .accessibilityLabel(Text(title))
-        .accessibilityValue(Text(selectedMode.title))
         .accessibilityIdentifier("settings.bookshelf.sort")
     }
 }
