@@ -1781,7 +1781,7 @@ final class ReaderPreferencesStore: ObservableObject {
         _ profile: ReaderBookAppearanceProfile,
         using appearance: ReaderAppearanceLibrary?
     ) -> (profile: ReaderBookAppearanceProfile, fallback: BackupGlobalAppearanceRestoreFallback) {
-        var resolved = profile.synchronizingLayoutToDay()
+        var resolved = profile
         var fallback = BackupGlobalAppearanceRestoreFallback()
 
         func reconcile(_ variant: inout ReaderBookAppearanceProfile.Variant, isDark: Bool) -> Bool {
@@ -1876,14 +1876,13 @@ final class ReaderPreferencesStore: ObservableObject {
         ) else {
             return nil
         }
-        let normalized = result.profile.synchronizingLayoutToDay()
-        if (normalized != result.profile || result.didBackfillLegacyFields),
+        if result.didBackfillLegacyFields,
            !result.hasDeferredVerticalWidgetMigration,
-           let data = try? JSONEncoder().encode(normalized),
+           let data = try? JSONEncoder().encode(result.profile),
            let json = String(data: data, encoding: .utf8) {
             defaults.set(json, forKey: Key.globalAppearance)
         }
-        return normalized
+        return result.profile
     }
 
     static func loadAndMigrateBookAppearance(
@@ -1899,13 +1898,12 @@ final class ReaderPreferencesStore: ObservableObject {
         ) else {
             return nil
         }
-        let normalized = result.profile.synchronizingLayoutToDay()
-        if (normalized != result.profile || result.didBackfillLegacyFields),
+        if result.didBackfillLegacyFields,
            !result.hasDeferredVerticalWidgetMigration,
-           let data = try? JSONEncoder().encode(normalized) {
+           let data = try? JSONEncoder().encode(result.profile) {
             defaults.set(data, forKey: key)
         }
-        return normalized
+        return result.profile
     }
 
     static func notifyGlobalAppearanceUpdated(_ profile: ReaderBookAppearanceProfile?, in defaults: UserDefaults) {
@@ -1938,14 +1936,13 @@ final class ReaderPreferencesStore: ObservableObject {
     }
 
     private func storeGlobalAppearance(_ profile: ReaderBookAppearanceProfile) throws {
-        let normalized = profile.synchronizingLayoutToDay()
-        let data = try JSONEncoder().encode(normalized)
+        let data = try JSONEncoder().encode(profile)
         guard let json = String(data: data, encoding: .utf8) else {
             throw ReaderAppearanceError.invalid("无法编码全局阅读方案。")
         }
         defaults.set(json, forKey: Key.globalAppearance)
-        globalAppearance = normalized
-        Self.globalAppearanceUpdates.send((defaults, normalized))
+        globalAppearance = profile
+        Self.globalAppearanceUpdates.send((defaults, profile))
     }
 
     private func loadBookAppearance(for bookID: String) -> ReaderBookAppearanceProfile? {
@@ -1953,11 +1950,10 @@ final class ReaderPreferencesStore: ObservableObject {
     }
 
     private func storeBookAppearance(_ profile: ReaderBookAppearanceProfile, for bookID: String) throws {
-        let normalized = profile.synchronizingLayoutToDay()
-        let data = try JSONEncoder().encode(normalized)
+        let data = try JSONEncoder().encode(profile)
         defaults.set(data, forKey: Key.bookAppearancePrefix + bookID)
         // Deliver on the main actor before a second window can edit its cached copy.
-        Self.bookAppearanceUpdates.send((defaults, bookID, normalized))
+        Self.bookAppearanceUpdates.send((defaults, bookID, profile))
     }
 
     private func updateBookAppearance(persist: Bool = true, _ update: (inout ReaderBookAppearanceProfile) -> Void) {

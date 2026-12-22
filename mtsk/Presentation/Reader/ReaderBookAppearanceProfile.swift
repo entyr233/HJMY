@@ -105,14 +105,6 @@ struct ReaderBookAppearanceProfile: Codable, Equatable, Sendable {
             night.layout = newValue
         }
     }
-
-    /// 将历史方案中可能分叉的夜间排版同步为白天排版，确保昼夜排版统一。
-    func synchronizingLayoutToDay() -> ReaderBookAppearanceProfile {
-        guard night.layout != day.layout else { return self }
-        var copy = self
-        copy.night.layout = copy.day.layout
-        return copy
-    }
 }
 
 struct ReaderBookAppearanceDraft: Identifiable, Sendable {

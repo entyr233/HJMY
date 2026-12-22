@@ -350,6 +350,75 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertEqual(bookStore.lineSpacing, 10)
     }
 
+    func testSingleSidedNightLayoutGlobalAppearanceDecodes() throws {
+        let nightOnlyJSON = """
+        {
+          "enabled": true,
+          "mode": "system",
+          "day": { "themeIndex": 12 },
+          "night": { "themeIndex": 11, "layout": { "fontSize": 21, "lineSpacing": 10 } }
+        }
+        """
+        let decoded = try JSONDecoder().decode(ReaderBookAppearanceProfile.self, from: Data(nightOnlyJSON.utf8))
+        XCTAssertEqual(decoded.day.layout.fontSize, 21)
+        XCTAssertEqual(decoded.night.layout.fontSize, 21)
+    }
+
+    func testLegacyDivergedDayNightLayoutUpgradeAndRollbackPreservesNightLayout() throws {
+        var dayLayout = ReaderLayoutPreferences(snapshot: ReaderLayoutSnapshot(), fontName: "", layoutPresetID: "default1")
+        dayLayout.fontSize = 18
+        var nightLayout = ReaderLayoutPreferences(snapshot: ReaderLayoutSnapshot(), fontName: "", layoutPresetID: "default1")
+        nightLayout.fontSize = 24
+
+        let legacyProfile = ReaderBookAppearanceProfile(
+            enabled: true,
+            mode: .system,
+            day: .init(themeIndex: 4, layout: dayLayout),
+            night: .init(themeIndex: 11, layout: nightLayout)
+        )
+        let encoded = try JSONEncoder().encode(legacyProfile)
+        let encodedJSON = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+        defaults.set(encodedJSON, forKey: ReaderPreferencesStore.globalAppearanceStorageKey)
+        defaults.set(encoded, forKey: ReaderPreferencesStore.bookAppearanceStoragePrefix + "book-18-24")
+
+        // 1. Upgrade: loading and reading in both day and night applies unified day layout (18) at runtime.
+        let globalStore = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        globalStore.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-global", systemIsDark: false))
+        XCTAssertEqual(globalStore.fontSize, 18)
+        XCTAssertEqual(globalStore.themeIndex, 4)
+
+        globalStore.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-global", systemIsDark: true))
+        XCTAssertEqual(globalStore.fontSize, 18)
+        XCTAssertEqual(globalStore.themeIndex, 11)
+
+        // Switching mode without editing typography must not clobber persisted night.layout (24).
+        XCTAssertTrue(globalStore.toggleBookAppearance())
+        XCTAssertEqual(globalStore.fontSize, 18)
+
+        let bookStore = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        bookStore.bindBookAppearance(to: ReaderBookAppearanceScope(bookID: "book-18-24", systemIsDark: true))
+        XCTAssertEqual(bookStore.fontSize, 18)
+        XCTAssertEqual(bookStore.themeIndex, 11)
+
+        // 2. Rollback simulation: persisted UserDefaults still retain day=18 / night=24 for pre-unification code.
+        let storedGlobalJSON = try XCTUnwrap(defaults.string(forKey: ReaderPreferencesStore.globalAppearanceStorageKey))
+        let rolledBackGlobal = try JSONDecoder().decode(ReaderBookAppearanceProfile.self, from: Data(storedGlobalJSON.utf8))
+        XCTAssertEqual(rolledBackGlobal.day.layout.fontSize, 18)
+        XCTAssertEqual(rolledBackGlobal.night.layout.fontSize, 24)
+
+        let storedBookData = try XCTUnwrap(defaults.data(forKey: ReaderPreferencesStore.bookAppearanceStoragePrefix + "book-18-24"))
+        let rolledBackBook = try JSONDecoder().decode(ReaderBookAppearanceProfile.self, from: storedBookData)
+        XCTAssertEqual(rolledBackBook.day.layout.fontSize, 18)
+        XCTAssertEqual(rolledBackBook.night.layout.fontSize, 24)
+
+        // 3. Explicit typography edit unifies both sides when persisted.
+        globalStore.fontSize = 20
+        let updatedGlobalJSON = try XCTUnwrap(defaults.string(forKey: ReaderPreferencesStore.globalAppearanceStorageKey))
+        let updatedGlobal = try JSONDecoder().decode(ReaderBookAppearanceProfile.self, from: Data(updatedGlobalJSON.utf8))
+        XCTAssertEqual(updatedGlobal.day.layout.fontSize, 20)
+        XCTAssertEqual(updatedGlobal.night.layout.fontSize, 20)
+    }
+
     func testCustomThemeDeletionReferenceScanAndCleanup() async throws {
         let customDay = try await library.addTheme(
             title: "晨雾米纸",
