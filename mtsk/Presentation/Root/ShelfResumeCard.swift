@@ -137,7 +137,7 @@ struct ShelfResumeCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "arrow.right")
                 .appFont(size: 14, weight: .semibold)
-                .foregroundStyle(InkPaper.surface)
+                .foregroundStyle(.white)
                 .frame(width: 36, height: 36)
                 .background(RoundedRectangle(cornerRadius: 8).fill(InkPaper.accent))
                 .accessibilityHidden(true)
