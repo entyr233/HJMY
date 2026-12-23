@@ -2428,9 +2428,8 @@ private struct ReaderScreen: View {
 
             ReaderMoreQuickToggleRow(
                 preferences: readerPreferences,
-                trailingAction: viewModel.catalogNotice != nil
-                    ? (title: "重试目录", action: { Task { _ = await viewModel.reloadCatalog() } })
-                    : nil
+                trailingTitle: viewModel.catalogNotice != nil ? "重试目录" : nil,
+                onTrailingAction: { Task { _ = await viewModel.reloadCatalog() } }
             )
         }
         .frame(maxWidth: .infinity)

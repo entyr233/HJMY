@@ -2228,7 +2228,8 @@ struct ReaderMoreQuickToggleRow: View {
     @ObservedObject var preferences: ReaderPreferencesStore
     var showsAutoDarkMode: Bool = true
     var autoDarkAccessibilityIdentifier: String? = nil
-    var trailingAction: (title: String, action: () -> Void)? = nil
+    var trailingTitle: String? = nil
+    var onTrailingAction: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 0) {
@@ -2246,9 +2247,9 @@ struct ReaderMoreQuickToggleRow: View {
             ReaderToolbarTextButton(title: "隐藏小横条", isSelected: preferences.autoHideHomeIndicator) {
                 preferences.autoHideHomeIndicator.toggle()
             }
-            if let trailingAction {
+            if let trailingTitle, let onTrailingAction {
                 ReaderSettingsVerticalDivider()
-                ReaderToolbarTextButton(title: trailingAction.title, isSelected: false, action: trailingAction.action)
+                ReaderToolbarTextButton(title: trailingTitle, isSelected: false, action: onTrailingAction)
             }
         }
         .padding(.horizontal, 18)
