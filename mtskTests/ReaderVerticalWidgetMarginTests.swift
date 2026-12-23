@@ -933,7 +933,11 @@ final class ReaderVerticalWidgetMarginTests: XCTestCase {
         )
 
         // 2. Following body margins shifts bottom padding via layout.widgetInsets.
-        var layout = ReaderLayoutPreferences()
+        var layout = ReaderLayoutPreferences(
+            snapshot: ReaderLayoutSnapshot(),
+            fontName: "",
+            layoutPresetID: "default1"
+        )
         layout.horizontalPadding = 24
         layout.bottomMargin = 18
         layout.widgetBottom = 0
