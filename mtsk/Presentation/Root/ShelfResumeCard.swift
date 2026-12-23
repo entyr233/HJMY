@@ -140,7 +140,7 @@ struct ShelfResumeCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "arrow.right")
                 .appFont(size: 14, weight: .semibold)
-                .foregroundStyle(Self.arrowForegroundColor(in: AppSkinPalette.active))
+                .foregroundStyle(Self.arrowForeground(in: AppSkinPalette.active))
                 .frame(width: 36, height: 36)
                 .background(RoundedRectangle(cornerRadius: 8).fill(InkPaper.accent))
                 .accessibilityHidden(true)
@@ -173,95 +173,23 @@ struct ShelfResumeCard: View {
     // MARK: - 箭头前景高对比解析
 
     #if canImport(UIKit)
-    nonisolated static func arrowForegroundColor(in palette: AppSkinPalette = AppSkinPalette.active) -> Color {
+    nonisolated static func arrowForeground(in palette: AppSkinPalette = AppSkinPalette.active) -> Color {
         Color(uiColor: UIColor { traits in
-            arrowForegroundUIColor(in: palette, traitCollection: traits)
+            arrowForegroundUI(in: palette, traitCollection: traits)
         })
     }
 
-    /// 按当前外观解析后的强调色选择不透明的高对比箭头前景；
-    /// 强调色带透明度时先按「画布 ← 卡片表面 ← 强调色」合成，再按 WCAG 对比度决定浅/深前景。
-    nonisolated static func arrowForegroundUIColor(
-        in palette: AppSkinPalette,
-        traitCollection: UITraitCollection
-    ) -> UIColor {
-        let minimumWhiteContrast: CGFloat = 3.5
-        let backdrop = effectiveBackdropRGBA(in: palette, traitCollection: traitCollection)
-        let accent = composite(rgba(of: palette.ui(.inkAccent), traitCollection: traitCollection), over: backdrop)
-        let accentLuminance = relativeLuminance(of: accent)
-        if wcagContrastRatio(1.0, accentLuminance) >= minimumWhiteContrast {
-            return .white
-        }
-        return UIColor(red: 29.0 / 255.0, green: 27.0 / 255.0, blue: 24.0 / 255.0, alpha: 1)
-    }
-
-    nonisolated static func wcagContrastRatio(_ l1: CGFloat, _ l2: CGFloat) -> CGFloat {
-        let lighter = max(l1, l2)
-        let darker = min(l1, l2)
-        return (lighter + 0.05) / (darker + 0.05)
-    }
-
-    nonisolated static func wcagRelativeLuminance(of color: UIColor, traitCollection: UITraitCollection) -> CGFloat {
-        relativeLuminance(of: rgba(of: color, traitCollection: traitCollection))
-    }
-
-    private struct RGBA {
-        let r: CGFloat
-        let g: CGFloat
-        let b: CGFloat
-        let a: CGFloat
-    }
-
-    nonisolated private static func effectiveBackdropRGBA(
-        in palette: AppSkinPalette,
-        traitCollection: UITraitCollection
-    ) -> RGBA {
-        let base: RGBA = traitCollection.userInterfaceStyle == .dark
-            ? RGBA(r: 0, g: 0, b: 0, a: 1)
-            : RGBA(r: 1, g: 1, b: 1, a: 1)
-        let canvas = composite(rgba(of: palette.ui(.inkCanvas), traitCollection: traitCollection), over: base)
-        return composite(rgba(of: palette.ui(.inkSurface), traitCollection: traitCollection), over: canvas)
-    }
-
-    nonisolated private static func rgba(of color: UIColor, traitCollection: UITraitCollection) -> RGBA {
-        let resolved = color.resolvedColor(with: traitCollection)
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        if resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
-            return RGBA(r: clamp01(r), g: clamp01(g), b: clamp01(b), a: clamp01(a))
-        }
-        var white: CGFloat = 0
-        if resolved.getWhite(&white, alpha: &a) {
-            let w = clamp01(white)
-            return RGBA(r: w, g: w, b: w, a: clamp01(a))
-        }
-        return RGBA(r: 0, g: 0, b: 0, a: 1)
-    }
-
-    nonisolated private static func composite(_ foreground: RGBA, over background: RGBA) -> RGBA {
-        let alpha = foreground.a
-        let inv = 1 - alpha
-        return RGBA(
-            r: foreground.r * alpha + background.r * inv,
-            g: foreground.g * alpha + background.g * inv,
-            b: foreground.b * alpha + background.b * inv,
-            a: alpha + background.a * inv
-        )
-    }
-
-    nonisolated private static func relativeLuminance(of rgba: RGBA) -> CGFloat {
-        0.2126 * sRGBToLinear(rgba.r) + 0.7152 * sRGBToLinear(rgba.g) + 0.0722 * sRGBToLinear(rgba.b)
-    }
-
-    nonisolated private static func sRGBToLinear(_ channel: CGFloat) -> CGFloat {
-        let c = clamp01(channel)
-        return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-    }
-
-    nonisolated private static func clamp01(_ value: CGFloat) -> CGFloat {
-        min(max(value, 0), 1)
+    nonisolated static func arrowForegroundUI(in palette: AppSkinPalette, traitCollection: UITraitCollection) -> UIColor {
+        let luminance = MTSKLightWipeTransitionSpec.relativeLuminance(
+            of: palette.ui(.inkAccent),
+            traitCollection: traitCollection
+        ) ?? 0
+        return luminance >= 0.5
+            ? InkPaperRaw.ink.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+            : .white
     }
     #else
-    nonisolated static func arrowForegroundColor(in palette: AppSkinPalette = AppSkinPalette.active) -> Color {
+    nonisolated static func arrowForeground(in palette: AppSkinPalette = AppSkinPalette.active) -> Color {
         .white
     }
     #endif
