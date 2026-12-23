@@ -392,4 +392,110 @@ struct CatalogDisplayProjectionTests {
             usesReaderFullscreenLayout: true
         ))
     }
+
+    @Test func catalogTransitionPolicyAllowsNormalAndIncomingSelection() {
+        #expect(!CatalogTransitionExitPolicy.isExiting(
+            isDisappearing: false,
+            isReversingAppear: false,
+            direction: .none,
+            isInteractive: false,
+            isCancelled: false
+        ))
+        #expect(!CatalogTransitionExitPolicy.isExiting(
+            isDisappearing: false,
+            isReversingAppear: false,
+            direction: .incoming,
+            isInteractive: false,
+            isCancelled: false
+        ))
+        #expect(!CatalogTransitionExitPolicy.isExiting(
+            isDisappearing: false,
+            isReversingAppear: false,
+            direction: .outgoing,
+            isInteractive: false,
+            isCancelled: true
+        ))
+    }
+
+    @Test func catalogTransitionPolicyBlocksIncomingReverseAndOutgoingExit() {
+        #expect(CatalogTransitionExitPolicy.isExiting(
+            isDisappearing: false,
+            isReversingAppear: false,
+            direction: .incoming,
+            isInteractive: true,
+            isCancelled: false
+        ))
+        #expect(CatalogTransitionExitPolicy.isExiting(
+            isDisappearing: false,
+            isReversingAppear: false,
+            direction: .incoming,
+            isInteractive: false,
+            isCancelled: true
+        ))
+        #expect(CatalogTransitionExitPolicy.isExiting(
+            isDisappearing: false,
+            isReversingAppear: false,
+            direction: .outgoing,
+            isInteractive: true,
+            isCancelled: false
+        ))
+        #expect(CatalogTransitionExitPolicy.isExiting(
+            isDisappearing: false,
+            isReversingAppear: false,
+            direction: .outgoing,
+            isInteractive: false,
+            isCancelled: false
+        ))
+        #expect(CatalogTransitionExitPolicy.isExiting(
+            isDisappearing: true,
+            isReversingAppear: false,
+            direction: .none,
+            isInteractive: false,
+            isCancelled: false
+        ))
+    }
+
+    @Test @MainActor func catalogTransitionObserverStateTransitionsAndCancelRecovery() {
+        let guardState = CatalogTransitionGuard()
+        let observer = CatalogTransitionObserver.Controller()
+        guardState.attach(observer)
+        #expect(!guardState.isExiting)
+        #expect(!guardState.isExitingTransition)
+
+        // Incoming swipe-back begins -> blocks immediately
+        observer.handleAppearInteractionChanged(isInteractive: true, isCancelled: false)
+        #expect(guardState.isExiting)
+        #expect(guardState.isExitingTransition)
+
+        // Incoming swipe-back cancelled/rebounded -> recovers immediately
+        observer.handleAppearInteractionChanged(isInteractive: false, isCancelled: false)
+        #expect(!guardState.isExiting)
+        #expect(!guardState.isExitingTransition)
+
+        // Incoming swipe-back released to exit -> stays blocked through tail
+        observer.handleAppearInteractionChanged(isInteractive: true, isCancelled: false)
+        observer.handleAppearInteractionChanged(isInteractive: false, isCancelled: true)
+        #expect(guardState.isExiting)
+        #expect(guardState.isExitingTransition)
+
+        // Normal appear completion resets reversal flag
+        observer.handleAppearTransitionEnd(isCancelled: false)
+        #expect(!guardState.isExiting)
+        #expect(!guardState.isExitingTransition)
+
+        // Normal disappear -> blocks; cancelled disappear -> recovers
+        observer.handleDisappearStart(isInteractive: true)
+        #expect(guardState.isExiting)
+        observer.handleDisappearInteractionChanged(isInteractive: false, isCancelled: true)
+        #expect(!guardState.isExiting)
+
+        observer.handleDisappearStart(isInteractive: true)
+        #expect(guardState.isExiting)
+        observer.handleDisappearTransitionEnd(isCancelled: true)
+        #expect(!guardState.isExiting)
+
+        CatalogTransitionObserver.dismantleUIViewController(observer, coordinator: ())
+        observer.handleDisappearStart(isInteractive: false)
+        #expect(!guardState.isExiting)
+    }
 }

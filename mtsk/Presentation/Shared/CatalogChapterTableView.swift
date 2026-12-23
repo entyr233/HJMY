@@ -202,6 +202,208 @@ enum CatalogChapterIdentity {
     }
 }
 
+/// 转场方向角色：区分当前目录页是正在推入、正在离开还是无关转场。
+enum CatalogTransitionDirection: String, Equatable, Sendable {
+    case none
+    case incoming
+    case outgoing
+    case other
+}
+
+/// 纯策略：统一决定目录页当前是否处于退出/反向退回态。
+enum CatalogTransitionExitPolicy {
+    static func isExiting(
+        isDisappearing: Bool,
+        isReversingAppear: Bool,
+        direction: CatalogTransitionDirection,
+        isInteractive: Bool,
+        isCancelled: Bool
+    ) -> Bool {
+        if isDisappearing || isReversingAppear { return true }
+        switch direction {
+        case .outgoing:
+            return !isCancelled
+        case .incoming:
+            return isInteractive || isCancelled
+        case .none, .other:
+            return false
+        }
+    }
+}
+
+/// 页面级共享的目录转场退出状态，同时供表格容器与快捷操作栏读取。
+@MainActor
+final class CatalogTransitionGuard: ObservableObject {
+    @Published private(set) var isExiting = false
+    fileprivate weak var observer: CatalogTransitionObserver.Controller?
+
+    var isExitingTransition: Bool {
+        observer?.evaluateIsExiting() ?? isExiting
+    }
+
+    func attach(_ controller: CatalogTransitionObserver.Controller) {
+        controller.guardState = self
+        observer = controller
+    }
+
+    fileprivate func syncPublishedState(_ exiting: Bool) {
+        if isExiting != exiting {
+            isExiting = exiting
+        }
+    }
+}
+
+/// 零尺寸 UIKit 转场观察器，挂在目录页结构分支外层，不依赖表格是否存在。
+struct CatalogTransitionObserver: UIViewControllerRepresentable {
+    let guardState: CatalogTransitionGuard
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        guardState.attach(controller)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        guardState.attach(controller)
+    }
+
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.markDismantled()
+    }
+
+    final class Controller: UIViewController {
+        weak var guardState: CatalogTransitionGuard?
+        private(set) var isDisappearing = false
+        private(set) var isReversingAppear = false
+        private var isDismantled = false
+
+        override func loadView() {
+            view = UIView(frame: .zero)
+            view.isUserInteractionEnabled = false
+        }
+
+        fileprivate func markDismantled() {
+            isDismantled = true
+            if guardState?.observer === self {
+                guardState?.observer = nil
+            }
+            guardState = nil
+        }
+
+        private func resolveTransitionContext() -> (direction: CatalogTransitionDirection, isInteractive: Bool, isCancelled: Bool) {
+            let nav = navigationController
+            var pageVC: UIViewController = self
+            if let nav {
+                var candidate: UIViewController? = self
+                while let current = candidate {
+                    if current.parent === nav {
+                        pageVC = current
+                        break
+                    }
+                    candidate = current.parent
+                }
+            }
+            guard let tc = transitionCoordinator ?? pageVC.transitionCoordinator ?? nav?.transitionCoordinator else {
+                return (.none, false, false)
+            }
+            let direction: CatalogTransitionDirection
+            if tc.viewController(forKey: .to) === pageVC {
+                direction = .incoming
+            } else if tc.viewController(forKey: .from) === pageVC {
+                direction = .outgoing
+            } else {
+                direction = .other
+            }
+            return (direction, tc.isInteractive, tc.isCancelled)
+        }
+
+        func evaluateIsExiting() -> Bool {
+            let snapshot = resolveTransitionContext()
+            return CatalogTransitionExitPolicy.isExiting(
+                isDisappearing: isDisappearing,
+                isReversingAppear: isReversingAppear,
+                direction: snapshot.direction,
+                isInteractive: snapshot.isInteractive,
+                isCancelled: snapshot.isCancelled
+            )
+        }
+
+        func handleAppearInteractionChanged(isInteractive: Bool, isCancelled: Bool) {
+            guard !isDismantled else { return }
+            isReversingAppear = isInteractive || isCancelled
+            guardState?.syncPublishedState(evaluateIsExiting())
+        }
+
+        func handleAppearTransitionEnd(isCancelled: Bool) {
+            guard !isDismantled else { return }
+            if !isCancelled {
+                isDisappearing = false
+                isReversingAppear = false
+            }
+            guardState?.syncPublishedState(evaluateIsExiting())
+        }
+
+        func handleDisappearStart(isInteractive: Bool) {
+            guard !isDismantled else { return }
+            isDisappearing = true
+            guardState?.syncPublishedState(true)
+        }
+
+        func handleDisappearInteractionChanged(isInteractive: Bool, isCancelled: Bool) {
+            guard !isDismantled else { return }
+            if !isInteractive && isCancelled {
+                isDisappearing = false
+                isReversingAppear = false
+            }
+            guardState?.syncPublishedState(evaluateIsExiting())
+        }
+
+        func handleDisappearTransitionEnd(isCancelled: Bool) {
+            guard !isDismantled else { return }
+            if isCancelled {
+                isDisappearing = false
+                isReversingAppear = false
+            }
+            guardState?.syncPublishedState(evaluateIsExiting())
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            let tc = transitionCoordinator ?? parent?.transitionCoordinator ?? navigationController?.transitionCoordinator
+            if tc?.isInteractive != true {
+                isDisappearing = false
+                isReversingAppear = false
+            }
+            guardState?.syncPublishedState(evaluateIsExiting())
+            tc?.notifyWhenInteractionChanges { [weak self] context in
+                self?.handleAppearInteractionChanged(isInteractive: context.isInteractive, isCancelled: context.isCancelled)
+            }
+            tc?.animate(alongsideTransition: nil) { [weak self] context in
+                self?.handleAppearTransitionEnd(isCancelled: context.isCancelled)
+            }
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            isDisappearing = false
+            isReversingAppear = false
+            guardState?.syncPublishedState(false)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            let tc = transitionCoordinator ?? parent?.transitionCoordinator ?? navigationController?.transitionCoordinator
+            handleDisappearStart(isInteractive: tc?.isInteractive == true)
+            tc?.notifyWhenInteractionChanges { [weak self] context in
+                self?.handleDisappearInteractionChanged(isInteractive: context.isInteractive, isCancelled: context.isCancelled)
+            }
+            tc?.animate(alongsideTransition: nil) { [weak self] context in
+                self?.handleDisappearTransitionEnd(isCancelled: context.isCancelled)
+            }
+        }
+    }
+}
+
 /// UIKit-backed catalog chapter list providing synchronous, exact current-chapter centering across
 /// variable-height rows and animated drawer/push presentations.
 struct CatalogChapterTableView: UIViewRepresentable {
@@ -232,6 +434,7 @@ struct CatalogChapterTableView: UIViewRepresentable {
     var displayNumbersByOffset: [Int?]? = nil
     var topOverlayInset: CGFloat = 0
     var isInteractiveDismissing: Bool = false
+    var transitionGuard: CatalogTransitionGuard? = nil
     var onQuickBarCollapsedChange: ((Bool) -> Void)? = nil
     var onCanScrollChange: ((Bool) -> Void)? = nil
     #if DEBUG
@@ -266,6 +469,9 @@ struct CatalogChapterTableView: UIViewRepresentable {
         container.onLayout = { [weak coordinator] in
             coordinator?.handleTableLayoutPass()
         }
+        container.shouldBlockInteraction = { [weak coordinator] in
+            coordinator?.isInteractionBlocked ?? false
+        }
         coordinator.configureRefreshControl(on: tableView, hasRefresh: onRefresh != nil)
         coordinator.sync(from: self, dynamicTypeSize: dynamicTypeSize, isInitial: true)
         return container
@@ -275,6 +481,9 @@ struct CatalogChapterTableView: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.controller = controller
         controller.coordinator = coordinator
+        container.shouldBlockInteraction = { [weak coordinator] in
+            coordinator?.isInteractionBlocked ?? false
+        }
         let bgColor = (isInk || usesPaperRows) ? InkPaper.uiCanvas : AppSkinPalette.active.ui(.pageCanvas)
         if container.backgroundColor != bgColor {
             container.backgroundColor = bgColor
@@ -285,6 +494,7 @@ struct CatalogChapterTableView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: CatalogTableContainerView, coordinator: Coordinator) {
+        uiView.shouldBlockInteraction = nil
         coordinator.cancelDeferredWork()
     }
 
@@ -980,18 +1190,30 @@ struct CatalogChapterTableView: UIViewRepresentable {
             return 46
         }
 
-        func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
-            guard parent.rows.indices.contains(indexPath.row) else { return nil }
+        var isInteractionBlocked: Bool {
+            parent.isInteractiveDismissing || parent.transitionGuard?.isExitingTransition == true
+        }
+
+        private func selectableRow(at indexPath: IndexPath, in tableView: UITableView) -> Bool {
+            guard tableView.window != nil, !isInteractionBlocked,
+                  parent.rows.indices.contains(indexPath.row) else { return false }
             let row = parent.rows[indexPath.row]
-            return parent.chapters[row.offset].isVolume ? nil : indexPath
+            return !parent.chapters[row.offset].isVolume
+        }
+
+        func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
+            selectableRow(at: indexPath, in: tableView)
+        }
+
+        func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
+            selectableRow(at: indexPath, in: tableView) ? indexPath : nil
         }
 
         func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
             tableView.deselectRow(at: indexPath, animated: true)
-            guard parent.rows.indices.contains(indexPath.row) else { return }
+            guard selectableRow(at: indexPath, in: tableView) else { return }
             let row = parent.rows[indexPath.row]
             let chapter = parent.chapters[row.offset]
-            guard !chapter.isVolume else { return }
             userInteractedSinceTrigger = true
             pendingAutoCenter = false
             deferredCenter?.cancel()
@@ -1030,6 +1252,7 @@ struct CatalogChapterTableView: UIViewRepresentable {
 final class CatalogTableContainerView: UIView {
     let tableView = UITableView(frame: .zero, style: .plain)
     var onLayout: (() -> Void)?
+    var shouldBlockInteraction: (() -> Bool)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1046,6 +1269,11 @@ final class CatalogTableContainerView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if shouldBlockInteraction?() == true { return nil }
+        return super.hitTest(point, with: event)
     }
 
     override func didMoveToWindow() {

@@ -105,6 +105,7 @@ struct CatalogPageView: View {
     #endif
     @StateObject private var displayProjection = CatalogDisplayProjection()
     @StateObject private var scrollController = CatalogScrollController()
+    @StateObject private var transitionGuard = CatalogTransitionGuard()
     /// 这一刻还有没有系统 tab bar 压在页面底部。导航到下一层时它正在收起，
     /// 布局用到的安全区却还是「带 tab bar」的旧值，这一帧补边就会短一截。
     @State private var hasBottomBar: Bool?
@@ -169,6 +170,7 @@ struct CatalogPageView: View {
                 // 本地/漫画/有声书的目录是全屏覆层或 sheet，不是导航推入的页面。
                 // 这里沿用在线阅读器原来的安全区布局，避免把目录头部顶到状态栏外。
                 pageContent(rows: rows, currentIndex: currentIndex, resolvedCurrentID: resolvedCurrentID)
+                    .allowsHitTesting(!transitionGuard.isExiting)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(pageBackground.ignoresSafeArea())
             } else {
@@ -178,6 +180,7 @@ struct CatalogPageView: View {
                 pageBackground
                     .overlay {
                         pageContent(rows: rows, currentIndex: currentIndex, resolvedCurrentID: resolvedCurrentID)
+                            .allowsHitTesting(!transitionGuard.isExiting)
                             .padding(.top, CatalogPageLayout.topSafeInset)
                             .ignoresSafeArea(edges: bottomBarOccupiesSpace ? [.top] : [.top, .bottom])
                     }
@@ -208,6 +211,14 @@ struct CatalogPageView: View {
             debouncedSearchText = searchText
             searchExpanded = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             isQuickBarCollapsed = false
+        }
+        .background {
+            if !isReaderFullscreen {
+                CatalogTransitionObserver(guardState: transitionGuard)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
         // 推入的下一层把 tab bar 收起后，这层页面占到的安全区才会跟着变。阅读器全屏目录不在 Tab Bar 内，跳过此探测。
         .background {
@@ -964,6 +975,7 @@ struct CatalogPageView: View {
             displayNumbersByOffset: displayNumbersByOffset,
             topOverlayInset: topOverlayInset,
             isInteractiveDismissing: isInteractiveDismissing,
+            transitionGuard: isReaderFullscreen ? nil : transitionGuard,
             onQuickBarCollapsedChange: isReaderFullscreen ? { collapsed in
                 if isQuickBarCollapsed != collapsed {
                     isQuickBarCollapsed = collapsed
