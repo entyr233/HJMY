@@ -252,7 +252,7 @@ enum BookDetailAppearanceKind: Equatable {
 
 // MARK: - 目录 catalog（PR-T7）
 
-/// 目录页头部三套整块界面（经典 header、纸墨 inkHeader、灯下 dengxiaHeader）按本枚举 switch 选择。
+/// 统一双行目录的视觉外观选择：控制配色、字重以及经典 / 纸墨 / 灯下章节行样式。
 enum CatalogAppearanceKind: Equatable {
     case classic, ink, dengxia
 
@@ -266,15 +266,11 @@ enum CatalogAppearanceKind: Equatable {
 
     static var active: CatalogAppearanceKind { CatalogAppearanceKind(AppSkinLayout.active.catalog) }
 
-    /// 纸墨结构：大标题头部、底部浮动控件、自适应行高的章节行、纸色表格底。
+    /// 纸墨结构：自适应行高的章节行与纸墨色系。
     var usesInkLayout: Bool { self != .classic }
 
     /// 系统字体平纸行、目录卡片不铺底（灯下）。
     var usesFlatPaper: Bool { self == .dengxia }
-
-    /// 底部浮动控件的描边与投影。
-    var floatingControlOutline: Color { self == .dengxia ? InkPaper.outline : .clear }
-    var floatingControlShadowOpacity: Double { self == .dengxia ? 0.05 : 0.12 }
 }
 
 // MARK: - 书架书封模式 shelfCover（PR-T8）

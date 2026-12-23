@@ -7,7 +7,6 @@ struct ChapterCatalogSnapshot: Sendable {
         let offset: Int
         let id: String
         let displayTitle: String
-        let numberSearchText: String
     }
 
     private(set) var generation: UUID
@@ -51,7 +50,7 @@ struct ChapterCatalogSnapshot: Sendable {
             if urls[url] == nil { urls[url] = offset }
             if titles[chapter.title] == nil { titles[chapter.title] = offset }
             idsBySource[chapter.sourceID, default: []].append(id)
-            rows.append(Row(offset: offset, id: id, displayTitle: Self.displayTitle(chapter.title), numberSearchText: "\(chapter.index + 1)"))
+            rows.append(Row(offset: offset, id: id, displayTitle: Self.displayTitle(chapter.title)))
         }
         self.rows = rows
         firstOffsetByID = ids
@@ -86,8 +85,7 @@ struct ChapterCatalogSnapshot: Sendable {
             let projectedRows = try rows.map { row in
                 try Task.checkCancellation()
                 let filtered = filter.applyToTitle(chapters[row.offset].title, skippingTimedOut: &timedOut)
-                return Row(offset: row.offset, id: row.id, displayTitle: Self.displayTitle(filtered),
-                           numberSearchText: row.numberSearchText)
+                return Row(offset: row.offset, id: row.id, displayTitle: Self.displayTitle(filtered))
             }
             // Only the display projection changes. URLs, offsets and progress
             // matching still address the canonical chapter records.
@@ -138,21 +136,9 @@ struct ChapterCatalogSnapshot: Sendable {
         return chapters[offset]
     }
 
-    func displayOffsets(keyword: String, reversed: Bool) -> [Int] {
-        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return reversed ? reverseOffsets : forwardOffsets }
-        let offsets = forwardOffsets.filter {
-            chapters[$0].title.localizedCaseInsensitiveContains(trimmed)
-                || (hasFilteredTitles && rows[$0].displayTitle.localizedCaseInsensitiveContains(trimmed))
-                || rows[$0].numberSearchText.contains(trimmed)
-        }
-        return reversed ? Array(offsets.reversed()) : offsets
-    }
-
-    /// Reader fullscreen display filtering using continuous 1-based numbering over readable chapters.
-    /// Keeps volume headers unnumbered and leaves `displayOffsets(keyword:reversed:)`, `ChapterItem.index`,
-    /// IDs, URLs, and persisted data untouched.
-    func readerDisplayOffsets(
+    /// Unified display filtering using continuous 1-based numbering over readable chapters.
+    /// Keeps volume headers unnumbered and leaves `ChapterItem.index`, IDs, URLs, and persisted data untouched.
+    func displayOffsets(
         keyword: String,
         reversed: Bool,
         numbering: CatalogContinuousNumbering
@@ -210,8 +196,8 @@ enum ReaderCatalogOrder {
 }
 
 /// Continuous 1-based display numbering over clickable/readable (non-volume) chapters in original
-/// unreversed, unfiltered catalog order. Built once per catalog generation for reader fullscreen
-/// display without modifying `ChapterItem.index`, IDs, URLs, progress, or non-reader paths.
+/// unreversed, unfiltered catalog order. Built once per catalog generation without modifying
+/// `ChapterItem.index`, IDs, URLs, or progress semantics.
 struct CatalogContinuousNumbering: Equatable, Sendable {
     /// Parallel to the catalog's original `chapters` array by offset:
     /// `nil` for volume headers, `1...readableChapterCount` for readable chapters (including openable EPUB image pages).

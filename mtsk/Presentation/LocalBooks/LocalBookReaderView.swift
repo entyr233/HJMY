@@ -2626,7 +2626,6 @@ struct LocalBookReaderView: View {
     }
     private var catalog: some View {
         CatalogPageView(
-            bookTitle: book.title,
             chapters: catalogChapters,
             currentChapterID: frozenCatalogChapterID ?? resolvedCatalogChapterID,
             cachedChapterIDs: catalogChapterIDSet,
@@ -2634,7 +2633,6 @@ struct LocalBookReaderView: View {
             showsBookmarks: supportsLocalBookmarks,
             isLoading: book.format == .pdf && pdf == nil,
             errorMessage: loadingError,
-            continuationTitle: nil,
             isReversed: $catalogReversed,
             selectedSegment: $catalogSegment,
             searchText: $catalogSearch,

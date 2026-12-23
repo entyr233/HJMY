@@ -44,7 +44,6 @@ for name, ids in {
         "discover.source.controls",
     ],
     "Shared/CatalogPageView": [
-        "catalog.refresh.button",
         "catalog.reverse.button",
         "catalog.sourceSwitch.button",
         "catalog.scroll.toggle.button",

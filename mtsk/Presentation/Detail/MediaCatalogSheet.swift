@@ -9,7 +9,6 @@
 import SwiftUI
 
 struct MediaCatalogSheet: View {
-    let title: String
     let fanjianMode: Int
     let currentChapterURL: String?
     let currentChapterTitle: String?
@@ -21,12 +20,10 @@ struct MediaCatalogSheet: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var isReversed = false
-    @State private var selectedSegment = 0
     @State private var searchText = ""
 
     var body: some View {
         CatalogPageView(
-            bookTitle: title,
             chapters: chapters,
             currentChapterID: currentChapterID,
             cachedChapterIDs: [],
@@ -34,9 +31,8 @@ struct MediaCatalogSheet: View {
             showsBookmarks: false,
             isLoading: isLoading,
             errorMessage: errorMessage,
-            continuationTitle: nil,
             isReversed: $isReversed,
-            selectedSegment: $selectedSegment,
+            selectedSegment: .constant(0),
             searchText: $searchText,
             onClose: { dismiss() },
             onSelectChapter: { chapter in

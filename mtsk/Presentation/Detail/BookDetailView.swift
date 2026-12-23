@@ -1117,7 +1117,6 @@ struct BookDetailView: View {
 
     private func mediaCatalog(onSelect: @escaping (ChapterItem) -> Void) -> some View {
         MediaCatalogSheet(
-            title: viewModel.detail?.displayTitle ?? viewModel.item.bookName,
             fanjianMode: catalogConversionMode,
             currentChapterURL: viewModel.currentProgress?.chapterURL,
             currentChapterTitle: viewModel.currentProgress?.chapterTitle,

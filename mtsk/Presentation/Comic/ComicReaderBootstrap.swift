@@ -218,7 +218,6 @@ struct ComicReaderBootstrapView: View {
                                 chapters: chapters,
                                 sourceID: context.sourceID,
                                 bookURL: context.bookURL,
-                                bookTitle: context.title,
                                 currentChapterIndex: viewModel.currentChapterIndex,
                                 onSelectChapter: { index in
                                     selectCatalogChapter(index, in: viewModel)

@@ -13,7 +13,6 @@ struct AudioBookPlayerView: View {
     @ObservedObject var viewModel: AudioBookPlayerViewModel
     @State private var isChapterListPresented = false
     @State private var isChapterListReversed = false
-    @State private var chapterListSegment = 0
     @State private var chapterListSearchText = ""
     @State private var bookshelfSaveError: String?
     @State private var authUnavailableMessage: String?
@@ -305,7 +304,6 @@ struct AudioBookPlayerView: View {
 
             toolbarButton(symbol: "list.bullet", title: "目录", active: false) {
                 chapterListSearchText = ""
-                chapterListSegment = 0
                 isChapterListPresented = true
             }
             .accessibilityLabel("章节目录")
@@ -363,7 +361,6 @@ struct AudioBookPlayerView: View {
             viewModel: viewModel,
             isPresented: $isChapterListPresented,
             isReversed: $isChapterListReversed,
-            selectedSegment: $chapterListSegment,
             searchText: $chapterListSearchText
         )
     }
@@ -373,12 +370,10 @@ struct AudioBookChapterListSheet: View {
     @ObservedObject var viewModel: AudioBookPlayerViewModel
     @Binding var isPresented: Bool
     @Binding var isReversed: Bool
-    @Binding var selectedSegment: Int
     @Binding var searchText: String
 
     var body: some View {
         CatalogPageView(
-            bookTitle: viewModel.bookTitle,
             chapters: viewModel.chapters,
             currentChapterID: viewModel.resolvedCurrentChapterID,
             cachedChapterIDs: [],
@@ -386,9 +381,8 @@ struct AudioBookChapterListSheet: View {
             showsBookmarks: false,
             isLoading: viewModel.isLoadingChapters && viewModel.chapters.count <= 1,
             errorMessage: nil,
-            continuationTitle: nil,
             isReversed: $isReversed,
-            selectedSegment: $selectedSegment,
+            selectedSegment: .constant(0),
             searchText: $searchText,
             onClose: { isPresented = false },
             onSelectChapter: { chapter in

@@ -12,7 +12,6 @@ struct ComicCatalogPanel: View {
     let chapters: [ComicChapterDescriptor]
     let sourceID: String
     let bookURL: String?
-    let bookTitle: String
     let currentChapterIndex: Int
     let onSelectChapter: (Int) -> Void
     var onRequestSourceSwitch: (() -> Void)? = nil
@@ -21,12 +20,10 @@ struct ComicCatalogPanel: View {
     var isInteractiveDismissing: Bool = false
 
     @State private var isReversed = false
-    @State private var selectedSegment = 0
     @State private var searchText = ""
 
     var body: some View {
         CatalogPageView(
-            bookTitle: bookTitle,
             chapters: chapterItems,
             currentChapterID: currentChapterID,
             cachedChapterIDs: [],
@@ -34,9 +31,8 @@ struct ComicCatalogPanel: View {
             showsBookmarks: false,
             isLoading: false,
             errorMessage: nil,
-            continuationTitle: nil,
             isReversed: $isReversed,
-            selectedSegment: $selectedSegment,
+            selectedSegment: .constant(0),
             searchText: $searchText,
             onClose: { onClose?() },
             onSelectChapter: { item in onSelectChapter(item.index) },

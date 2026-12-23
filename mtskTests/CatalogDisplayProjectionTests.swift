@@ -1,6 +1,8 @@
 import CoreGraphics
 import Foundation
 import Testing
+import UIKit
+import UIKit.UIGestureRecognizerSubclass
 @testable import mtsk
 
 @Suite("目录展示投影、连续编号、滚动收放与笔记排序")
@@ -78,44 +80,44 @@ struct CatalogDisplayProjectionTests {
         #expect(onlineNumbering.readableChapterCount == 3)
 
         // Forward order
-        let onlineForward = onlineProjection.rows(in: snapshot, keyword: "", reversed: false, useContinuousNumbering: true)
-        let localForward = localProjection.legacyRows(in: chapters, keyword: "", reversed: false, useContinuousNumbering: true)
+        let onlineForward = onlineProjection.rows(in: snapshot, keyword: "", reversed: false)
+        let localForward = localProjection.legacyRows(in: chapters, keyword: "", reversed: false)
         #expect(onlineForward.map(\.offset) == [0, 1, 2, 3, 4])
         #expect(localForward.map(\.offset) == onlineForward.map(\.offset))
         #expect(onlineForward.compactMap { onlineNumbering.displayNumber(atOffset: $0.offset) } == [1, 2, 3])
 
         // Reversed order keeps original continuous numbers (3, 2, 1) and resolves original chapter via row.offset
-        let onlineReversed = onlineProjection.rows(in: snapshot, keyword: "", reversed: true, useContinuousNumbering: true)
-        let localReversed = localProjection.legacyRows(in: chapters, keyword: "", reversed: true, useContinuousNumbering: true)
+        let onlineReversed = onlineProjection.rows(in: snapshot, keyword: "", reversed: true)
+        let localReversed = localProjection.legacyRows(in: chapters, keyword: "", reversed: true)
         #expect(onlineReversed.map(\.offset) == [4, 3, 2, 1, 0])
         #expect(localReversed.map(\.offset) == onlineReversed.map(\.offset))
         #expect(onlineReversed.compactMap { onlineNumbering.displayNumber(atOffset: $0.offset) } == [3, 2, 1])
         #expect(chapters[onlineReversed[0].offset].id == chapters[4].id)
 
         // Search by continuous number "2" matches ONLY chapter 2 (offset 2), never a volume header
-        let onlineNumSearch = onlineProjection.rows(in: snapshot, keyword: "2", reversed: false, useContinuousNumbering: true)
-        let localNumSearch = localProjection.legacyRows(in: chapters, keyword: "2", reversed: false, useContinuousNumbering: true)
+        let onlineNumSearch = onlineProjection.rows(in: snapshot, keyword: "2", reversed: false)
+        let localNumSearch = localProjection.legacyRows(in: chapters, keyword: "2", reversed: false)
         #expect(onlineNumSearch.map(\.offset) == [2])
         #expect(localNumSearch.map(\.offset) == [2])
         #expect(onlineNumbering.displayNumber(atOffset: onlineNumSearch[0].offset) == 2)
 
         // Search by number "3" matches chapter 3 (offset 4, where raw chapter.index + 1 was 5)
-        let onlineNumThree = onlineProjection.rows(in: snapshot, keyword: "3", reversed: false, useContinuousNumbering: true)
-        let localNumThree = localProjection.legacyRows(in: chapters, keyword: "3", reversed: false, useContinuousNumbering: true)
+        let onlineNumThree = onlineProjection.rows(in: snapshot, keyword: "3", reversed: false)
+        let localNumThree = localProjection.legacyRows(in: chapters, keyword: "3", reversed: false)
         #expect(onlineNumThree.map(\.offset) == [4])
         #expect(localNumThree.map(\.offset) == [4])
         #expect(onlineNumbering.displayNumber(atOffset: onlineNumThree[0].offset) == 3)
 
         // Search by title in reversed mode still retains original continuous number
-        let onlineTitleSearch = onlineProjection.rows(in: snapshot, keyword: "听雨", reversed: true, useContinuousNumbering: true)
-        let localTitleSearch = localProjection.legacyRows(in: chapters, keyword: "听雨", reversed: true, useContinuousNumbering: true)
+        let onlineTitleSearch = onlineProjection.rows(in: snapshot, keyword: "听雨", reversed: true)
+        let localTitleSearch = localProjection.legacyRows(in: chapters, keyword: "听雨", reversed: true)
         #expect(onlineTitleSearch.map(\.offset) == [2])
         #expect(localTitleSearch.map(\.offset) == [2])
         #expect(onlineNumbering.displayNumber(atOffset: onlineTitleSearch[0].offset) == 2)
         #expect(onlineNumbering.readableChapterCount == 3)
     }
 
-    @Test func standardNonReaderSnapshotSearchRemainsUntouched() {
+    @Test func unifiedSnapshotSearchUsesContinuousNumberingAndSkipsVolumes() {
         let chapters = [
             makeChapter(index: 0, title: "卷一", url: "", isVolume: true),
             makeChapter(index: 1, title: "第一章", url: "/c1"),
@@ -124,9 +126,28 @@ struct CatalogDisplayProjectionTests {
         let snapshot = ChapterCatalogSnapshot(chapters: chapters)
         let projection = CatalogDisplayProjection()
 
-        // Standard path keeps legacy `chapter.index + 1` search semantics ("3" hits index 2).
-        let standardRows = projection.rows(in: snapshot, keyword: "3", reversed: false, useContinuousNumbering: false)
-        #expect(standardRows.map(\.offset) == [2])
+        // Continuous numbering excludes volume headers: "2" hits offset 2, "3" hits nothing.
+        let matchingTwo = projection.rows(in: snapshot, keyword: "2", reversed: false)
+        #expect(matchingTwo.map(\.offset) == [2])
+        let matchingThree = projection.rows(in: snapshot, keyword: "3", reversed: false)
+        #expect(matchingThree.isEmpty)
+
+        // Raw chapter metadata stays untouched.
+        #expect(chapters.map(\.index) == [0, 1, 2])
+        #expect(chapters[2].url == "/c2")
+    }
+
+    @Test func classicRowTextToneUsesPrimaryWhenUnstartedAndPreservesCacheAndProgressStates() {
+        // Without reading progress, ordinary chapters use primary text while cached stays cached.
+        #expect(CatalogClassicRowTextTone.resolve(isCurrent: false, isVolume: false, isRead: false, isCached: false, hasProgress: false) == .primary)
+        #expect(CatalogClassicRowTextTone.resolve(isCurrent: false, isVolume: false, isRead: false, isCached: true, hasProgress: false) == .cached)
+        #expect(CatalogClassicRowTextTone.resolve(isCurrent: false, isVolume: true, isRead: false, isCached: false, hasProgress: false) == .primary)
+
+        // With reading progress, current/read/cached/unread distinctions remain unchanged.
+        #expect(CatalogClassicRowTextTone.resolve(isCurrent: true, isVolume: false, isRead: false, isCached: false, hasProgress: true) == .current)
+        #expect(CatalogClassicRowTextTone.resolve(isCurrent: false, isVolume: false, isRead: true, isCached: false, hasProgress: true) == .primary)
+        #expect(CatalogClassicRowTextTone.resolve(isCurrent: false, isVolume: false, isRead: false, isCached: true, hasProgress: true) == .cached)
+        #expect(CatalogClassicRowTextTone.resolve(isCurrent: false, isVolume: false, isRead: false, isCached: false, hasProgress: true) == .unread)
     }
 
     @Test func quickBarScrollTrackerThresholdsReversalBoundariesAndPause() {
@@ -315,40 +336,34 @@ struct CatalogDisplayProjectionTests {
         let projection = CatalogDisplayProjection()
 
         let snapForward = projection.generationToken(
-            snapshot: snapshot, chapters: chapters, keyword: "", reversed: false,
-            conversionMode: 0, useContinuousNumbering: true
+            snapshot: snapshot, chapters: chapters, keyword: "",
+            conversionMode: 0
         )
         let snapReversed = projection.generationToken(
-            snapshot: snapshot, chapters: chapters, keyword: "", reversed: true,
-            conversionMode: 0, useContinuousNumbering: true
+            snapshot: snapshot, chapters: chapters, keyword: "",
+            conversionMode: 0
         )
         #expect(snapForward == snapReversed)
 
         let snapKeywordChanged = projection.generationToken(
-            snapshot: snapshot, chapters: chapters, keyword: "二", reversed: false,
-            conversionMode: 0, useContinuousNumbering: true
+            snapshot: snapshot, chapters: chapters, keyword: "二",
+            conversionMode: 0
         )
         #expect(snapForward != snapKeywordChanged)
 
         let snapConversionChanged = projection.generationToken(
-            snapshot: snapshot, chapters: chapters, keyword: "", reversed: false,
-            conversionMode: 1, useContinuousNumbering: true
+            snapshot: snapshot, chapters: chapters, keyword: "",
+            conversionMode: 1
         )
         #expect(snapForward != snapConversionChanged)
 
-        let snapNumberingChanged = projection.generationToken(
-            snapshot: snapshot, chapters: chapters, keyword: "", reversed: false,
-            conversionMode: 0, useContinuousNumbering: false
-        )
-        #expect(snapForward != snapNumberingChanged)
-
         let legacyForward = projection.generationToken(
-            snapshot: nil, chapters: chapters, keyword: "", reversed: false,
-            conversionMode: 0, useContinuousNumbering: true
+            snapshot: nil, chapters: chapters, keyword: "",
+            conversionMode: 0
         )
         let legacyReversed = projection.generationToken(
-            snapshot: nil, chapters: chapters, keyword: "", reversed: true,
-            conversionMode: 0, useContinuousNumbering: true
+            snapshot: nil, chapters: chapters, keyword: "",
+            conversionMode: 0
         )
         #expect(legacyForward == legacyReversed)
 
@@ -369,14 +384,12 @@ struct CatalogDisplayProjectionTests {
         #expect(CatalogChapterTableView.Coordinator.shouldPreserveVisibleAnchorOnReverse(
             previous: previous,
             next: reversedOnly,
-            isInitial: false,
-            usesReaderFullscreenLayout: true
+            isInitial: false
         ))
         #expect(!CatalogChapterTableView.Coordinator.shouldPreserveVisibleAnchorOnReverse(
             previous: previous,
             next: reversedOnly,
-            isInitial: true,
-            usesReaderFullscreenLayout: true
+            isInitial: true
         ))
         let keywordTrigger = CatalogChapterTableView.Coordinator.TriggerState(
             generationKey: snapKeywordChanged,
@@ -388,8 +401,7 @@ struct CatalogDisplayProjectionTests {
         #expect(!CatalogChapterTableView.Coordinator.shouldPreserveVisibleAnchorOnReverse(
             previous: previous,
             next: keywordTrigger,
-            isInitial: false,
-            usesReaderFullscreenLayout: true
+            isInitial: false
         ))
     }
 

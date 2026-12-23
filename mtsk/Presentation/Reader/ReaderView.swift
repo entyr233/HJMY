@@ -2769,7 +2769,6 @@ private struct ReaderScreen: View {
             : nil
         let displayCatalog = filteredCatalog?.key == filterKey ? filteredCatalog?.snapshot : nil
         return CatalogPageView(
-            bookTitle: viewModel.bookTitle,
             chapters: viewModel.chapters,
             currentChapterID: frozenCatalogChapterID ?? currentCatalogChapterID,
             cachedChapterIDs: cachedChapterIDs,
@@ -2777,7 +2776,6 @@ private struct ReaderScreen: View {
             showsBookmarks: capabilities.showsBookmarks,
             isLoading: viewModel.isRefreshingCatalog || (viewModel.isLoading && viewModel.chapters.isEmpty),
             errorMessage: viewModel.chapters.isEmpty ? viewModel.errorMessage : nil,
-            continuationTitle: nil,
             isReversed: $catalogReversed,
             selectedSegment: $catalogSegmentSelection,
             searchText: $catalogSearchText,
@@ -2800,7 +2798,6 @@ private struct ReaderScreen: View {
             },
             onSwitchSource: nil,
             catalogSnapshot: displayCatalog ?? original,
-            showsRefreshButton: capabilities.showsCatalogRefresh,
             conversionMode: effectiveFanjianMode,
             annotations: annotationController.annotations,
             showsAnnotations: capabilities.showsAnnotations,

@@ -34,7 +34,6 @@ struct ChapterListView: View {
     @AppStorage("fanjianZi") private var globalFanjianMode = 0
     @State private var isReversed = false
     @State private var catalogSearchText = ""
-    @State private var catalogSegmentSelection = 0
     @State private var activeDestination: ActiveDestination?
     @State private var isSourceSwitchPresented = false
 
@@ -52,7 +51,6 @@ struct ChapterListView: View {
 
     var body: some View {
         CatalogPageView(
-            bookTitle: viewModel.detail.displayTitle,
             chapters: viewModel.chapters,
             currentChapterID: isLocalBook ? localCurrentChapterID : currentChapter?.id,
             cachedChapterIDs: isLocalBook ? [] : cachedChapterIDs,
@@ -60,9 +58,8 @@ struct ChapterListView: View {
             showsBookmarks: false,
             isLoading: isLocalBook ? false : viewModel.isLoading,
             errorMessage: isLocalBook ? nil : viewModel.errorMessage,
-            continuationTitle: viewModel.progress?.chapterTitle,
             isReversed: $isReversed,
-            selectedSegment: $catalogSegmentSelection,
+            selectedSegment: .constant(0),
             searchText: $catalogSearchText,
             onClose: dismiss.callAsFunction,
             onSelectChapter: { chapter in

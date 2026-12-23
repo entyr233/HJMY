@@ -19,7 +19,6 @@ enum CatalogAnnotationOrder {
 }
 
 struct CatalogPageView: View {
-    let bookTitle: String
     let chapters: [ChapterItem]
     let currentChapterID: String?
     let cachedChapterIDs: Set<String>
@@ -27,7 +26,6 @@ struct CatalogPageView: View {
     let showsBookmarks: Bool
     let isLoading: Bool
     let errorMessage: String?
-    let continuationTitle: String?
     @Binding var isReversed: Bool
     @Binding var selectedSegment: Int
     @Binding var searchText: String
@@ -38,7 +36,6 @@ struct CatalogPageView: View {
     let onRefresh: (() -> Void)?
     let onSwitchSource: (() -> Void)?
     var catalogSnapshot: ChapterCatalogSnapshot? = nil
-    var showsRefreshButton = false
     /// 强调色：主界面入口用 `XiangseStyle.accent`，阅读器内的目录沿用阅读器红。
     var accent: Color = ReadingChromeStyle.accent
     var conversionMode: Int = 0
@@ -65,7 +62,7 @@ struct CatalogPageView: View {
     /// Per-entry annotation single export callback (reader fullscreen B2.6).
     var onExportAnnotation: ((BookAnnotationEntry) -> Void)? = nil
 
-    private static let readerQuickBarHeight: CGFloat = 42
+    private static let quickBarHeight: CGFloat = 42
 
     private var isReaderFullscreen: Bool {
         presentationContext == .readerFullscreen
@@ -106,86 +103,63 @@ struct CatalogPageView: View {
     @StateObject private var displayProjection = CatalogDisplayProjection()
     @StateObject private var scrollController = CatalogScrollController()
     @StateObject private var transitionGuard = CatalogTransitionGuard()
-    /// 这一刻还有没有系统 tab bar 压在页面底部。导航到下一层时它正在收起，
-    /// 布局用到的安全区却还是「带 tab bar」的旧值，这一帧补边就会短一截。
-    @State private var hasBottomBar: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// 本页是不是 sheet 里呈现的（本地/漫画/有声书的目录）：那里没有推入，底部本来就没有 tab bar。
-    @Environment(\.presentationMode) private var presentationMode
 
     private var readingColor: Color { accent }
 
-    /// 底部要不要给 tab bar 让位。还没量到时先按「有」处理，量完第一次就定下来。
-    private var bottomBarOccupiesSpace: Bool { hasBottomBar ?? true }
-
     var body: some View {
         let rows = displayRows
-        let numbering = isReaderFullscreen
-            ? displayProjection.continuousNumbering(snapshot: catalogSnapshot, chapters: chapters)
-            : nil
+        let numbering = displayProjection.continuousNumbering(snapshot: catalogSnapshot, chapters: chapters)
         let resolvedCurrentID = CatalogChapterIdentity.resolveCurrentChapterID(
             currentChapterID: currentChapterID,
             snapshot: catalogSnapshot,
             chapters: chapters
         )
         let currentIndex = resolvedCurrentChapterIndex(for: resolvedCurrentID)
+        let unifiedContent = unifiedPageContent(
+            rows: rows,
+            currentIndex: currentIndex,
+            resolvedCurrentID: resolvedCurrentID,
+            numbering: numbering
+        )
+        .allowsHitTesting(!transitionGuard.isExiting)
         Group {
             if isReaderFullscreen {
-                readerFullscreenPageContent(
-                    rows: rows,
-                    currentIndex: currentIndex,
-                    resolvedCurrentID: resolvedCurrentID,
-                    numbering: numbering
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(pageBackground.ignoresSafeArea())
-                .onPreferenceChange(ReaderHeaderFramePreferenceKey.self) { frames in
-                    if readerHeaderFrames != frames {
-                        readerHeaderFrames = frames
-                    }
-                }
-                .preference(key: ReaderCatalogHeaderGestureZoneKey.self, value: readerHeaderGestureZone)
-                .alert("在读章节不在当前搜索结果中", isPresented: $showingLocateClearSearchAlert) {
-                    Button("清除搜索并定位") {
-                        clearSearchAndLocateCurrent()
-                    }
-                    Button("取消", role: .cancel) {}
-                } message: {
-                    Text("清除当前搜索词即可定位到正在阅读的章节。")
-                }
-                .sheet(item: $viewingAnnotation, onDismiss: handleAnnotationSheetDismissed) { entry in
-                    CatalogAnnotationDetailSheet(
-                        entry: resolvedAnnotation(id: entry.id) ?? entry,
-                        accent: readingColor,
-                        onLocateOriginal: onSelectAnnotation == nil ? nil : {
-                            pendingLocateAnnotationID = entry.id
-                            viewingAnnotation = nil
-                        },
-                        onClose: {
-                            viewingAnnotation = nil
-                        }
-                    )
-                }
-            } else if presentationMode.wrappedValue.isPresented {
-                // 本地/漫画/有声书的目录是全屏覆层或 sheet，不是导航推入的页面。
-                // 这里沿用在线阅读器原来的安全区布局，避免把目录头部顶到状态栏外。
-                pageContent(rows: rows, currentIndex: currentIndex, resolvedCurrentID: resolvedCurrentID)
-                    .allowsHitTesting(!transitionGuard.isExiting)
+                unifiedContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(pageBackground.ignoresSafeArea())
-            } else {
-                // 推入的目录页沿用侧滑阴影修复：整页共用纸色画布，底部铺到窗口底。
-                // 顶部固定按状态栏高度让位，而不是用几何探测出的负 padding 补偿：
-                // 侧滑返回的交互转场中导航栏的安全区会让位状态变化，负 padding 会把整页一起顶上去。
-                pageBackground
-                    .overlay {
-                        pageContent(rows: rows, currentIndex: currentIndex, resolvedCurrentID: resolvedCurrentID)
-                            .allowsHitTesting(!transitionGuard.isExiting)
-                            .padding(.top, CatalogPageLayout.topSafeInset)
-                            .ignoresSafeArea(edges: bottomBarOccupiesSpace ? [.top] : [.top, .bottom])
+                    .onPreferenceChange(ReaderHeaderFramePreferenceKey.self) { frames in
+                        if readerHeaderFrames != frames {
+                            readerHeaderFrames = frames
+                        }
                     }
-                    .ignoresSafeArea()
+                    .preference(key: ReaderCatalogHeaderGestureZoneKey.self, value: readerHeaderGestureZone)
+            } else {
+                unifiedContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(pageBackground.ignoresSafeArea())
             }
+        }
+        .alert("在读章节不在当前搜索结果中", isPresented: $showingLocateClearSearchAlert) {
+            Button("清除搜索并定位") {
+                clearSearchAndLocateCurrent()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("清除当前搜索词即可定位到正在阅读的章节。")
+        }
+        .sheet(item: $viewingAnnotation, onDismiss: handleAnnotationSheetDismissed) { entry in
+            CatalogAnnotationDetailSheet(
+                entry: resolvedAnnotation(id: entry.id) ?? entry,
+                accent: readingColor,
+                onLocateOriginal: onSelectAnnotation == nil ? nil : {
+                    pendingLocateAnnotationID = entry.id
+                    viewingAnnotation = nil
+                },
+                onClose: {
+                    viewingAnnotation = nil
+                }
+            )
         }
         #if DEBUG
         .preference(key: CatalogCurrentRowFrameKey.self, value: debugCurrentRowFrame)
@@ -220,26 +194,6 @@ struct CatalogPageView: View {
                     .accessibilityHidden(true)
             }
         }
-        // 推入的下一层把 tab bar 收起后，这层页面占到的安全区才会跟着变。阅读器全屏目录不在 Tab Bar 内，跳过此探测。
-        .background {
-            if !isReaderFullscreen {
-                GeometryReader { proxy in
-                    let insets = proxy.safeAreaInsets
-                    Color.clear.preference(key: CatalogLayoutProbeKey.self, value: CatalogLayoutProbe(
-                        height: proxy.size.height + insets.top + insets.bottom,
-                        bottomInset: insets.bottom
-                    ))
-                }
-            }
-        }
-        .onPreferenceChange(CatalogLayoutProbeKey.self) { layout in
-            guard !isReaderFullscreen, hasBottomBar == nil else { return }
-            DispatchQueue.main.async {
-                guard !isReaderFullscreen, hasBottomBar == nil else { return }
-                let barClearsPage = layout.bottomInset > layout.height * 0.06
-                hasBottomBar = presentationMode.wrappedValue.isPresented ? false : !barClearsPage
-            }
-        }
         .onDisappear {
             searchDebounceTask?.cancel()
             searchDebounceTask = nil
@@ -260,73 +214,29 @@ struct CatalogPageView: View {
         }
     }
 
-    @ViewBuilder
-    private func pageContent(
-        rows: [ChapterCatalogSnapshot.Row],
-        currentIndex: Int?,
-        resolvedCurrentID: String?
-    ) -> some View {
-        let appearance = CatalogAppearanceKind.active
-        let hasChapters = !rows.isEmpty
-        VStack(spacing: 0) {
-            switch appearance {
-            case .dengxia:
-                dengxiaHeader
-                if showsCatalogList && searchExpanded {
-                    searchField
-                }
-            case .ink:
-                inkHeader
-                if showsCatalogList && searchExpanded {
-                    searchField
-                }
-            case .classic:
-                classicHeader(hasChapters: hasChapters)
-                if showsCatalogList {
-                    classicSearchAndActionBar(hasChapters: hasChapters)
-                }
-            }
-            content(rows: rows, currentIndex: currentIndex, resolvedCurrentID: resolvedCurrentID)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .safeAreaInset(edge: .bottom) {
-                    if appearance.usesInkLayout && showsCatalogList && (hasChapters || refreshAction != nil || onSwitchSource != nil) {
-                        if #available(iOS 16, *) {
-                            ViewThatFits(in: .horizontal) {
-                                catalogControls(hasChapters: hasChapters).fixedSize(horizontal: true, vertical: false)
-                                scrollableControls(hasChapters: hasChapters)
-                            }
-                            .frame(maxWidth: .infinity)
-                        } else {
-                            scrollableControls(hasChapters: hasChapters)
-                        }
-                    }
-                }
-        }
-    }
-
-    // MARK: - Reader Fullscreen Two-Row Layout (Stages A & B)
+    // MARK: - Unified Two-Row Layout
 
     @ViewBuilder
-    private func readerFullscreenPageContent(
+    private func unifiedPageContent(
         rows: [ChapterCatalogSnapshot.Row],
         currentIndex: Int?,
         resolvedCurrentID: String?,
-        numbering: CatalogContinuousNumbering?
+        numbering: CatalogContinuousNumbering
     ) -> some View {
         let appearance = CatalogAppearanceKind.active
         let hasChapters = !rows.isEmpty
         VStack(spacing: 0) {
-            readerHeader(appearance: appearance)
+            header(appearance: appearance)
             if showsCatalogList && searchExpanded {
-                readerSearchField
+                searchField
             }
             Group {
                 if selectedSegment == 1, showsBookmarks {
-                    readerBookmarkContent
+                    bookmarkContent
                 } else if selectedSegment == 2, showsAnnotations {
-                    readerAnnotationContent
+                    annotationContent
                 } else {
-                    readerChapterViewport(
+                    chapterViewport(
                         rows: rows,
                         hasChapters: hasChapters,
                         currentIndex: currentIndex,
@@ -336,12 +246,12 @@ struct CatalogPageView: View {
                     )
                 }
             }
-            .ignoresSafeArea(edges: .bottom)
+            .ignoresSafeArea(edges: isReaderFullscreen ? .bottom : [])
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private func readerHeader(appearance: CatalogAppearanceKind) -> some View {
+    private func header(appearance: CatalogAppearanceKind) -> some View {
         let iconTint: Color = appearance == .classic ? Color.primary : InkPaper.ink
         let dividerColor: Color = appearance == .classic ? Color(uiColor: .separator).opacity(0.45) : InkPaper.hairline
         return HStack(spacing: AppSpacing.xSmall) {
@@ -353,14 +263,14 @@ struct CatalogPageView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(AppPressableButtonStyle())
-            .accessibilityLabel("关闭目录，返回正文")
+            .accessibilityLabel(isReaderFullscreen ? "关闭目录，返回正文" : "返回")
             .accessibilityIdentifier("chapter.list.back.button")
-            .readerHeaderFrame(.backButton)
+            .readerHeaderFrame(.backButton, enabled: isReaderFullscreen)
 
             Spacer(minLength: 4)
 
             if segments.count > 1 {
-                Picker("目录分类", selection: readerSegmentSelection) {
+                Picker("目录分类", selection: segmentSelection) {
                     ForEach(segments, id: \.value) { segment in
                         Text(segment.title)
                             .tag(segment.value)
@@ -371,7 +281,7 @@ struct CatalogPageView: View {
                 .frame(maxWidth: segments.count >= 3 ? 236 : 168)
                 .layoutPriority(1)
                 .accessibilityIdentifier("catalog.segment.picker")
-                .readerHeaderFrame(.segmentedControl)
+                .readerHeaderFrame(.segmentedControl, enabled: isReaderFullscreen)
             } else {
                 Text("目录")
                     .appChromeFont(size: 16, weight: .semibold)
@@ -395,21 +305,21 @@ struct CatalogPageView: View {
             .buttonStyle(AppPressableButtonStyle())
             .accessibilityLabel(searchExpanded ? "关闭搜索" : "搜索章节")
             .accessibilityIdentifier("catalog.search.button")
-            .readerHeaderFrame(.searchButton)
+            .readerHeaderFrame(.searchButton, enabled: isReaderFullscreen)
         }
         .padding(.horizontal, AppSpacing.small)
         .padding(.vertical, 2)
         .frame(minHeight: AppControlMetrics.topBarMinimumHeight)
-        .background(headerBackground.ignoresSafeArea(edges: .top))
+        .background(headerBackground.ignoresSafeArea(edges: isReaderFullscreen ? .top : []))
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(dividerColor)
                 .frame(height: 0.5)
         }
-        .readerHeaderFrame(.bar)
+        .readerHeaderFrame(.bar, enabled: isReaderFullscreen)
     }
 
-    private var readerSegmentSelection: Binding<Int> {
+    private var segmentSelection: Binding<Int> {
         Binding(
             get: { selectedSegment },
             set: { newValue in
@@ -422,7 +332,7 @@ struct CatalogPageView: View {
         )
     }
 
-    private var readerSearchField: some View {
+    private var searchField: some View {
         AppSearchBar(
             text: $searchText,
             placeholder: "搜索章节或输入章号",
@@ -438,36 +348,35 @@ struct CatalogPageView: View {
     }
 
     @ViewBuilder
-    private func readerChapterViewport(
+    private func chapterViewport(
         rows: [ChapterCatalogSnapshot.Row],
         hasChapters: Bool,
         currentIndex: Int?,
         resolvedCurrentID: String?,
-        numbering: CatalogContinuousNumbering?,
+        numbering: CatalogContinuousNumbering,
         appearance: CatalogAppearanceKind
     ) -> some View {
-        let shouldShowQuickBar = !chapters.isEmpty || isSearchKeywordActive || onEditChapters != nil
+        let shouldShowQuickBar = !chapters.isEmpty || isSearchKeywordActive || onEditChapters != nil || onSwitchSource != nil
         let effectiveCollapsed = isQuickBarCollapsed && !searchExpanded && hasChapters && canScrollChapters
         ZStack(alignment: .top) {
-            readerChapterBody(
+            chapterBody(
                 rows: rows,
-                hasChapters: hasChapters,
                 currentIndex: currentIndex,
                 resolvedCurrentID: resolvedCurrentID,
                 numbering: numbering,
-                topOverlayInset: shouldShowQuickBar ? Self.readerQuickBarHeight : 0
+                topOverlayInset: shouldShowQuickBar ? Self.quickBarHeight : 0
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if shouldShowQuickBar {
-                readerQuickActionBar(
+                quickActionBar(
                     rows: rows,
                     hasChapters: hasChapters,
                     resolvedCurrentID: resolvedCurrentID,
                     numbering: numbering,
                     appearance: appearance
                 )
-                .offset(y: (effectiveCollapsed && !reduceMotion) ? -Self.readerQuickBarHeight : 0)
+                .offset(y: (effectiveCollapsed && !reduceMotion) ? -Self.quickBarHeight : 0)
                 .opacity(effectiveCollapsed ? 0 : 1)
                 .allowsHitTesting(!effectiveCollapsed)
                 .accessibilityHidden(effectiveCollapsed)
@@ -478,40 +387,42 @@ struct CatalogPageView: View {
     }
 
     @ViewBuilder
-    private func readerChapterBody(
+    private func chapterBody(
         rows: [ChapterCatalogSnapshot.Row],
-        hasChapters: Bool,
         currentIndex: Int?,
         resolvedCurrentID: String?,
-        numbering: CatalogContinuousNumbering?,
+        numbering: CatalogContinuousNumbering,
         topOverlayInset: CGFloat
     ) -> some View {
         if isLoading, chapters.isEmpty {
             loadingContent
+                .padding(.top, topOverlayInset)
         } else if let errorMessage, !errorMessage.isEmpty, chapters.isEmpty {
-            readerErrorContent(errorMessage)
+            errorContent(errorMessage)
+                .padding(.top, topOverlayInset)
         } else if rows.isEmpty {
-            readerEmptyContent
+            emptyContent
+                .padding(.top, topOverlayInset)
         } else {
             chapterContent(
                 rows: rows,
                 currentIndex: currentIndex,
                 resolvedCurrentID: resolvedCurrentID,
-                displayNumbersByOffset: numbering?.numbersByOffset,
+                displayNumbersByOffset: numbering.numbersByOffset,
                 topOverlayInset: topOverlayInset
             )
             .modifier(ReaderCatalogAccessibilityRefreshModifier(onRefresh: (onRefresh != nil && !isLoading) ? onRefresh : nil))
         }
     }
 
-    private func readerQuickActionBar(
+    private func quickActionBar(
         rows: [ChapterCatalogSnapshot.Row],
         hasChapters: Bool,
         resolvedCurrentID: String?,
-        numbering: CatalogContinuousNumbering?,
+        numbering: CatalogContinuousNumbering,
         appearance: CatalogAppearanceKind
     ) -> some View {
-        let totalReadableCount = numbering?.readableChapterCount ?? chapters.lazy.filter { !$0.isVolume }.count
+        let totalReadableCount = numbering.readableChapterCount
         let matchedReadableCount: Int = {
             guard isSearchKeywordActive else { return totalReadableCount }
             return rows.reduce(into: 0) { count, row in
@@ -520,9 +431,18 @@ struct CatalogPageView: View {
                 }
             }
         }()
-        let countText = isSearchKeywordActive
-            ? "匹配 \(matchedReadableCount) / 共 \(totalReadableCount) 章"
-            : "共 \(totalReadableCount) 章"
+        let statusText: String = {
+            if isLoading, chapters.isEmpty {
+                return String(localized: "正在加载…")
+            }
+            if !isLoading, chapters.isEmpty, let errorMessage, !errorMessage.isEmpty {
+                return String(localized: "加载失败")
+            }
+            if isSearchKeywordActive {
+                return "匹配 \(matchedReadableCount) / 共 \(totalReadableCount) 章"
+            }
+            return "共 \(totalReadableCount) 章"
+        }()
         let actionForeground: Color = appearance == .classic ? Color.primary : InkPaper.inkSecondary
         let countForeground: Color = appearance == .classic ? secondaryText : InkPaper.inkSecondary
         let dividerColor: Color = appearance == .classic ? Color(uiColor: .separator).opacity(0.45) : InkPaper.hairline
@@ -531,7 +451,7 @@ struct CatalogPageView: View {
         let edgeDisabled = !hasChapters || !canScrollChapters
 
         return HStack(spacing: 2) {
-            Text(countText)
+            Text(statusText)
                 .appChromeFont(size: 13)
                 .monospacedDigit()
                 .foregroundStyle(countForeground)
@@ -555,7 +475,15 @@ struct CatalogPageView: View {
                 .accessibilityIdentifier("local.catalog.edit.panel")
             }
 
-            catalogReverseButton(hasChapters: true, isDisabled: reverseDisabled) { reversed in
+            catalogSwitchSourceButton {
+                CatalogReaderQuickActionLabel(
+                    systemImage: "arrow.triangle.2.circlepath",
+                    title: String(localized: "换源"),
+                    foreground: actionForeground
+                )
+            }
+
+            catalogReverseButton(isDisabled: reverseDisabled) { reversed in
                 CatalogReaderQuickActionLabel(
                     systemImage: "arrow.up.arrow.down",
                     title: reversed ? String(localized: "倒序") : String(localized: "正序"),
@@ -564,31 +492,24 @@ struct CatalogPageView: View {
                 )
             }
 
-            Button {
-                AppHaptics.light()
-                handleLocateCurrentChapter(rows: rows, resolvedCurrentID: resolvedCurrentID)
-            } label: {
-                CatalogReaderQuickActionLabel(
-                    systemImage: "scope",
-                    foreground: actionForeground,
-                    isDisabled: locateDisabled
-                )
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .disabled(locateDisabled)
-            .accessibilityLabel("定位在读章节")
-            .accessibilityIdentifier("catalog.locate.current.button")
-
-            // 漫画阅读器的全屏目录仍保留换源入口（在线/本地传入 nil 时不显示）。
-            catalogSwitchSourceButton {
-                CatalogReaderQuickActionLabel(
-                    systemImage: "arrow.triangle.2.circlepath",
-                    foreground: actionForeground
-                )
+            if isReaderFullscreen || resolvedCurrentID != nil {
+                Button {
+                    AppHaptics.light()
+                    handleLocateCurrentChapter(rows: rows, resolvedCurrentID: resolvedCurrentID)
+                } label: {
+                    CatalogReaderQuickActionLabel(
+                        systemImage: "scope",
+                        foreground: actionForeground,
+                        isDisabled: locateDisabled
+                    )
+                }
+                .buttonStyle(AppPressableButtonStyle())
+                .disabled(locateDisabled)
+                .accessibilityLabel("定位在读章节")
+                .accessibilityIdentifier("catalog.locate.current.button")
             }
 
             catalogScrollEdgeButton(
-                hasChapters: true,
                 isDisabled: edgeDisabled,
                 onBeforeAction: { expandQuickActionsIfNeeded() }
             ) { goesToTop in
@@ -601,7 +522,7 @@ struct CatalogPageView: View {
         }
         .padding(.leading, AppSpacing.standard)
         .padding(.trailing, AppSpacing.small)
-        .frame(height: Self.readerQuickBarHeight)
+        .frame(height: Self.quickBarHeight)
         .background(headerBackground)
         .overlay(alignment: .bottom) {
             Rectangle()
@@ -610,7 +531,7 @@ struct CatalogPageView: View {
         }
     }
 
-    private func readerErrorContent(_ message: String) -> some View {
+    private func errorContent(_ message: String) -> some View {
         VStack(spacing: AppSpacing.compact) {
             AppPageStateView(
                 kind: .error,
@@ -634,7 +555,7 @@ struct CatalogPageView: View {
         .background(rowBackground)
     }
 
-    private var readerEmptyContent: some View {
+    private var emptyContent: some View {
         VStack(spacing: AppSpacing.compact) {
             AppPageStateView(
                 kind: .empty,
@@ -723,7 +644,6 @@ struct CatalogPageView: View {
     }
 
     // MARK: - Header
-    private var refreshAction: (() -> Void)? { showsRefreshButton ? onRefresh : nil }
 
     private var segments: [(value: Int, title: String)] {
         [(0, String(localized: "目录"))]
@@ -744,134 +664,47 @@ struct CatalogPageView: View {
                 searchExpanded = true
             }
         }
-        if isReaderFullscreen {
-            expandQuickActionsIfNeeded()
-        }
-    }
-
-    private func classicHeader(hasChapters: Bool) -> some View {
-        AppTopBar(
-            showsBottomDivider: true,
-            leading: {
-                AppBackButton(title: "返回", action: onClose)
-                    .accessibilityIdentifier("chapter.list.back.button")
-            },
-            center: {
-                if showsBookmarks || showsAnnotations {
-                    AppSegmentedControl(
-                        options: segments,
-                        selection: Binding(get: { selectedSegment }, set: selectSegment),
-                        style: .surface,
-                        height: 34,
-                        segmentAccessibilityIdentifier: segmentIdentifier
-                    )
-                    .frame(maxWidth: showsBookmarks && showsAnnotations ? 220 : 160)
-                } else {
-                    Text("目录")
-                        .accessibilityAddTraits(.isHeader)
-                        .font(AppTypography.topBarTitle)
-                        .foregroundStyle(Color.primary)
-                }
-            },
-            trailing: {
-                if showsCatalogList {
-                    catalogScrollEdgeButton(hasChapters: hasChapters) { goesToTop in
-                        CatalogClassicHeaderTextLabel(
-                            title: goesToTop ? String(localized: "到顶部") : String(localized: "到底部")
-                        )
-                    }
-                }
-            }
-        )
-    }
-
-    private func classicSearchAndActionBar(hasChapters: Bool) -> some View {
-        CatalogClassicSearchActionBar(background: headerBackground) {
-            AppSearchBar(
-                text: $searchText,
-                placeholder: "搜索章节",
-                style: .compact,
-                clearAccessibilityLabel: "清除搜索"
-            )
-        } refresh: {
-            catalogRefreshButton { _ in
-                CatalogClassicRefreshLabel()
-            }
-        } switchSource: {
-            catalogSwitchSourceButton {
-                CatalogClassicHeaderTextLabel(title: String(localized: "换源"))
-            }
-        } reverse: {
-            catalogReverseButton(hasChapters: hasChapters) { _ in
-                CatalogClassicReverseLabel()
-            }
-        }
+        expandQuickActionsIfNeeded()
     }
 
     // MARK: - Shared Action Triggers
 
-    @ViewBuilder
     private func catalogScrollEdgeButton<Label: View>(
-        hasChapters: Bool,
         isDisabled: Bool = false,
         onBeforeAction: (() -> Void)? = nil,
         @ViewBuilder label: (_ goesToTop: Bool) -> Label
     ) -> some View {
-        if hasChapters {
-            Button {
-                AppHaptics.light()
-                onBeforeAction?()
-                if edgeTargetIsTop {
-                    scrollController.scrollToTop(animated: !reduceMotion)
-                } else {
-                    scrollController.scrollToBottom(animated: !reduceMotion)
-                }
-            } label: {
-                label(edgeTargetIsTop)
+        Button {
+            AppHaptics.light()
+            onBeforeAction?()
+            if edgeTargetIsTop {
+                scrollController.scrollToTop(animated: !reduceMotion)
+            } else {
+                scrollController.scrollToBottom(animated: !reduceMotion)
             }
-            .buttonStyle(AppPressableButtonStyle())
-            .disabled(isDisabled)
-            .accessibilityLabel(edgeTargetIsTop ? "到顶部" : "到底部")
-            .accessibilityIdentifier("catalog.scroll.toggle.button")
+        } label: {
+            label(edgeTargetIsTop)
         }
+        .buttonStyle(AppPressableButtonStyle())
+        .disabled(isDisabled)
+        .accessibilityLabel(edgeTargetIsTop ? "到顶部" : "到底部")
+        .accessibilityIdentifier("catalog.scroll.toggle.button")
     }
 
-    @ViewBuilder
     private func catalogReverseButton<Label: View>(
-        hasChapters: Bool,
         isDisabled: Bool = false,
         @ViewBuilder label: (_ isReversed: Bool) -> Label
     ) -> some View {
-        if hasChapters {
-            Button {
-                AppHaptics.light()
-                isReversed.toggle()
-            } label: {
-                label(isReversed)
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .disabled(isDisabled)
-            .accessibilityLabel(isReversed ? "正序" : "倒序")
-            .accessibilityIdentifier("catalog.reverse.button")
+        Button {
+            AppHaptics.light()
+            isReversed.toggle()
+        } label: {
+            label(isReversed)
         }
-    }
-
-    @ViewBuilder
-    private func catalogRefreshButton<Label: View>(
-        @ViewBuilder label: (_ isLoading: Bool) -> Label
-    ) -> some View {
-        if let onRefresh = refreshAction {
-            Button {
-                AppHaptics.light()
-                onRefresh()
-            } label: {
-                label(isLoading)
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .disabled(isLoading)
-            .accessibilityLabel("刷新目录")
-            .accessibilityIdentifier("catalog.refresh.button")
-        }
+        .buttonStyle(AppPressableButtonStyle())
+        .disabled(isDisabled)
+        .accessibilityLabel(isReversed ? "正序" : "倒序")
+        .accessibilityIdentifier("catalog.reverse.button")
     }
 
     @ViewBuilder
@@ -891,49 +724,13 @@ struct CatalogPageView: View {
         }
     }
 
-    // MARK: - Search Field
-    private var searchField: some View {
-        AppSearchBar(
-            text: $searchText,
-            placeholder: "搜索章节",
-            style: .compact,
-            clearAccessibilityLabel: "清除搜索"
-        )
-        .padding(.horizontal, AppSpacing.standard)
-        .padding(.top, AppSpacing.small)
-        .padding(.bottom, AppSpacing.small)
-        .background(headerBackground)
-    }
-
-    // MARK: - Content
-    @ViewBuilder
-    private func content(
-        rows: [ChapterCatalogSnapshot.Row],
-        currentIndex: Int?,
-        resolvedCurrentID: String?
-    ) -> some View {
-        if selectedSegment == 1, showsBookmarks {
-            bookmarkContent
-        } else if selectedSegment == 2, showsAnnotations {
-            annotationContent
-        } else if isLoading, chapters.isEmpty {
-            loadingContent
-        } else if let errorMessage, !errorMessage.isEmpty, chapters.isEmpty {
-            errorContent(errorMessage)
-        } else if rows.isEmpty {
-            emptyContent
-        } else {
-            chapterContent(rows: rows, currentIndex: currentIndex, resolvedCurrentID: resolvedCurrentID)
-        }
-    }
-
     // MARK: - Chapter Content (UIKit 列表精确居中定位与惯性打断置顶/置底)
     private func chapterContent(
         rows: [ChapterCatalogSnapshot.Row],
         currentIndex: Int?,
         resolvedCurrentID: String?,
-        displayNumbersByOffset: [Int?]? = nil,
-        topOverlayInset: CGFloat = 0
+        displayNumbersByOffset: [Int?],
+        topOverlayInset: CGFloat
     ) -> some View {
         let isInk = CatalogAppearanceKind.active.usesInkLayout
         let usesPaperRows = CatalogAppearanceKind.active.usesFlatPaper
@@ -943,9 +740,7 @@ struct CatalogPageView: View {
             snapshot: catalogSnapshot,
             chapters: chapters,
             keyword: debouncedSearchText,
-            reversed: isReversed,
-            conversionMode: conversionMode,
-            useContinuousNumbering: isReaderFullscreen
+            conversionMode: conversionMode
         )
 
         var table = CatalogChapterTableView(
@@ -971,21 +766,20 @@ struct CatalogPageView: View {
             onEdgeTargetChange: { goesToTop in
                 edgeTargetIsTop = goesToTop
             },
-            usesReaderFullscreenLayout: isReaderFullscreen,
             displayNumbersByOffset: displayNumbersByOffset,
             topOverlayInset: topOverlayInset,
             isInteractiveDismissing: isInteractiveDismissing,
             transitionGuard: isReaderFullscreen ? nil : transitionGuard,
-            onQuickBarCollapsedChange: isReaderFullscreen ? { collapsed in
+            onQuickBarCollapsedChange: { collapsed in
                 if isQuickBarCollapsed != collapsed {
                     isQuickBarCollapsed = collapsed
                 }
-            } : nil,
-            onCanScrollChange: isReaderFullscreen ? { canScroll in
+            },
+            onCanScrollChange: { canScroll in
                 if canScrollChapters != canScroll {
                     canScrollChapters = canScroll
                 }
-            } : nil
+            }
         )
         #if DEBUG
         table.onCurrentRowFrameChange = { frame in
@@ -997,10 +791,10 @@ struct CatalogPageView: View {
             .background(rowBackground)
     }
 
-    // MARK: - Reader Fullscreen Bookmarks (Stage B1)
+    // MARK: - Bookmarks Content
 
     @ViewBuilder
-    private var readerBookmarkContent: some View {
+    private var bookmarkContent: some View {
         if bookmarks.isEmpty {
             AppPageStateView(
                 kind: .empty,
@@ -1111,8 +905,8 @@ struct CatalogPageView: View {
                     Spacer()
                 }
                 .padding(.horizontal, AppSpacing.standard)
-                .frame(minHeight: 48, maxHeight: isReaderFullscreen ? nil : 48)
-                .padding(.vertical, isReaderFullscreen ? 4 : 0)
+                .frame(minHeight: 48)
+                .padding(.vertical, 4)
                 .contentShape(Rectangle())
             }
             .buttonStyle(AppRowHighlightButtonStyle())
@@ -1120,10 +914,10 @@ struct CatalogPageView: View {
         }
     }
 
-    // MARK: - Reader Fullscreen Annotations (Stage B2)
+    // MARK: - Annotations Content
 
     @ViewBuilder
-    private var readerAnnotationContent: some View {
+    private var annotationContent: some View {
         if annotations.isEmpty {
             AppPageStateView(
                 kind: .empty,
@@ -1323,141 +1117,11 @@ struct CatalogPageView: View {
         onSelectAnnotation?(target)
     }
 
-    // MARK: - Bookmarks Content
-    @ViewBuilder
-    private var bookmarkContent: some View {
-        if bookmarks.isEmpty {
-            AppPageStateView(
-                kind: .empty,
-                title: "暂无书签",
-                systemImage: "bookmark"
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(rowBackground)
-        } else {
-            List {
-                ForEach(bookmarks) { bookmark in
-                    bookmarkRow(bookmark: bookmark)
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(rowBackground)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            if let onDeleteBookmark {
-                                Button(role: .destructive) {
-                                    onDeleteBookmark(bookmark)
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
-                                .accessibilityIdentifier("catalog.bookmark.delete")
-                            }
-                        }
-                }
-            }
-            .listStyle(.plain)
-            .catalogListBackgroundHiddenCompat()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(rowBackground)
-        }
-    }
-
-    // MARK: - Annotations Content
-    @ViewBuilder
-    private var annotationContent: some View {
-        if annotations.isEmpty {
-            AppPageStateView(
-                kind: .empty,
-                title: "暂无划线或笔记",
-                systemImage: "highlighter"
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(rowBackground)
-        } else {
-            VStack(spacing: 0) {
-                annotationExportBar
-                Divider().opacity(0.6)
-                List {
-                    ForEach(annotations) { entry in
-                        annotationRow(entry: entry) { onSelectAnnotation?(entry) }
-                            .listRowInsets(EdgeInsets())
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(rowBackground)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                if let onDeleteAnnotation {
-                                    Button(role: .destructive) {
-                                        onDeleteAnnotation(entry)
-                                    } label: {
-                                        Label("删除", systemImage: "trash")
-                                    }
-                                    .accessibilityIdentifier("catalog.annotation.delete")
-                                }
-                            }
-                    }
-                }
-                .listStyle(.plain)
-                .catalogListBackgroundHiddenCompat()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(rowBackground)
-        }
-    }
-
-    /// 划线导出 PR3：「笔记」分段顶部的固定操作条——条数统计 + 导出按钮。
-    /// 内容区颜色统一走 InkPaper token，三套主题的 chrome header 都不用改。
-    @ViewBuilder
-    private var annotationExportBar: some View {
-        HStack(spacing: 8) {
-            Text("共 \(annotations.count) 条")
-                .appFont(size: 12)
-                .foregroundStyle(secondaryText)
-            Spacer(minLength: 8)
-            if let onExportAnnotations {
-                Button(action: onExportAnnotations) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("导出")
-                            .appFont(size: 13, weight: .medium)
-                    }
-                    .foregroundStyle(readingColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("catalog.annotations.export.button")
-            }
-        }
-        .padding(.horizontal, AppSpacing.standard)
-        .padding(.vertical, 6)
-        .background(rowBackground)
-    }
-
-
     // MARK: - Auxiliary States
     private var loadingContent: some View {
         AppPageStateView(
             kind: .loading,
             title: "正在加载目录…"
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(rowBackground)
-    }
-
-    private func errorContent(_ message: String) -> some View {
-        AppPageStateView(
-            kind: .error,
-            title: message,
-            systemImage: "exclamationmark.triangle"
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(rowBackground)
-    }
-
-    private var emptyContent: some View {
-        AppPageStateView(
-            kind: .empty,
-            title: "暂无章节",
-            systemImage: "list.bullet"
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(rowBackground)
@@ -1470,8 +1134,7 @@ struct CatalogPageView: View {
                 in: catalogSnapshot,
                 keyword: debouncedSearchText,
                 reversed: isReversed,
-                conversionMode: conversionMode,
-                useContinuousNumbering: isReaderFullscreen
+                conversionMode: conversionMode
             )
         }
         // Local/comic catalogs need neither canonical URLs nor normalized URL
@@ -1480,8 +1143,7 @@ struct CatalogPageView: View {
             in: chapters,
             keyword: debouncedSearchText,
             reversed: isReversed,
-            conversionMode: conversionMode,
-            useContinuousNumbering: isReaderFullscreen
+            conversionMode: conversionMode
         )
     }
 
@@ -1503,131 +1165,9 @@ struct CatalogPageView: View {
     // MARK: - Styling
     private var primaryText: Color { Color.skin(.labelText) }
     private var secondaryText: Color { Color.skin(.secondaryLabelText) }
-    private var tertiaryText: Color { InkPaper.tertiaryText }
     private var headerBackground: Color { InkPaper.pageCanvas }
     private var rowBackground: Color { InkPaper.pageCanvas }
     private var pageBackground: Color { InkPaper.pageCanvas }
-
-    // MARK: - 新版「纸墨」目录
-
-    /// 新版头部（微信读书式）：一条三段轨道「搜本书 / 目录 / 书签」，右侧收起钮。
-    private var inkHeader: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 0) {
-                inkTrackButton(isSelected: searchExpanded) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .semibold))
-                        Text("搜本书")
-                    }
-                } action: {
-                    toggleSearch()
-                }
-                .accessibilityLabel("搜索章节")
-                .accessibilityIdentifier("catalog.search.button")
-                ForEach(segments, id: \.value) { segment in
-                    inkTrackButton(isSelected: !searchExpanded && selectedSegment == segment.value) {
-                        Text(segment.title)
-                    } action: {
-                        withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) { selectSegment(segment.value) }
-                    }
-                    .accessibilityIdentifier(segmentIdentifier(segment.value))
-                }
-            }
-            .padding(4)
-            .background(Capsule(style: .continuous).fill(InkPaper.fill))
-
-            Button(action: onClose) {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(InkPaper.inkSecondary)
-                    .frame(width: 40, height: 40)
-                    .background(Circle().fill(InkPaper.fill))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .accessibilityLabel("返回")
-            .accessibilityIdentifier("chapter.list.back.button")
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(InkPaper.hairline).frame(height: 0.5)
-        }
-    }
-
-    /// 灯下头部：宋体「目录 · 书签」文字切换 + 章数，右侧搜索与收起。不画轨道和胶囊。
-    private var dengxiaHeader: some View {
-        HStack(alignment: .center, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 18) {
-                ForEach(segments, id: \.value) { segment in
-                    dengxiaTab(segment.title, isSelected: !searchExpanded && selectedSegment == segment.value,
-                               identifier: segmentIdentifier(segment.value)) {
-                        selectSegment(segment.value)
-                    }
-                }
-                if !chapters.isEmpty {
-                    Text("共 \(chapters.count) 章").appFont(size: 12).foregroundStyle(InkPaper.inkTertiary)
-                }
-            }
-            Spacer(minLength: 8)
-            Button {
-                AppHaptics.selection()
-                toggleSearch()
-            } label: {
-                Image(systemName: searchExpanded ? "xmark" : "magnifyingglass")
-                    .font(.system(size: 16, weight: .light))
-                    .foregroundStyle(InkPaper.ink)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .accessibilityLabel(searchExpanded ? "关闭搜索" : "搜索章节")
-            .accessibilityIdentifier("catalog.search.button")
-            Button(action: onClose) {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 16, weight: .light))
-                    .foregroundStyle(InkPaper.ink)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .accessibilityLabel("返回")
-            .accessibilityIdentifier("chapter.list.back.button")
-        }
-        .padding(.leading, Dengxia.gutter)
-        .padding(.trailing, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(InkPaper.hairline).frame(height: 0.5)
-        }
-    }
-
-    private func dengxiaTab(_ title: String, isSelected: Bool, identifier: String,
-                           action: @escaping () -> Void) -> some View {
-        Button {
-            AppHaptics.selection()
-            withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) { action() }
-        } label: {
-            Text(title)
-                .dengxiaTitle(size: isSelected ? 20 : 16, bold: isSelected)
-                .foregroundStyle(isSelected ? InkPaper.ink : InkPaper.inkTertiary)
-                .frame(minHeight: 40)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityIdentifier(identifier)
-    }
-
-    private func segmentIdentifier(_ index: Int) -> String {
-        switch index {
-        case 1: return "catalog.segment.bookmarks"
-        case 2: return "catalog.segment.annotations"
-        default: return "catalog.segment.catalog"
-        }
-    }
 
     private func closeSearch() {
         searchDebounceTask?.cancel()
@@ -1635,77 +1175,6 @@ struct CatalogPageView: View {
         searchText = ""
         debouncedSearchText = ""
         searchExpanded = false
-    }
-
-    private func inkTrackButton<Label: View>(isSelected: Bool, @ViewBuilder label: () -> Label,
-                                             action: @escaping () -> Void) -> some View {
-        Button {
-            AppHaptics.selection()
-            action()
-        } label: {
-            label()
-                .appFont(size: 15, weight: isSelected ? .semibold : .regular)
-                .foregroundStyle(isSelected ? InkPaper.ink : InkPaper.inkSecondary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 38)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(InkPaper.surface)
-                        .shadow(color: .black.opacity(0.06), radius: 4, x: 0, y: 1)
-                        .opacity(isSelected ? 1 : 0)
-                )
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    /// 列表底部浮着的小胶囊：去底部 / 去顶部、倒序。
-    private func scrollableControls(hasChapters: Bool) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            catalogControls(hasChapters: hasChapters)
-        }
-    }
-
-    private func catalogControls(hasChapters: Bool) -> some View {
-        let appearance = CatalogAppearanceKind.active
-        return CatalogInkFloatingControlsBar {
-            catalogScrollEdgeButton(hasChapters: hasChapters) { goesToTop in
-                CatalogFloatingPillLabel(
-                    systemImage: goesToTop ? "arrow.up.to.line" : "arrow.down.to.line",
-                    title: goesToTop ? String(localized: "去顶部") : String(localized: "去底部"),
-                    outline: appearance.floatingControlOutline,
-                    shadowOpacity: appearance.floatingControlShadowOpacity
-                )
-            }
-        } reverse: {
-            catalogReverseButton(hasChapters: hasChapters) { reversed in
-                CatalogFloatingPillLabel(
-                    systemImage: "arrow.up.arrow.down",
-                    title: reversed ? String(localized: "正序") : String(localized: "倒序"),
-                    outline: appearance.floatingControlOutline,
-                    shadowOpacity: appearance.floatingControlShadowOpacity
-                )
-            }
-        } refresh: {
-            catalogRefreshButton { loading in
-                CatalogFloatingPillLabel(
-                    systemImage: "arrow.clockwise",
-                    title: loading ? String(localized: "刷新中") : String(localized: "刷新"),
-                    outline: appearance.floatingControlOutline,
-                    shadowOpacity: appearance.floatingControlShadowOpacity
-                )
-            }
-        } switchSource: {
-            catalogSwitchSourceButton {
-                CatalogFloatingPillLabel(
-                    systemImage: "arrow.triangle.2.circlepath",
-                    title: String(localized: "换源"),
-                    outline: appearance.floatingControlOutline,
-                    shadowOpacity: appearance.floatingControlShadowOpacity
-                )
-            }
-        }
     }
 
     /// 目录里有没有卷（有卷时章节缩进一级）。遇到第一个卷就停。
@@ -1733,14 +1202,12 @@ final class CatalogDisplayProjection: ObservableObject {
         let keyword: String
         let reversed: Bool
         let conversionMode: Int
-        let continuousNumbering: Bool
     }
     /// 排除排序字段，供表格层判断“是否仅切换正序/倒序”以保留当前浏览位置。
     private struct OrderInvariantKey: Equatable, Hashable {
         let generation: UUID
         let keyword: String
         let conversionMode: Int
-        let continuousNumbering: Bool
     }
     private var key: Key?
     private var projectedRows: [ChapterCatalogSnapshot.Row] = []
@@ -1756,9 +1223,7 @@ final class CatalogDisplayProjection: ObservableObject {
         snapshot: ChapterCatalogSnapshot?,
         chapters: [ChapterItem],
         keyword: String,
-        reversed: Bool = false,
-        conversionMode: Int,
-        useContinuousNumbering: Bool = false
+        conversionMode: Int
     ) -> AnyHashable {
         if snapshot == nil {
             ensureLegacyCache(for: chapters)
@@ -1766,8 +1231,7 @@ final class CatalogDisplayProjection: ObservableObject {
         return OrderInvariantKey(
             generation: snapshot?.generation ?? legacyGeneration,
             keyword: keyword.trimmingCharacters(in: .whitespacesAndNewlines),
-            conversionMode: conversionMode,
-            continuousNumbering: useContinuousNumbering
+            conversionMode: conversionMode
         )
     }
 
@@ -1797,21 +1261,19 @@ final class CatalogDisplayProjection: ObservableObject {
         in snapshot: ChapterCatalogSnapshot,
         keyword: String,
         reversed: Bool,
-        conversionMode: Int = 0,
-        useContinuousNumbering: Bool = false
+        conversionMode: Int = 0
     ) -> [ChapterCatalogSnapshot.Row] {
         let nextKey = Key(
             generation: snapshot.generation,
             keyword: keyword,
             reversed: reversed,
-            conversionMode: conversionMode,
-            continuousNumbering: useContinuousNumbering
+            conversionMode: conversionMode
         )
         guard nextKey != key else { return projectedRows }
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty, !reversed {
             projectedRows = snapshot.rows
-        } else if useContinuousNumbering {
+        } else {
             let numbering = continuousNumbering(snapshot: snapshot, chapters: snapshot.chapters)
             if trimmed.isEmpty {
                 projectedRows = snapshot.reverseOffsets.map { snapshot.rows[$0] }
@@ -1823,16 +1285,8 @@ final class CatalogDisplayProjection: ObservableObject {
                 }
                 projectedRows = reversed ? Array(filtered.reversed()) : filtered
             } else {
-                projectedRows = snapshot.readerDisplayOffsets(keyword: keyword, reversed: reversed, numbering: numbering).map { snapshot.rows[$0] }
+                projectedRows = snapshot.displayOffsets(keyword: keyword, reversed: reversed, numbering: numbering).map { snapshot.rows[$0] }
             }
-        } else if !trimmed.isEmpty, conversionMode != 0 {
-            let filtered = snapshot.rows.filter {
-                Self.matches(snapshot.chapters[$0.offset].title, number: $0.numberSearchText, keyword: trimmed, conversionMode: conversionMode)
-                    || (snapshot.hasFilteredTitles && Self.matches($0.displayTitle, number: "", keyword: trimmed, conversionMode: conversionMode))
-            }
-            projectedRows = reversed ? Array(filtered.reversed()) : filtered
-        } else {
-            projectedRows = snapshot.displayOffsets(keyword: keyword, reversed: reversed).map { snapshot.rows[$0] }
         }
         key = nextKey
         return projectedRows
@@ -1842,22 +1296,20 @@ final class CatalogDisplayProjection: ObservableObject {
         in chapters: [ChapterItem],
         keyword: String,
         reversed: Bool,
-        conversionMode: Int = 0,
-        useContinuousNumbering: Bool = false
+        conversionMode: Int = 0
     ) -> [ChapterCatalogSnapshot.Row] {
         ensureLegacyCache(for: chapters)
         let nextKey = Key(
             generation: legacyGeneration,
             keyword: keyword,
             reversed: reversed,
-            conversionMode: conversionMode,
-            continuousNumbering: useContinuousNumbering
+            conversionMode: conversionMode
         )
         guard nextKey != key else { return projectedRows }
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        let numbering = useContinuousNumbering ? continuousNumbering(snapshot: nil, chapters: chapters) : nil
+        let numbering = continuousNumbering(snapshot: nil, chapters: chapters)
         let filtered = trimmed.isEmpty ? unfilteredLegacyRows : unfilteredLegacyRows.filter { row in
-            let numberText = numbering?.numberSearchText(atOffset: row.offset) ?? row.numberSearchText
+            let numberText = numbering.numberSearchText(atOffset: row.offset)
             return Self.matches(chapters[row.offset].title, number: numberText, keyword: trimmed, conversionMode: conversionMode)
         }
         projectedRows = reversed ? Array(filtered.reversed()) : filtered
@@ -1881,7 +1333,7 @@ final class CatalogDisplayProjection: ObservableObject {
             if legacyFirstOffsetByID[id] == nil { legacyFirstOffsetByID[id] = offset }
             // Strip display prefixes only for visible rows, as the original
             // lazy list did. Large local/comic catalogs do no eager regex work.
-            return .init(offset: offset, id: id, displayTitle: chapter.title, numberSearchText: "\(chapter.index + 1)")
+            return .init(offset: offset, id: id, displayTitle: chapter.title)
         }
     }
 
@@ -1920,44 +1372,6 @@ enum CatalogReadingPosition {
     }
 }
 
-/// The window geometry a pushed catalog page is laid out in. The page is the push destination
-/// of the app's main navigation container, so the first window on screen is the one it moves in.
-enum CatalogPageLayout {
-    /// 顶部固定让位：状态栏高度。侧滑返回时导航栏的透明/占位状态会变，
-    /// 但状态栏高度不变，用它定位内容顶部能让目录页在交互转场中保持不动。
-    @MainActor
-    static var topSafeInset: CGFloat {
-        #if canImport(UIKit)
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let windows = scenes.flatMap(\.windows)
-            .filter { $0.windowLevel == .normal }
-            .sorted { lhs, rhs in
-                if lhs.isKeyWindow != rhs.isKeyWindow { return lhs.isKeyWindow }
-                return lhs.windowLevel > rhs.windowLevel
-            }
-        if let inset = windows.first?.safeAreaInsets.top, inset > 0 { return inset }
-        return scenes.compactMap { $0.statusBarManager?.statusBarFrame.height }.first { $0 > 0 } ?? 0
-        #else
-        return 0
-        #endif
-    }
-
-}
-
-/// Height a catalog page occupies plus the bottom clearance it keeps for a system bar.
-struct CatalogLayoutProbe: Equatable {
-    var height: CGFloat
-    var bottomInset: CGFloat
-}
-
-struct CatalogLayoutProbeKey: PreferenceKey {
-    static var defaultValue: CatalogLayoutProbe { CatalogLayoutProbe(height: 0, bottomInset: 0) }
-    static func reduce(value: inout CatalogLayoutProbe, nextValue: () -> CatalogLayoutProbe) {
-        let next = nextValue()
-        if next.height > 0 { value = next }
-    }
-}
-
 #if DEBUG
 struct CatalogCurrentRowFrameKey: PreferenceKey {
     static var defaultValue: CGRect? { nil }
@@ -1987,15 +1401,20 @@ private struct ReaderHeaderFramePreferenceKey: PreferenceKey {
 }
 
 private extension View {
-    func readerHeaderFrame(_ kind: ReaderHeaderFrameKind) -> some View {
-        background(
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: ReaderHeaderFramePreferenceKey.self,
-                    value: [kind: proxy.frame(in: .global)]
-                )
-            }
-        )
+    @ViewBuilder
+    func readerHeaderFrame(_ kind: ReaderHeaderFrameKind, enabled: Bool) -> some View {
+        if enabled {
+            background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: ReaderHeaderFramePreferenceKey.self,
+                        value: [kind: proxy.frame(in: .global)]
+                    )
+                }
+            )
+        } else {
+            self
+        }
     }
 }
 
