@@ -240,6 +240,73 @@ function Invoke-XcrossWithHeartbeat {
   }
 }
 
+function Write-ModifiedSwiftFreshnessCheck {
+  param(
+    [string]$RepoRoot,
+    [string]$ObjRoot
+  )
+  try {
+    $statusLines = @(& git -C $RepoRoot -c core.quotepath=false status --porcelain -- mtsk mtskWidgets WidgetShared 2>$null)
+    if ($LASTEXITCODE -ne 0) {
+      Write-Host '  Freshness: [WARNING] git status failed, skipped modified Swift check.' -ForegroundColor Yellow
+      return
+    }
+    $modifiedSwift = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($line in $statusLines) {
+      if ($line.Length -lt 4) { continue }
+      $code = $line.Substring(0, 2)
+      if ($code -match 'D') { continue }
+      $rel = $line.Substring(3).Trim()
+      if ($rel -match ' -> (.+)$') { $rel = $Matches[1].Trim() }
+      $rel = $rel.Trim('"')
+      if (-not $rel.EndsWith('.swift', [StringComparison]::OrdinalIgnoreCase)) { continue }
+      $full = Join-Path $RepoRoot $rel
+      if (Test-Path -LiteralPath $full -PathType Leaf) {
+        $modifiedSwift.Add($rel)
+      }
+    }
+    if ($modifiedSwift.Count -eq 0) {
+      Write-Host '  Freshness: OK (no uncommitted Swift changes in app targets)' -ForegroundColor Green
+      return
+    }
+    $latestObjByBase = @{}
+    if (Test-Path -LiteralPath $ObjRoot) {
+      Get-ChildItem -LiteralPath $ObjRoot -Recurse -Filter 'swift_*.o' -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_.Name -match '^swift_\d+_(.+)\.o$') {
+          $base = $Matches[1]
+          $prev = $latestObjByBase[$base]
+          if ($null -eq $prev -or $_.LastWriteTime -gt $prev.LastWriteTime) {
+            $latestObjByBase[$base] = $_
+          }
+        }
+      }
+    }
+    $stale = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($rel in $modifiedSwift) {
+      $src = Get-Item -LiteralPath (Join-Path $RepoRoot $rel)
+      $base = [System.IO.Path]::GetFileNameWithoutExtension($rel)
+      $obj = $latestObjByBase[$base]
+      if ($null -eq $obj) {
+        $stale.Add(("    - {0} (src={1}, obj=MISSING)" -f $rel, $src.LastWriteTime.ToString('MM/dd HH:mm:ss')))
+      } elseif ($obj.LastWriteTime -lt $src.LastWriteTime) {
+        $stale.Add(("    - {0} (src={1}, obj={2} -> {3})" -f $rel, $src.LastWriteTime.ToString('MM/dd HH:mm:ss'), $obj.LastWriteTime.ToString('MM/dd HH:mm:ss'), $obj.Name))
+      }
+    }
+    if ($stale.Count -eq 0) {
+      Write-Host ("  Freshness: OK ({0} modified Swift file(s) compiled into this IPA)" -f $modifiedSwift.Count) -ForegroundColor Green
+      return
+    }
+    Write-Host ''
+    Write-Host ("  [WARNING] {0} modified Swift file(s) may NOT be included in this IPA:" -f $stale.Count) -ForegroundColor Yellow
+    foreach ($entry in $stale) {
+      Write-Host $entry -ForegroundColor Yellow
+    }
+    Write-Host '  Tip: Delete only the stale .o file(s) under build\xcross-ios\intermediates and re-run, or pass -Clean if needed.' -ForegroundColor Yellow
+  } catch {
+    Write-Host ("  Freshness: [WARNING] Could not verify modified Swift files: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
+  }
+}
+
 Push-Location $repoRoot
 try {
   $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -409,6 +476,7 @@ os.replace(tmp_ipa, out_ipa)
   Write-Host ("  Size     : {0:N2} MB ({1} bytes)" -f ($item.Length / 1MB), $item.Length)
   Write-Host "  SHA-256  : $sha256"
   Write-Host "  Elapsed  : $($sw.Elapsed.ToString('hh\:mm\:ss'))"
+  Write-ModifiedSwiftFreshnessCheck -RepoRoot $repoRoot -ObjRoot $intermediatesDir
 } finally {
   Pop-Location
 }
