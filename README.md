@@ -7,14 +7,14 @@
 
 ## 与上游仓库的区别
 
-- **应用代码**：与上游 `cloudmantou/mtsk-open-source` 主线同步，具体功能改动与修复记录请直接查阅 [Releases 更新说明](https://github.com/entyr233/HJMY/releases) 或上游 [PR 记录](https://github.com/cloudmantou/mtsk-open-source/pulls?q=is%3Apr+is%3Amerged)，本 README 不再重复维护功能清单。
-- **构建与发布**：本仓库额外维护 GitHub Actions 自动化工作流与本地打包脚本，在打包前自动运行 `mtskTests` 单元测试，产出未签名 `SelfSigned` IPA（支持按需移除桌面小组件的 `-no-widgets` 变体）并自动发布中英文 Release 说明。
+- **应用代码**：与上游 `cloudmantou/mtsk-open-source` 主线同步，具体功能改动与修复记录请直接查阅 [Releases 更新说明](https://github.com/entyr233/HJMY/releases) 或上游 [PR 记录](https://github.com/cloudmantou/mtsk-open-source/pulls?q=is%3Apr+is%3Amerged)。
+- **构建与发布**：本仓库额外维护 GitHub Actions 自动化工作流与本地打包脚本，在打包前自动运行 `mtskTests` 单元测试，产出未签名 `SelfSigned` IPA 并自动发布中英文 Release 说明。
 
 ## 安装与反馈
 
-- **自签与商店版共存须修改包名**：默认包名与 App Store 官方版一致（`com.mantou.mtsk` / 小组件 `com.mantou.mtsk.widgets`）。如需与官方版共存，自签前**务必在签名工具中修改包名**。
-- **安装包与更新**：Releases 提供未签名 IPA，需自行签名安装；免费个人账号受 App ID / 扩展限制时，可移除 `PlugIns` 或选择文件名含 `-no-widgets` 的构建。更新前建议先备份书源、书架和阅读进度。
-- **侧载限制**：侧载签名通常不支持 CloudKit 多设备同步；未配置官方听书服务时，可使用自定义语音服务或系统语音。
+- **自签与商店版共存须修改包名**：默认包名与 App Store 官方版一致（`com.mantou.mtsk`）。如需与官方版共存，自签前**务必在签名工具中修改包名**。
+- **安装包与更新**：Releases 提供未签名 IPA，需自行签名安装。更新前建议先备份书源、书架和阅读进度。
+- **侧载限制**：侧载签名通常不支持 CloudKit 多设备同步。
 - **问题反馈**：自签包或主线预览版相关问题请优先提交到[本仓库 Issues](https://github.com/entyr233/HJMY/issues)（附上版本号、构建号/提交号和复现步骤），避免给原作者增加排查负担；App Store 正式版请走官方反馈渠道。
 
 ---

@@ -72,7 +72,7 @@ concurrency:
 
 jobs:
   build-ipa:
-    name: Build Unsigned IPA (${{ inputs.configuration || 'SelfSigned' }}, ${{ inputs.strip_plugins && 'no-widgets' || 'with-widgets' }})
+    name: Build Unsigned IPA (${{ inputs.configuration || 'SelfSigned' }})
     runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 50
 
@@ -354,8 +354,6 @@ jobs:
           SHORT_SHA="${GITHUB_SHA::7}"
 
           SUFFIX=""
-          VARIANT_KEY="with-widgets"
-          VARIANT_LABEL="带小组件 / With Widgets"
           rm -rf "$IPA_DIR"
           mkdir -p "$IPA_DIR/Payload"
           cp -R "$APP_PATH" "$IPA_DIR/Payload/mtsk.app"
@@ -363,8 +361,6 @@ jobs:
           if [ "$STRIP_PLUGINS" = "true" ]; then
             rm -rf "$IPA_DIR/Payload/mtsk.app/PlugIns"
             SUFFIX="-no-widgets"
-            VARIANT_KEY="no-widgets"
-            VARIANT_LABEL="不带小组件 / No Widgets"
           fi
 
           IPA_NAME="mtsk-${CONFIGURATION}-v${VERSION}(${BUILD_NUM})-${SHORT_SHA}${SUFFIX}.ipa"
@@ -382,8 +378,6 @@ jobs:
           echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
           echo "size=$SIZE" >> "$GITHUB_OUTPUT"
-          echo "variant_key=$VARIANT_KEY" >> "$GITHUB_OUTPUT"
-          echo "variant_label=$VARIANT_LABEL" >> "$GITHUB_OUTPUT"
 
           {
             echo "### iOS IPA Build Summary"
@@ -393,8 +387,6 @@ jobs:
             echo "| Scheme | \`$SCHEME\` |"
             echo "| Configuration | \`$CONFIGURATION\` |"
             echo "| Version | \`$VERSION ($BUILD_NUM)\` |"
-            echo "| Variant | $VARIANT_LABEL (\`$VARIANT_KEY\`) |"
-            echo "| Strip PlugIns | \`$STRIP_PLUGINS\` |"
             echo "| File | \`$IPA_NAME\` |"
             echo "| Size | \`$SIZE\` |"
             echo "| SHA-256 | \`$SHA256\` |"
@@ -419,8 +411,6 @@ jobs:
           IPA_PATH: ${{ steps.package.outputs.ipa_path }}
           SHA256: ${{ steps.package.outputs.sha256 }}
           SIZE: ${{ steps.package.outputs.size }}
-          VARIANT_KEY: ${{ steps.package.outputs.variant_key }}
-          VARIANT_LABEL: ${{ steps.package.outputs.variant_label }}
         run: |
           if [ "$CONFIGURATION" = "SelfSigned" ]; then
             TAG="v${VERSION}-${BUILD_NUM}-${SHORT_SHA}"
@@ -440,7 +430,6 @@ jobs:
           fi
 
           CHANGED_FILES_FILE="$RUNNER_TEMP/changed-files.txt"
-          EXISTING_NOTES_FILE="$RUNNER_TEMP/existing-release-notes.md"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
 
           CHANGED_FILES=$(git diff --name-status "$RANGE" 2>/dev/null | head -n 30 || true)
@@ -448,10 +437,8 @@ jobs:
           CHANGED_TOTAL=$(git diff --name-only "$RANGE" 2>/dev/null | wc -l | tr -d ' ' || echo "0")
 
           RELEASE_EXISTS="false"
-          if gh release view "$TAG" --json body --jq '.body // ""' > "$EXISTING_NOTES_FILE" 2>/dev/null; then
+          if gh release view "$TAG" >/dev/null 2>&1; then
             RELEASE_EXISTS="true"
-          else
-            : > "$EXISTING_NOTES_FILE"
           fi
 
           RELEASE_TITLE="$TITLE" \
@@ -462,7 +449,6 @@ jobs:
           RELEASE_RUN_ID="$GITHUB_RUN_ID" \
           RELEASE_CHANGED_TOTAL="$CHANGED_TOTAL" \
           CHANGED_FILES_FILE="$CHANGED_FILES_FILE" \
-          EXISTING_NOTES_FILE="$EXISTING_NOTES_FILE" \
           OUTPUT_NOTES_FILE="$NOTES_FILE" \
           python3 - <<'PY'
           from __future__ import annotations
@@ -471,16 +457,6 @@ jobs:
           import re
           import subprocess
           from pathlib import Path
-
-          START_MARKER = "<!-- mtsk-build-variants:start -->"
-          END_MARKER = "<!-- mtsk-build-variants:end -->"
-          TABLE_HEADER = "| 变体 / Variant | 文件名称 / File | 大小 / Size | SHA-256 | 构建记录 / Run |"
-          TABLE_SEP = "| --- | --- | --- | --- | --- |"
-          CANONICAL_ORDER = ("with-widgets", "no-widgets")
-          VARIANT_DESCRIPTIONS = {
-              "with-widgets": "- **带小组件 / With Widgets (`with-widgets`)**：保留桌面小组件扩展 (`strip_plugins=false`) / Includes widget extension",
-              "no-widgets": "- **不带小组件 / No Widgets (`no-widgets`)**：移除 `PlugIns` (`strip_plugins=true`，文件名含 `-no-widgets`)，适合免费个人账号侧载 / Strips `PlugIns` for free-account sideloading",
-          }
 
           KNOWN_EN = {
               "3879fa0": "docs: note unofficial self-signed fork, key changes, and download entry on README",
@@ -562,195 +538,38 @@ jobs:
               return "\n".join(zh_lines), "\n".join(en_lines)
 
 
-          def normalize_newlines(text: str) -> str:
-              return text.replace("\r\n", "\n").replace("\r", "\n")
-
-
           def read_text(path: str) -> str:
-              if not path:
-                  return ""
               p = Path(path)
-              if not p.exists():
+              if not path or not p.exists():
                   return ""
-              return normalize_newlines(p.read_text(encoding="utf-8"))
+              return p.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
           def escape_cell(value: str) -> str:
               return value.replace("|", "\\|").strip()
 
 
-          def strip_backticks(value: str) -> str:
-              s = value.strip()
-              if len(s) >= 2 and s.startswith("`") and s.endswith("`"):
-                  return s[1:-1].strip()
-              return s
+          def main() -> None:
+              changed_total_raw = os.environ.get("RELEASE_CHANGED_TOTAL", "0").strip()
+              changed_total = int(changed_total_raw) if changed_total_raw.isdigit() else 0
+              changed_files = read_text(os.environ.get("CHANGED_FILES_FILE", ""))
 
-
-          def format_run_link(run_url: str, run_id: str = "") -> str:
-              url = run_url.strip()
-              if not url:
-                  return "-"
-              if url.startswith("[") and "](" in url and url.endswith(")"):
-                  return url
-              rid = run_id.strip()
-              if not rid:
-                  m = re.search(r"/actions/runs/(\d+)", url)
-                  if m:
-                      rid = m.group(1)
-              label = f"#{rid}" if rid else "View Run"
-              return f"[{label}]({url})"
-
-
-          def variant_display_name(variant_key: str, variant_label: str = "") -> str:
-              if variant_key == "no-widgets":
-                  label = variant_label or "不带小组件 / No Widgets"
-                  return f"{label} (`no-widgets`)"
-              if variant_key == "with-widgets":
-                  label = variant_label or "带小组件 / With Widgets"
-                  return f"{label} (`with-widgets`)"
-              label = variant_label or variant_key
-              return f"{label} (`{variant_key}`)" if variant_key else label
-
-
-          def infer_variant_key(variant_col: str, file_col: str) -> str:
-              if "no-widgets" in variant_col or "No Widgets" in variant_col:
-                  return "no-widgets"
-              if "with-widgets" in variant_col or "With Widgets" in variant_col:
-                  return "with-widgets"
-              if "不带小组件" in variant_col or "无小组件" in variant_col:
-                  return "no-widgets"
-              if "带小组件" in variant_col:
-                  return "with-widgets"
-              filename = strip_backticks(file_col)
-              if "-no-widgets" in filename:
-                  return "no-widgets"
-              if filename:
-                  return filename
-              return variant_col.strip()
-
-
-          def make_row(
-              variant_key: str,
-              variant_label: str,
-              ipa_name: str,
-              size: str,
-              sha256: str,
-              run_url: str,
-              run_id: str = "",
-          ) -> tuple[str, str, str, str, str]:
-              return (
-                  escape_cell(variant_display_name(variant_key, variant_label)),
-                  f"`{escape_cell(ipa_name)}`",
-                  f"`{escape_cell(size)}`" if size.strip() else "-",
-                  f"`{escape_cell(sha256)}`" if sha256.strip() else "-",
-                  format_run_link(run_url, run_id),
+              commit_list_zh, commit_list_en = load_bilingual_commits(
+                  os.environ.get("RELEASE_RANGE", ""),
+                  os.environ.get("RELEASE_SHA", ""),
               )
 
+              title = os.environ["RELEASE_TITLE"]
+              scheme = os.environ["SCHEME"]
+              configuration = os.environ["CONFIGURATION"]
+              compare_url = os.environ.get("RELEASE_COMPARE_URL", "").strip()
+              run_url = os.environ["RELEASE_RUN_URL"].strip()
+              run_id = os.environ.get("RELEASE_RUN_ID", "").strip()
+              run_link = f"[#{run_id}]({run_url})" if run_id else f"[View Run]({run_url})"
+              ipa_name = escape_cell(os.environ["IPA_NAME"])
+              size = escape_cell(os.environ["SIZE"])
+              sha256 = escape_cell(os.environ["SHA256"])
 
-          def parse_variant_table(block: str) -> dict[str, tuple[str, str, str, str, str]]:
-              rows: dict[str, tuple[str, str, str, str, str]] = {}
-              for raw_line in block.splitlines():
-                  line = raw_line.strip()
-                  if not line.startswith("|") or not line.endswith("|"):
-                      continue
-                  cells = [c.strip() for c in re.split(r"(?<!\\)\|", line[1:-1])]
-                  if len(cells) < 5:
-                      continue
-                  if cells[0] in ("变体名称", "变体", "变体 / Variant", "Variant"):
-                      continue
-                  if all(re.fullmatch(r":?-{3,}:?", c) for c in cells[:5]):
-                      continue
-                  key = infer_variant_key(cells[0], cells[1])
-                  rows[key] = (cells[0], cells[1], cells[2], cells[3], cells[4])
-              return rows
-
-
-          def render_variant_block(rows: dict[str, tuple[str, str, str, str, str]]) -> str:
-              ordered_keys = [k for k in CANONICAL_ORDER if k in rows]
-              ordered_keys.extend(k for k in rows if k not in CANONICAL_ORDER)
-              lines = [START_MARKER, TABLE_HEADER, TABLE_SEP]
-              for key in ordered_keys:
-                  c0, c1, c2, c3, c4 = rows[key]
-                  lines.append(f"| {c0} | {c1} | {c2} | {c3} | {c4} |")
-              lines.append(END_MARKER)
-              return "\n".join(lines)
-
-
-          def upsert_row(
-              rows: dict[str, tuple[str, str, str, str, str]],
-              current_key: str,
-              current_ipa_name: str,
-              current_row: tuple[str, str, str, str, str],
-          ) -> dict[str, tuple[str, str, str, str, str]]:
-              updated: dict[str, tuple[str, str, str, str, str]] = {}
-              for key, row in rows.items():
-                  if key == current_key:
-                      continue
-                  if strip_backticks(row[1]) == current_ipa_name:
-                      continue
-                  updated[key] = row
-              updated[current_key] = current_row
-              return updated
-
-
-          def is_variant_legend_line(line: str) -> bool:
-              if line in VARIANT_DESCRIPTIONS.values():
-                  return True
-              return bool(
-                  re.match(
-                      r"^-\s+\*\*(?:带小组件|不带小组件|With Widgets|No Widgets)(?:\s|/|\(|（|\*)",
-                      line,
-                  )
-              )
-
-
-          def build_artifacts_subsection(
-              variant_block: str,
-              rows: dict[str, tuple[str, str, str, str, str]],
-          ) -> str:
-              ordered_keys = [k for k in CANONICAL_ORDER if k in rows]
-              ordered_keys.extend(k for k in rows if k not in CANONICAL_ORDER)
-              desc_lines = [
-                  VARIANT_DESCRIPTIONS[k]
-                  for k in ordered_keys
-                  if k in VARIANT_DESCRIPTIONS
-              ]
-              lines = ["### 产物清单 / Build Artifacts", ""]
-              if desc_lines:
-                  lines.extend(desc_lines)
-                  lines.append("")
-              lines.append(variant_block)
-              return "\n".join(lines)
-
-
-          def build_info_section(
-              title: str,
-              scheme: str,
-              configuration: str,
-              compare_url: str,
-              variant_block: str,
-              rows: dict[str, tuple[str, str, str, str, str]],
-          ) -> str:
-              lines = [
-                  "## 构建信息 / Build information",
-                  "",
-                  f"- **版本 / Version**：`{title}`",
-                  f"- **Scheme / Configuration**：`{scheme}` / `{configuration}`",
-              ]
-              if compare_url:
-                  lines.append(f"- **完整变更对比 / Full diff**：{compare_url}")
-              lines.append("")
-              lines.append(build_artifacts_subsection(variant_block, rows))
-              return "\n".join(lines)
-
-
-          def build_fresh_notes(
-              commit_list_zh: str,
-              commit_list_en: str,
-              changed_files: str,
-              changed_total: int,
-              info_section: str,
-          ) -> str:
               sections = [
                   "## 更新内容 / Changes",
                   "",
@@ -776,201 +595,29 @@ jobs:
                           f"... 其余 {remaining} 个文件见下方完整变更对比 / {remaining} more files in full diff below"
                       )
                   sections.append("```")
-              sections.extend(["", info_section])
-              return "\n".join(sections).rstrip() + "\n"
 
+              info_lines = [
+                  "## 构建信息 / Build information",
+                  "",
+                  f"- **版本 / Version**：`{title}`",
+                  f"- **Scheme / Configuration**：`{scheme}` / `{configuration}`",
+              ]
+              if compare_url:
+                  info_lines.append(f"- **完整变更对比 / Full diff**：{compare_url}")
+              info_lines.extend([
+                  "",
+                  "### 产物信息 / Build Artifact",
+                  "",
+                  "| 文件名称 / File | 大小 / Size | SHA-256 | 构建记录 / Run |",
+                  "| --- | --- | --- | --- |",
+                  f"| `{ipa_name}` | `{size}` | `{sha256}` | {run_link} |",
+              ])
+              sections.extend(["", *info_lines])
 
-          def parse_legacy_build_section(
-              section_text: str,
-          ) -> tuple[dict[str, tuple[str, str, str, str, str]], str]:
-              file_match = re.search(
-                  r"(?m)^-\s*(?:\*\*)?(?:产物文件|IPA)[^：:\n]*[：:]\s*(?:`([^`]+)`|([^\s（]+?\.ipa))(?:\s*[（(]([^）)]+)[）)])?",
-                  section_text,
+              Path(os.environ["OUTPUT_NOTES_FILE"]).write_text(
+                  "\n".join(sections).rstrip() + "\n",
+                  encoding="utf-8",
               )
-              if not file_match:
-                  return {}, ""
-              legacy_file = (file_match.group(1) or file_match.group(2) or "").strip()
-              legacy_size = (file_match.group(3) or "").strip()
-
-              strip_match = re.search(
-                  r"(?m)^-\s*(?:\*\*)?(?:移除小组件|Strip PlugIns)[^：:\n]*[：:]\s*`?(true|false)`?",
-                  section_text,
-              )
-              if strip_match:
-                  legacy_key = "no-widgets" if strip_match.group(1) == "true" else "with-widgets"
-              else:
-                  legacy_key = "no-widgets" if "-no-widgets" in legacy_file else "with-widgets"
-
-              sha_match = re.search(
-                  r"(?m)^-\s*(?:\*\*)?SHA-256[^：:\n]*[：:]\s*`?([0-9a-fA-F]{16,64})`?",
-                  section_text,
-              )
-              legacy_sha = sha_match.group(1).strip() if sha_match else ""
-
-              run_match = re.search(
-                  r"(?m)^-\s*(?:\*\*)?(?:构建记录|Build)[^：:\n]*[：:]\s*(\S+)",
-                  section_text,
-              )
-              legacy_run = run_match.group(1).strip() if run_match else ""
-
-              compare_match = re.search(
-                  r"(?m)^-\s*(?:\*\*)?(?:完整变更对比|Full diff)[^：:\n]*[：:]\s*(\S+)",
-                  section_text,
-              )
-              legacy_compare = compare_match.group(1).strip() if compare_match else ""
-
-              legacy_row = make_row(legacy_key, "", legacy_file, legacy_size, legacy_sha, legacy_run)
-              return {legacy_key: legacy_row}, legacy_compare
-
-
-          def merge_release_notes(
-              existing_body: str,
-              *,
-              title: str,
-              scheme: str,
-              configuration: str,
-              variant_key: str,
-              variant_label: str,
-              ipa_name: str,
-              size: str,
-              sha256: str,
-              run_url: str,
-              run_id: str,
-              compare_url: str,
-              commit_list_zh: str,
-              commit_list_en: str,
-              changed_files: str,
-              changed_total: int,
-          ) -> str:
-              existing = normalize_newlines(existing_body)
-              current_row = make_row(
-                  variant_key, variant_label, ipa_name, size, sha256, run_url, run_id
-              )
-
-              if not existing.strip():
-                  rows = {variant_key: current_row}
-                  variant_block = render_variant_block(rows)
-                  info_section = build_info_section(
-                      title, scheme, configuration, compare_url, variant_block, rows
-                  )
-                  return build_fresh_notes(
-                      commit_list_zh, commit_list_en, changed_files, changed_total, info_section
-                  )
-
-              marker_pattern = re.compile(
-                  re.escape(START_MARKER) + r".*?" + re.escape(END_MARKER),
-                  re.DOTALL,
-              )
-              marker_match = marker_pattern.search(existing)
-              if marker_match:
-                  rows = parse_variant_table(marker_match.group(0))
-                  rows = upsert_row(rows, variant_key, ipa_name, current_row)
-                  new_block = render_variant_block(rows)
-                  before_marker = existing[: marker_match.start()]
-                  artifacts_headings = list(
-                      re.finditer(
-                          r"(?m)^### 产物清单(?:\s*/\s*Build Artifacts)?\s*$",
-                          before_marker,
-                      )
-                  )
-                  if artifacts_headings:
-                      heading_match = artifacts_headings[-1]
-                      between = before_marker[heading_match.end() :]
-                      between_lines = [
-                          line.strip() for line in between.splitlines() if line.strip()
-                      ]
-                      if all(is_variant_legend_line(line) for line in between_lines):
-                          new_subsection = build_artifacts_subsection(new_block, rows)
-                          merged = (
-                              existing[: heading_match.start()]
-                              + new_subsection
-                              + existing[marker_match.end() :]
-                          )
-                          return merged.rstrip() + "\n"
-                  merged = existing[: marker_match.start()] + new_block + existing[marker_match.end() :]
-                  return merged.rstrip() + "\n"
-
-              build_heading = re.search(
-                  r"(?m)^## 构建信息(?:\s*/\s*Build information)?\s*$", existing
-              )
-              if build_heading:
-                  next_heading = re.search(r"(?m)^##\s+", existing[build_heading.end() :])
-                  section_end = (
-                      build_heading.end() + next_heading.start() if next_heading else len(existing)
-                  )
-                  legacy_section = existing[build_heading.start() : section_end]
-                  legacy_rows, legacy_compare = parse_legacy_build_section(legacy_section)
-                  if legacy_rows:
-                      rows = upsert_row(legacy_rows, variant_key, ipa_name, current_row)
-                      variant_block = render_variant_block(rows)
-                      effective_compare = legacy_compare or compare_url
-                      new_info_section = build_info_section(
-                          title, scheme, configuration, effective_compare, variant_block, rows
-                      )
-                      prefix = existing[: build_heading.start()].rstrip()
-                      suffix = existing[section_end:].lstrip("\n")
-                      parts = []
-                      if prefix:
-                          parts.append(prefix)
-                      parts.append(new_info_section)
-                      if suffix:
-                          parts.append(suffix.rstrip())
-                      return "\n\n".join(parts).rstrip() + "\n"
-
-                  rows = {variant_key: current_row}
-                  variant_block = render_variant_block(rows)
-                  subsection = build_artifacts_subsection(variant_block, rows)
-                  before = existing[:section_end].rstrip()
-                  after = existing[section_end:].lstrip("\n")
-                  if after:
-                      return f"{before}\n\n{subsection}\n\n{after.rstrip()}\n"
-                  return f"{before}\n\n{subsection}\n"
-
-              rows = {variant_key: current_row}
-              variant_block = render_variant_block(rows)
-              info_section = build_info_section(
-                  title, scheme, configuration, compare_url, variant_block, rows
-              )
-              return f"{existing.rstrip()}\n\n{info_section}\n"
-
-
-          def main() -> None:
-              strip_plugins = os.environ.get("STRIP_PLUGINS", "false").lower() == "true"
-              variant_key = os.environ.get("VARIANT_KEY") or (
-                  "no-widgets" if strip_plugins else "with-widgets"
-              )
-              variant_label = os.environ.get("VARIANT_LABEL") or (
-                  "不带小组件 / No Widgets" if variant_key == "no-widgets" else "带小组件 / With Widgets"
-              )
-              changed_total_raw = os.environ.get("RELEASE_CHANGED_TOTAL", "0").strip()
-              changed_total = int(changed_total_raw) if changed_total_raw.isdigit() else 0
-
-              commit_list_zh, commit_list_en = load_bilingual_commits(
-                  os.environ.get("RELEASE_RANGE", ""),
-                  os.environ.get("RELEASE_SHA", ""),
-              )
-
-              result = merge_release_notes(
-                  existing_body=read_text(os.environ.get("EXISTING_NOTES_FILE", "")),
-                  title=os.environ["RELEASE_TITLE"],
-                  scheme=os.environ["SCHEME"],
-                  configuration=os.environ["CONFIGURATION"],
-                  variant_key=variant_key,
-                  variant_label=variant_label,
-                  ipa_name=os.environ["IPA_NAME"],
-                  size=os.environ["SIZE"],
-                  sha256=os.environ["SHA256"],
-                  run_url=os.environ["RELEASE_RUN_URL"],
-                  run_id=os.environ.get("RELEASE_RUN_ID", ""),
-                  compare_url=os.environ.get("RELEASE_COMPARE_URL", ""),
-                  commit_list_zh=commit_list_zh,
-                  commit_list_en=commit_list_en,
-                  changed_files=read_text(os.environ.get("CHANGED_FILES_FILE", "")),
-                  changed_total=changed_total,
-              )
-
-              output_path = Path(os.environ["OUTPUT_NOTES_FILE"])
-              output_path.write_text(result, encoding="utf-8")
 
 
           if __name__ == "__main__":
