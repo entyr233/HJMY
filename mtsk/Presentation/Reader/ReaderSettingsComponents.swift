@@ -2223,6 +2223,39 @@ struct ReaderToolbarTextButton: View {
     }
 }
 
+/// 在线与本地阅读器「更多」面板共用的快捷开关行（常亮 / 可选自动深色 / 隐藏小横条 + 可选尾随动作）。
+struct ReaderMoreQuickToggleRow: View {
+    @ObservedObject var preferences: ReaderPreferencesStore
+    var showsAutoDarkMode: Bool = true
+    var autoDarkAccessibilityIdentifier: String? = nil
+    var trailingAction: (title: String, action: () -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ReaderToolbarTextButton(title: "常亮", isSelected: preferences.keepScreenOn) {
+                preferences.keepScreenOn.toggle()
+            }
+            ReaderSettingsVerticalDivider()
+            if showsAutoDarkMode {
+                ReaderToolbarTextButton(title: "自动深色", isSelected: preferences.autoDarkMode) {
+                    preferences.autoDarkMode.toggle()
+                }
+                .optionalAccessibilityIdentifier(autoDarkAccessibilityIdentifier)
+                ReaderSettingsVerticalDivider()
+            }
+            ReaderToolbarTextButton(title: "隐藏小横条", isSelected: preferences.autoHideHomeIndicator) {
+                preferences.autoHideHomeIndicator.toggle()
+            }
+            if let trailingAction {
+                ReaderSettingsVerticalDivider()
+                ReaderToolbarTextButton(title: trailingAction.title, isSelected: false, action: trailingAction.action)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+    }
+}
+
 /// 排版面板顶部分段：正文 / 标题 / 页眉 / 页脚。
 enum ReaderTypographySection: String, CaseIterable, Identifiable {
     case body
