@@ -16,6 +16,7 @@ struct LocalBookshelfSection: View {
     var customGroups: [BookshelfCustomGroup] = []
     var onToast: ((String) -> Void)? = nil
     var onCreateGroupAndMove: ((String) -> Void)? = nil
+    var authorSearchFactory: ((String) -> AnyView)? = nil
     @AppStorage("bs_tapCoverOpensDetail") private var tapCoverOpensDetail = false
     @ObservedObject private var rowCustomization = BookshelfRowCustomizationStore.shared
     @ObservedObject private var coverCustomization = BookshelfRowCustomizationStore.forCover
@@ -170,7 +171,11 @@ struct LocalBookshelfSection: View {
             LocalTXTChapterEditor(book: book, library: library)
         }
         .compatibleNavigationDestination(item: $detailBook) { book in
-            LocalBookDetailRoute(book: book, library: library) { openedBook, chapter in
+            LocalBookDetailRoute(
+                book: book,
+                library: library,
+                authorSearchFactory: authorSearchFactory
+            ) { openedBook, chapter in
                 openFromDetail(openedBook, chapter: chapter)
             }
             .appZoomDestination(id: BookshelfShelfEntry.local(book).id, in: detailZoomNamespace)

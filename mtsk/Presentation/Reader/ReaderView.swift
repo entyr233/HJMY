@@ -800,11 +800,12 @@ private struct ReaderScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .readerSafeAreaObservation(insets: $viewportSafeAreaInsets, hasMeasured: $hasMeasuredViewport, stabilizesChanges: AppSkinBehavior.active.readerStabilizesSafeArea)
         .sheet(isPresented: $showsBookSearch, onDismiss: { bookSearchInitialQuery = "" }) {
-            ReaderBookSearchSheet(requests: { try await viewModel.completeBookRequests() }, fetch: { request in
-                try await fetchReaderChapter(request).readerDisplayableText
-            }, onSelect: { chapter in
+            ReaderBookSearchSheet(requests: { try await viewModel.completeBookRequests() }, searchChapter: { request, term in
+                let body = try await fetchReaderChapter(request).readerDisplayableText
+                return ReaderBookSearchMatch.make(chapter: request.chapter, in: body, for: term)
+            }, onSelect: { match in
                 showsBookSearch = false
-                jumpFromCatalogOverlay(chapter)
+                jumpFromCatalogOverlay(match.chapter)
             }, initialQuery: bookSearchInitialQuery)
             .id("\(viewModel.bookID)|\(bookSearchInitialQuery)")
             .preferredColorScheme(readerPreferredColorScheme)

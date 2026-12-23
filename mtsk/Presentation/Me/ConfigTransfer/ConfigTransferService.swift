@@ -333,12 +333,16 @@ enum ConfigTransferService {
             guard let object = defaults.object(forKey: item.key),
                   let value = ConfigTransferValue(rawObject: object),
                   value.kind == item.kind else {
-                if item.key == DiscoverDisplayModePreference.discoverModeStorageKey,
-                   defaults.object(forKey: item.key) == nil,
-                   let legacy = DiscoverDisplayModePreference.legacyBoolValue(in: defaults) {
+                if defaults.object(forKey: item.key) == nil,
+                   let legacy = AppSettingLegacyNormalizer.mappings.first(where: { $0.canonicalKey == item.key }),
+                   let rawObject = defaults.object(forKey: legacy.legacyKey),
+                   let val = ConfigTransferValue(rawObject: rawObject),
+                   (legacy.legacyKind == .bool && (val.kind == .bool || val.kind == .string))
+                       || (legacy.legacyKind == .string && val.kind == .string),
+                   let mapped = legacy.mapValue(val.encodedString) {
                     return ConfigTransferEntry(
                         switchKey: item.key,
-                        value: .string(legacy ? DiscoverDisplayModePreference.curated.rawValue : DiscoverDisplayModePreference.list.rawValue)
+                        value: .string(mapped)
                     )
                 }
                 return nil
@@ -382,27 +386,23 @@ enum ConfigTransferService {
         var accepted: [(item: ConfigTransferSwitch, value: ConfigTransferValue)] = []
         var ignored: [String] = []
         var seen = Set<String>()
-        let hasCanonicalDiscoverMode = package.entries.contains {
-            $0.key == DiscoverDisplayModePreference.discoverModeStorageKey
-        }
+        let presentKeys = Set(package.entries.map(\.key))
 
         for entry in package.entries {
-            if entry.key == DiscoverDisplayModePreference.legacyBoolKey {
-                if hasCanonicalDiscoverMode { continue }
-                guard let item = ConfigTransferCatalog.switchesByKey[DiscoverDisplayModePreference.discoverModeStorageKey] else {
+            if let legacy = AppSettingLegacyNormalizer.mapping(forLegacyKey: entry.key) {
+                if presentKeys.contains(legacy.canonicalKey) { continue }
+                guard let item = ConfigTransferCatalog.switchesByKey[legacy.canonicalKey] else {
                     ignored.append(entry.key)
                     continue
                 }
                 guard seen.insert(entry.key).inserted else { continue }
-                guard entry.kind == .bool,
-                      case .bool(let prefersCurated) = entry.decodedValue() else {
+                guard entry.kind.rawValue == legacy.legacyKind.rawValue,
+                      let decoded = entry.decodedValue(),
+                      let mapped = legacy.mapValue(decoded.encodedString) else {
                     throw ConfigTransferError.invalidValue(key: entry.key, title: item.title)
                 }
-                let normalized: ConfigTransferValue = .string(
-                    prefersCurated ? DiscoverDisplayModePreference.curated.rawValue : DiscoverDisplayModePreference.list.rawValue
-                )
                 if seen.insert(item.key).inserted {
-                    accepted.append((item, normalized))
+                    accepted.append((item, .string(mapped)))
                 }
                 continue
             }
@@ -542,14 +542,13 @@ enum ConfigTransferService {
                 continue
             }
             let current = defaults.object(forKey: entry.item.key).flatMap(ConfigTransferValue.init(rawObject:))
-            let isDiscoverMode = entry.item.key == DiscoverDisplayModePreference.discoverModeStorageKey
-            let legacyKey = DiscoverDisplayModePreference.legacyBoolKey
-            let hasLegacy = isDiscoverMode && defaults.object(forKey: legacyKey) != nil
+            let legacyKey = AppSettingLegacyNormalizer.legacyKey(forCanonicalKey: entry.item.key)
+            let hasLegacy = legacyKey.map { defaults.object(forKey: $0) != nil } ?? false
             let currentLegacy = hasLegacy
-                ? defaults.object(forKey: legacyKey).flatMap(ConfigTransferValue.init(rawObject:))
+                ? legacyKey.flatMap { defaults.object(forKey: $0).flatMap(ConfigTransferValue.init(rawObject:)) }
                 : nil
             if current == entry.value {
-                if hasLegacy {
+                if let legacyKey, hasLegacy {
                     if let currentLegacy { undo[legacyKey] = currentLegacy }
                     defaults.removeObject(forKey: legacyKey)
                     written += 1
@@ -560,7 +559,7 @@ enum ConfigTransferService {
             }
             undo[entry.item.key] = current
             entry.value.write(to: defaults, forKey: entry.item.key)
-            if hasLegacy {
+            if let legacyKey, hasLegacy {
                 if let currentLegacy { undo[legacyKey] = currentLegacy }
                 defaults.removeObject(forKey: legacyKey)
             }
@@ -630,8 +629,8 @@ enum ConfigTransferService {
                 changed += 1
             }
         }
-        if defaults.object(forKey: DiscoverDisplayModePreference.legacyBoolKey) != nil {
-            defaults.removeObject(forKey: DiscoverDisplayModePreference.legacyBoolKey)
+        for mapping in AppSettingLegacyNormalizer.mappings where defaults.object(forKey: mapping.legacyKey) != nil {
+            defaults.removeObject(forKey: mapping.legacyKey)
             changed += 1
         }
         defaults.synchronize()

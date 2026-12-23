@@ -901,8 +901,8 @@ struct ReaderSettingsBrightnessControl: View {
                 }
             )) {
                 Text("跟随系统亮度")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.primary)
+                    .appChromeFont(size: 15, weight: .regular)
+                    .foregroundStyle(ReadingChromeStyle.onChrome(0.92))
             }
             .toggleStyle(.switch)
             .tint(ReaderSettingsStyle.accent)
@@ -3124,7 +3124,7 @@ struct ReaderTypographyDraftControls: View {
                             .frame(minHeight: 40)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(selected ? ReadingChromeStyle.accent.opacity(0.14) : ReadingChromeStyle.wellFill)
+                                    .fill(selected ? ReadingChromeStyle.accent.opacity(0.14) : groupCardBackground)
                             )
                             .overlay(
                                 Capsule(style: .continuous)

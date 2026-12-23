@@ -424,7 +424,8 @@ enum ConfigTransferCatalog {
 
     private static let appearanceSwitches: [ConfigTransferSwitch] = [
         ConfigTransferSwitch("app.skin", .string, "应用皮肤", .appearance),
-        ConfigTransferSwitch("yelan.appearance", .string, "夜阑主题外观", .appearance),
+        ConfigTransferSwitch("app.appearance", .string, "外观模式", .appearance,
+                             validator: stringIn(["system", "day", "night"])),
         ConfigTransferSwitch(HomeDockSettings.modeKey, .int, "悬浮导航栏", .appearance,
                              validator: intIn(0...2)),
         ConfigTransferSwitch(HomeDockLayout.displayModeKey, .int, "悬浮导航栏显示方式", .appearance,

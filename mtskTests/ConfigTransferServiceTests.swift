@@ -93,6 +93,63 @@ final class ConfigTransferServiceTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: DiscoverDisplayModePreference.legacyBoolKey))
     }
 
+    func testLegacyYelanAppearanceTransfersPrecedenceRevertAndReset() throws {
+        // 1. 仅存在旧键时，导出为规范键 app.appearance
+        defaults.set("night", forKey: AppSettingLegacyNormalizer.legacyYelanAppearanceKey)
+        let exported = ConfigTransferService.collectCurrent(from: defaults)
+        XCTAssertEqual(exported, [
+            ConfigTransferEntry(key: AppSettingLegacyNormalizer.canonicalAppAppearanceKey, kind: .string, value: "night")
+        ])
+
+        // 2. 当前为 app.appearance=day，导入旧配置 yelan.appearance=night -> 归一化生效并清理旧键，撤销后还原
+        let legacyPackage = ConfigTransferPackage(entries: [
+            ConfigTransferEntry(key: AppSettingLegacyNormalizer.legacyYelanAppearanceKey, kind: .string, value: "night")
+        ])
+        let targetSuite = "config.transfer.legacy.appearance.\(UUID().uuidString)"
+        let targetDefaults = try XCTUnwrap(UserDefaults(suiteName: targetSuite))
+        defer { targetDefaults.removePersistentDomain(forName: targetSuite) }
+        targetDefaults.set("day", forKey: AppSettingLegacyNormalizer.canonicalAppAppearanceKey)
+        targetDefaults.set("system", forKey: AppSettingLegacyNormalizer.legacyYelanAppearanceKey)
+
+        let preview = try ConfigTransferService.preview(legacyPackage, against: targetDefaults, fileName: "legacy.mtskconfig")
+        XCTAssertEqual(preview.differences.map(\.key), [AppSettingLegacyNormalizer.canonicalAppAppearanceKey])
+        XCTAssertEqual(preview.differences.first?.change, .changed)
+        XCTAssertEqual(preview.differences.first?.incoming, .string("night"))
+
+        let result = try ConfigTransferService.apply(legacyPackage, to: targetDefaults)
+        XCTAssertEqual(targetDefaults.string(forKey: AppSettingLegacyNormalizer.canonicalAppAppearanceKey), "night")
+        XCTAssertNil(targetDefaults.object(forKey: AppSettingLegacyNormalizer.legacyYelanAppearanceKey))
+
+        ConfigTransferService.revert(undoSnapshot: result.undoSnapshot, in: targetDefaults)
+        XCTAssertEqual(targetDefaults.string(forKey: AppSettingLegacyNormalizer.canonicalAppAppearanceKey), "day")
+        XCTAssertEqual(targetDefaults.string(forKey: AppSettingLegacyNormalizer.legacyYelanAppearanceKey), "system")
+
+        // 3. 新旧键同包时以规范键为准
+        let precedencePackage = ConfigTransferPackage(entries: [
+            ConfigTransferEntry(key: AppSettingLegacyNormalizer.legacyYelanAppearanceKey, kind: .string, value: "night"),
+            ConfigTransferEntry(key: AppSettingLegacyNormalizer.canonicalAppAppearanceKey, kind: .string, value: "day")
+        ])
+        let validated = try ConfigTransferService.validate(precedencePackage)
+        XCTAssertEqual(validated.entries.count, 1)
+        XCTAssertEqual(validated.entries.first?.item.key, AppSettingLegacyNormalizer.canonicalAppAppearanceKey)
+        XCTAssertEqual(validated.entries.first?.value, .string("day"))
+
+        // 4. 非法取值必须拒绝
+        let invalidLegacy = ConfigTransferPackage(entries: [
+            ConfigTransferEntry(key: AppSettingLegacyNormalizer.legacyYelanAppearanceKey, kind: .string, value: "sepia")
+        ])
+        let invalidCanonical = ConfigTransferPackage(entries: [
+            ConfigTransferEntry(key: AppSettingLegacyNormalizer.canonicalAppAppearanceKey, kind: .string, value: "sepia")
+        ])
+        XCTAssertThrowsError(try ConfigTransferService.validate(invalidLegacy))
+        XCTAssertThrowsError(try ConfigTransferService.validate(invalidCanonical))
+
+        // 5. resetToDefaults 同步清理旧键
+        let removed = ConfigTransferService.resetToDefaults(in: defaults)
+        XCTAssertEqual(removed, 1 + AppInstallDefaults.currentValues.count)
+        XCTAssertNil(defaults.object(forKey: AppSettingLegacyNormalizer.legacyYelanAppearanceKey))
+    }
+
     // MARK: 导出
 
     func testCollectCurrentOnlyIncludesConfiguredKeys() {

@@ -436,7 +436,7 @@ struct RootView: View {
         #endif
     }()
     @AppStorage("bookshelf.display.mode") private var bookshelfDisplayModeRaw = BookshelfDisplayMode.list.rawValue
-    @AppStorage(YelanAppearance.defaultsKey) private var yelanAppearanceRaw = YelanAppearance.system.rawValue
+    @AppStorage(AppAppearanceMode.defaultsKey) private var appAppearanceRaw = AppAppearanceMode.system.rawValue
     /// 书架顶部“快速检测中 N/M”进度条。默认隐藏，设置里可以打开；隐藏时只在检测完成后提示一下。
     @AppStorage("sourceCheck.showBanner") private var showSourceCheckBanner = false
     @AppStorage("bookshelf.active.shelf") private var selectedShelfRaw = BookshelfShelfSelection.primary.rawValue
@@ -560,14 +560,10 @@ struct RootView: View {
         return "discover.source.\(alias)"
     }
 
-    /// 应用级默认明暗：夜阑外观设置优先；其余自定义/导入主题把页面底色固定为浅色或深色时，
-    /// 让状态栏信号、时间等图标跟着页面底色换明暗，其余情况继续跟随系统。
+    /// 应用级默认明暗：自适应主题遵循用户「外观模式」（跟随系统 / 日间 / 夜间）；
+    /// 固定单色导入主题保留其系统状态栏明暗，避免文字不可读。
     private var rootDefaultColorScheme: ColorScheme? {
-        if skinStore.theme.presetID == AppTheme.yelanID,
-           let yelanScheme = YelanAppearance.stored(yelanAppearanceRaw).colorScheme {
-            return yelanScheme
-        }
-        return skinStore.theme.fixedColorSchemeForSystemChrome
+        AppAppearanceMode.resolvedColorScheme(for: skinStore.theme, rawValue: appAppearanceRaw)
     }
 
     var body: some View {
@@ -1183,6 +1179,9 @@ struct RootView: View {
                         onCreateGroupAndMoveLocal: { bookID in
                             quickGroupMoveTarget = .local(bookID)
                         },
+                        authorSearchFactory: { author in
+                            AnyView(makeAuthorSearchView(author: author))
+                        },
                         detailFactory: { item, opensSourceSwitch, onSourceSwitchCompleted in
                             makeBookshelfDetailView(
                                 item,
@@ -1466,28 +1465,7 @@ struct RootView: View {
     }
 
     private func dengxiaHomeHeader(metrics: RootHomeHeaderMetrics, menuWidth: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            Button {
-                if homeMode != .bookshelf {
-                    homeMode = .bookshelf
-                    Task { @MainActor in
-                        await Task.yield()
-                        toggleDrawer(menuWidth: menuWidth)
-                    }
-                } else {
-                    toggleDrawer(menuWidth: menuWidth)
-                }
-            } label: {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 19, weight: .regular))
-                    .foregroundStyle(InkPaper.ink)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(AppPressableButtonStyle())
-            .accessibilityLabel("打开菜单")
-            .accessibilityIdentifier("root.drawer.button")
-            Spacer(minLength: 8)
+        ZStack {
             AppSegmentedControl(
                 options: visibleHomeModes.map { (value: $0, title: $0.title) },
                 selection: $homeMode,
@@ -1498,20 +1476,36 @@ struct RootView: View {
                 providesSelectionFeedback: false
             )
             .frame(width: metrics.modePickerWidth(count: visibleHomeModes.count))
-            Spacer(minLength: 8)
-            Button { presentSearch() } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 18, weight: .regular))
-                    .foregroundStyle(InkPaper.ink)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+
+            HStack(spacing: metrics.iconSpacing) {
+                Button {
+                    if homeMode != .bookshelf {
+                        homeMode = .bookshelf
+                        Task { @MainActor in
+                            await Task.yield()
+                            toggleDrawer(menuWidth: menuWidth)
+                        }
+                    } else {
+                        toggleDrawer(menuWidth: menuWidth)
+                    }
+                } label: {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 19, weight: .regular))
+                        .foregroundStyle(InkPaper.ink)
+                        .frame(width: metrics.touchTarget, height: metrics.touchTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(AppPressableButtonStyle())
+                .accessibilityLabel("打开菜单")
+                .accessibilityIdentifier("root.drawer.button")
+
+                Spacer()
+
+                homeHeaderTrailing(metrics: metrics, tint: InkPaper.ink)
             }
-            .buttonStyle(AppPressableButtonStyle())
-            .accessibilityLabel("搜索")
-            .accessibilityIdentifier("root.search.button")
         }
         .frame(minHeight: 50)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, metrics.bookshelfHorizontalPadding)
         .padding(.top, 2)
     }
 

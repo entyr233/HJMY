@@ -178,6 +178,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
     var onToggleDisplayMode: (() -> Void)? = nil
     var onCreateGroupAndMoveOnline: ((String) -> Void)? = nil
     var onCreateGroupAndMoveLocal: ((String) -> Void)? = nil
+    var authorSearchFactory: ((String) -> AnyView)? = nil
     /// 第三个参数非空时：详情页是从书架阅读器里的「换源」推进来的，换源成功把结果交回这里，
     /// 由书架原地换掉阅读器，而不是在详情页上再推一个新的。
     let detailFactory: (BookshelfItemViewData, Bool, ((PreparedSourceSwitch) -> Void)?) -> Detail
@@ -316,6 +317,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
                             customGroups: customGroups,
                             onToast: onToast,
                             onCreateGroupAndMove: onCreateGroupAndMoveLocal,
+                            authorSearchFactory: authorSearchFactory,
                             selectedBookIDs: selectedLocalBookIDs,
                             canChangeSelection: !isApplyingBookSelection,
                             onSelectBook: { id in Self.toggleSelection(id, in: &selectedLocalBookIDs) },
