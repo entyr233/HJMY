@@ -3,6 +3,7 @@ import SwiftUI
 /// 个人样式增删改查只操作传入的草稿副本；点「使用」回填当前草稿，返回编辑页后再点「应用」才写入书架。
 struct ShelfLayoutLibraryView: View {
     let apply: (ShelfLayoutLibrary) -> Void
+    var mode: ShelfCustomizationMode = .list
     @Environment(\.dismiss) private var dismiss
     @State private var working: ShelfLayoutLibrary
     @State private var name = ""
@@ -11,7 +12,9 @@ struct ShelfLayoutLibraryView: View {
     @State private var renameText = ""
     @State private var message: String?
 
-    init(library: ShelfLayoutLibrary, apply: @escaping (ShelfLayoutLibrary) -> Void) {
+    init(library: ShelfLayoutLibrary, mode: ShelfCustomizationMode = .list,
+         apply: @escaping (ShelfLayoutLibrary) -> Void) {
+        self.mode = mode
         self.apply = apply
         _working = State(initialValue: library)
     }
@@ -112,7 +115,13 @@ struct ShelfLayoutLibraryView: View {
                 }
             } else {
                 HStack(spacing: 12) {
-                    ShelfLayoutThumbnail(lines: entry.configuration.lines).fixedSize()
+                    Group {
+                        if mode == .cover {
+                            ShelfCoverLayoutThumbnail(configuration: entry.configuration)
+                        } else {
+                            ShelfLayoutThumbnail(lines: entry.configuration.lines)
+                        }
+                    }.fixedSize()
                     VStack(alignment: .leading, spacing: 3) {
                         Text(entry.name).font(.headline).lineLimit(1)
                             .foregroundStyle(ShelfCustomizationTheme.text)

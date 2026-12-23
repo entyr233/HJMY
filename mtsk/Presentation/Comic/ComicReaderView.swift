@@ -2,13 +2,15 @@
 //  ComicReaderView.swift
 //  mtsk
 //
-//  PR-4/PR-8：漫画阅读页面（SwiftUI 壳 + UIKit 内容引擎）。
-//  版式对齐参考 App 漫画阅读页：
-//  - 顶栏：深色导航栏，返回 + 书名 + 更多
-//  - 底栏：深色四 tab，目录／翻页／设置／换源（资源图标 + 文字，选中红色）
-//  - 右下角深色胶囊进度浮标：章节标题 + 页进度（+ 全书百分比）
-//  - 「翻页」菜单：深色浮层，滚动／普通(左右)／日漫(右左) × 有无间隔
-//  缓存入口收容在「更多」菜单；换源由调用方经 onRequestSourceSwitch 接入。
+//  PR-4/PR-8：漫画阅读页面（统一阅读器外壳 + UIKit 内容引擎）。
+//  外壳接入统一阅读器：ReaderTopBar / ReaderBottomControls / ReaderPanelShell /
+//  ReaderPanelTransitionState / TextReaderChromeSurface / ReaderCapabilities，
+//  顶栏、底栏与面板随纸墨、经典皮肤统一切换。漫画独有功能全部保留：
+//  - 翻页方式（滚动／普通／日漫 × 有无间隔）的「翻页」底栏入口
+//  - 右下角进度浮标：章节标题 + 页进度（+ 全书百分比）
+//  - 漫画阅读设置：侧滑返回方式、进度信息、滚动模式
+//  - 「更多」：加入书架、缓存本章供离线阅读、重试失败项、取消当前下载
+//  缓存入口收容在「更多」面板；换源由调用方经 onRequestSourceSwitch 接入。
 //
 
 import SwiftUI
@@ -20,6 +22,7 @@ import UIKit
     /// 动效与文字阅读器统一（AppMotion.panel + ReduceMotion 降级）。
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var inheritedColorScheme
 
     /// 书名（参考顶栏标题）。
     let bookTitle: String
@@ -30,9 +33,13 @@ import UIKit
     @State private var isChromeVisible = false
     @State private var didRequestReaderExit = false
     @AppStorage(ReaderPopGestureMode.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
-    @State private var isSettingsPresented = false
-    @State private var isCacheActionPresented = false
-    @State private var isPageTurnMenuPresented = false
+    /// 底部面板（漫画阅读／更多）走统一阅读器的三段状态机与面板外壳；
+    /// 「翻页方式」用独立的原生单选表弹窗（ReaderActionChoiceSheet）。
+    @State private var panelState = ReaderPanelTransitionState<ComicPanel>()
+    @State private var panelNavigation = ReaderPanelNavigation<ComicPanel>()
+    @State private var panelContentDirection = ReaderPanelNavigation<ComicPanel>.Direction.replace
+    @State private var isPageTurnSheetPresented = false
+    @State private var swipeGestureFeedback = ReaderSwipeGestureFeedbackState()
     @State private var isAddingToBookshelf = false
     @State private var bookshelfSaveError: String?
     @State private var bookshelfToast: String?
@@ -85,11 +92,34 @@ import UIKit
 
     @State private var viewportSafeAreaInsets = EdgeInsets()
 
+    /// 漫画阅读器底部面板：漫画阅读设置、更多（翻页方式是独立的原生单选表弹窗）。
+    private enum ComicPanel: String, Identifiable {
+        case settings
+        case more
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .settings: return "漫画阅读"
+            case .more: return "更多"
+            }
+        }
+    }
+
+    /// 漫画能力配置：与统一外壳共用入口过滤（无书签、笔记、听书与章节缓存；保留换源与翻页菜单）。
+    private var capabilities: ReaderCapabilities { .comic }
+
+    private var activePanel: ComicPanel? { panelState.active }
+    private var renderedPanel: ComicPanel? { panelState.rendered }
+    private var isRenderedPanelVisible: Bool { panelState.isVisible }
+    private var readerChromeAnimation: Animation { AppMotion.panel(reduceMotion: reduceMotion) }
+
     var body: some View {
         ZStack {
             Color(.systemBackground).ignoresSafeArea()
-            // 漫画正文铺满整个屏幕：之前引擎视图被限制在安全区内，刘海/状态栏和底部横条
-            // 两条区域只剩背景色，看起来上下都有遮挡。顶底栏本来就整体忽略安全区。
+            // 漫画正文铺满整个屏幕：引擎视图与顶底栏一样整体忽略安全区，
+            // 否则刘海/状态栏和底部横条两条区域只剩背景色，看起来上下都有遮挡。
             engineView
                 .ignoresSafeArea()
             if viewModel.currentManifest == nil, !viewModel.isLoadingChapter,
@@ -110,25 +140,18 @@ import UIKit
                 )
                 .padding(.horizontal, AppSpacing.standard)
             }
-            if isChromeVisible && !isSettingsPresented && !isCacheActionPresented && !isPageTurnMenuPresented {
-                ComicChromeInteractionSurface(
-                    allowsReturn: allowsReaderBackGesture,
-                    onHideChrome: { isChromeVisible = false },
-                    onReturn: exitReader
+            if isChromeVisible && activePanel == nil && renderedPanel == nil {
+                TextReaderChromeSurface(
+                    allowsRightSwipeExit: allowsReaderBackGesture,
+                    onHideChrome: hideChrome,
+                    onSwipeHintChange: updateSwipeGestureHint,
+                    onExitReader: handleChromeRightSwipeExit
                 )
+                .transition(.opacity)
+                .zIndex(1)
             }
-            VStack {
-                if isChromeVisible {
-                    topToolbar
-                        .transition(.appMoveFade(edge: .top))
-                    Spacer()
-                    bottomToolbar
-                        .transition(.appMoveFade(edge: .bottom))
-                }
-            }
-            // 与小说 readerChrome 同结构：chrome 整体忽略安全区，
-            // 栏内 safe 补偿只算一次（此前双算导致顶底栏都高一截）。
-            .ignoresSafeArea()
+            chromeBars
+                .zIndex(20)
             progressBadge
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             if let bookshelfToast {
@@ -140,20 +163,44 @@ import UIKit
                     .background(Capsule().fill(Color.black.opacity(0.75)))
                     .transition(.opacity)
                     .allowsHitTesting(false)
+                    .zIndex(40)
             }
-            if isPageTurnMenuPresented {
-                Color.black.opacity(0.3)
-                    .ignoresSafeArea()
-                    .transition(.opacity)
-                    .onTapGesture { dismissPageTurnMenu() }
-                pageTurnMenu
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, 96)
-                    .transition(.appMoveFade(edge: .bottom))
+            let showsPanelBackdrop = renderedPanel != nil
+            Group {
+                if showsPanelBackdrop {
+                    ReaderDimmedBackdrop(
+                        isVisible: isRenderedPanelVisible,
+                        opacity: 0.25,
+                        onTap: closeActivePanel
+                    )
+                }
             }
+            .animation(readerChromeAnimation, value: showsPanelBackdrop && isRenderedPanelVisible)
+            .zIndex(7)
+
+            if let renderedPanel {
+                panelShell(for: renderedPanel)
+                    .environment(\.colorScheme, panelColorScheme)
+                    .zIndex(8)
+            }
+
+            ReaderSwipeGestureHintOverlay(
+                hint: swipeGestureFeedback.hint,
+                context: currentSwipeActionContext,
+                topInset: comicSafeAreaTopInset,
+                isDarkTheme: usesDarkChrome,
+                onThresholdHaptic: {
+                    swipeGestureFeedback.recordThresholdHaptic()
+                }
+            )
+            .zIndex(45)
         }
         .modifier(ReaderSafeAreaObserver(insets: $viewportSafeAreaInsets, hasMeasured: .constant(true)))
-        .readerSystemStatusBar(menuVisible: isChromeVisible, backgroundColor: .black)
+        .readerSystemStatusBar(
+            isExiting: didRequestReaderExit,
+            menuVisible: isChromeVisible,
+            backgroundColor: ReadingChromeStyle.background
+        )
         .readerPersistentOverlaysHidden(!isChromeVisible)
         // 先收成容器：不然外层标识会盖掉子视图自己的（进度浮标被改名成 comic.session.*）。
         .accessibilityElement(children: .contain)
@@ -169,6 +216,9 @@ import UIKit
         )) {
             Button("知道了", role: .cancel) { bookshelfSaveError = nil }
         } message: { Text(bookshelfSaveError ?? "请稍后重试。") }
+        .sheet(isPresented: $isPageTurnSheetPresented) {
+            pageTurnSheet
+        }
         .modifier(ComicChangeModifier(value: viewModel.mode) {
             viewModel.programmaticNavigationTarget = ComicNavigationTarget(
                 chapterIndex: viewModel.currentChapterIndex,
@@ -188,31 +238,6 @@ import UIKit
         .modifier(ComicChangeModifier(value: settings.prefetchingEnabled) {
             viewModel.prefetchNextChapterImages()
         })
-        .sheet(isPresented: $isSettingsPresented) {
-            ComicReaderSettingsView(settings: settings)
-        }
-        .confirmationDialog("更多", isPresented: $isCacheActionPresented, titleVisibility: .visible) {
-            if onAddToBookshelf != nil, !isInBookshelf {
-                Button(isAddingToBookshelf ? "正在加入…" : "加入书架") {
-                    saveToBookshelf()
-                }
-                .disabled(isAddingToBookshelf)
-            }
-            Button("缓存本章供离线阅读") {
-                onRequestCacheCurrent?()
-            }
-            if onRequestRetryFailed != nil {
-                Button("重试失败项") {
-                    onRequestRetryFailed?()
-                }
-            }
-            if onRequestCancelDownload != nil {
-                Button("取消当前下载", role: .destructive) {
-                    onRequestCancelDownload?()
-                }
-            }
-            Button("取消", role: .cancel) {}
-        }
     }
 
     // MARK: - 内容引擎
@@ -251,108 +276,380 @@ import UIKit
         )
     }
 
+    // MARK: - 统一壳子：顶栏 / 底栏 / 面板
+
+    /// chrome 常深色（经典皮肤）；纸墨皮肤随阅读器明暗走统一色板。
+    private static var chromeBackground: Color { ReadingChromeStyle.background }
+    private static var chromeInactive: Color { ReadingChromeStyle.inactive }
+
+    /// 选中态与文字阅读器强调色同源（香色红 / 朱砂）。
+    private static var accent: Color { ReadingChromeStyle.accent }
+
+    /// 统一壳子的顶栏与底栏显隐容器（与文字阅读器一致的 moveFade 过渡）。
+    private var chromeBars: some View {
+        VStack(spacing: 0) {
+            if isChromeVisible {
+                topOverlay
+                    .transition(.appMoveFade(edge: .top))
+                Spacer(minLength: 0)
+                bottomOverlay
+                    .transition(.appMoveFade(edge: .bottom))
+            }
+        }
+        .ignoresSafeArea()
+    }
+
+    @ViewBuilder
+    private var topOverlay: some View {
+        let isInk = AppSkinLayout.active.readerBars.isInk
+        let bar = ReaderTopBar(
+            style: isInk ? .ink : .classic,
+            bookTitle: bookTitle,
+            isBookmarked: false,
+            showsBookmark: capabilities.showsBookmarks,
+            chapterAccessibilityValue: viewModel.currentManifest?.title ?? "",
+            horizontalInsets: viewportSafeAreaInsets,
+            titleAccessibilityIdentifier: "comic.title",
+            backAccessibilityIdentifier: "comic.back.button",
+            moreAccessibilityIdentifier: "comic.more.button",
+            onBack: exitReader,
+            onBookmark: {},
+            onMore: { openPanel(.more) }
+        )
+        .padding(.top, comicSafeAreaTopInset)
+        .frame(height: comicSafeAreaTopInset + ReadingChromeStyle.topBarHeight, alignment: .bottom)
+        .readerHeaderPullDown(isEnabled: allowsReaderBackGesture && isChromeVisible) {
+            exitReader()
+        }
+        if isInk {
+            bar
+                .background(InkChrome.paperBar.ignoresSafeArea(edges: .top))
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(InkReader.hairline).frame(height: 0.5)
+                }
+        } else {
+            bar
+                .background(Self.chromeBackground.ignoresSafeArea(edges: .top))
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(Color.black.opacity(0.55)).frame(height: 1)
+                }
+        }
+    }
+
+    private var bottomOverlay: some View {
+        let layout = ReaderBottomBarLayout()
+        return VStack(spacing: 0) {
+            Group { downloadStatusLine }
+                .frame(maxWidth: .infinity)
+                .background(layout.background)
+            ReaderBottomControls(
+                layout: layout,
+                stepper: readerChapterStepper,
+                items: bottomBarItems,
+                animation: readerChromeAnimation,
+                showsProgress: !panelState.retractsProgressRow
+            )
+        }
+        .padding(.leading, viewportSafeAreaInsets.leading)
+        .padding(.trailing, viewportSafeAreaInsets.trailing)
+        .padding(.bottom, comicSafeAreaBottomInset)
+        .readerBottomBarBackground(layout, safeBottomInset: comicSafeAreaBottomInset)
+    }
+
+    private var readerChapterStepper: ReaderBottomChapterStepper {
+        let totalPages = viewModel.currentManifest?.pages.count ?? 0
+        return ReaderBottomChapterStepper(
+            canGoPrevious: (viewModel.chapterPosition ?? 0) > 0,
+            canGoNext: !viewModel.isLastChapter(viewModel.currentChapterIndex),
+            progress: ReaderPaginationController.progress(
+                currentPage: viewModel.currentPageIndex,
+                totalPages: totalPages
+            ),
+            currentPage: viewModel.currentPageIndex,
+            totalPages: totalPages,
+            onPrevious: { Task { await viewModel.previousChapter() } },
+            onNext: { Task { await viewModel.nextChapter() } },
+            onScrub: { value in
+                guard let total = viewModel.currentManifest?.pages.count,
+                      let page = ReaderPaginationController.pageIndex(forProgress: value, totalPages: total) else { return }
+                let chapter = viewModel.currentChapterIndex
+                Task { await viewModel.moveToChapter(chapter, page: page) }
+            }
+        )
+    }
+
+    private var bottomBarItems: [ReaderBottomBar.Item] {
+        ReaderBottomBar.makeItems(
+            capabilities: capabilities,
+            accessibilityIDPrefix: "comic.tab",
+            isSelected: { id in
+                switch id {
+                case "pageTurn": return isPageTurnSheetPresented
+                case "settings": return activePanel == .settings
+                default: return false
+                }
+            },
+            action: { id in
+                switch id {
+                case "catalog":
+                    closeActivePanelIfNeeded()
+                    onOpenCatalog?()
+                case "pageTurn":
+                    presentPageTurnSheet()
+                case "settings":
+                    togglePanel(.settings)
+                case "sourceSwitch":
+                    closeActivePanelIfNeeded()
+                    onRequestSourceSwitch?()
+                default:
+                    break
+                }
+            }
+        )
+    }
+
+    /// 经典皮肤下漫画 chrome 恒为深色（comicForcesDarkScheme）；纸墨皮肤跟随系统/App 明暗。
+    private var panelColorScheme: ColorScheme {
+        AppSkinBehavior.active.comicForcesDarkScheme ? .dark : inheritedColorScheme
+    }
+
+    private func panelShell(for panel: ComicPanel) -> some View {
+        let layout = ReaderBottomBarLayout()
+        return ReaderPanelShell(
+            title: panel.title,
+            onClose: { closeActivePanel() },
+            idealContentHeight: idealContentHeight(for: panel),
+            isVisible: isRenderedPanelVisible,
+            reduceMotion: reduceMotion,
+            horizontalInsets: viewportSafeAreaInsets,
+            safeBottomInset: comicSafeAreaBottomInset,
+            toolbarHeight: layout.panelAnchorHeight,
+            bottomOffset: layout.panelAnchorHeight + comicSafeAreaBottomInset,
+            cardAccessibilityIdentifier: "comic.panel.\(panel.rawValue)",
+            contentAccessibilityIdentifier: "comic.panel.content"
+        ) {
+            panelContent(panel)
+                .id(panel.id)
+                .transition(panelContentTransition)
+        }
+    }
+
+    private var panelContentTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        switch panelContentDirection {
+        case .replace: return .opacity
+        case .forward:
+            return .asymmetric(insertion: .offset(x: 20).combined(with: .opacity),
+                               removal: .offset(x: -20).combined(with: .opacity))
+        case .backward:
+            return .asymmetric(insertion: .offset(x: -20).combined(with: .opacity),
+                               removal: .offset(x: 20).combined(with: .opacity))
+        }
+    }
+
+    @ViewBuilder
+    private func panelContent(_ panel: ComicPanel) -> some View {
+        switch panel {
+        case .settings:
+            ComicReaderSettingsPanel(settings: settings)
+        case .more:
+            morePanelContent
+        }
+    }
+
+    /// 面板内容区理想高度（不含 44pt 标题栏）；外壳会按容器可用高度截断并内部滚动。
+    private func idealContentHeight(for panel: ComicPanel) -> CGFloat {
+        switch panel {
+        case .settings:
+            return 528
+        case .more:
+            var rows = 1 // 缓存本章供离线阅读
+            if onAddToBookshelf != nil, !isInBookshelf { rows += 1 }
+            if onRequestRetryFailed != nil { rows += 1 }
+            if onRequestCancelDownload != nil { rows += 1 }
+            return CGFloat(rows) * 46 + 16
+        }
+    }
+
+    /// 翻页方式（漫画独有）：7 号样式 —— 原生 List + sheet 单选表（ReaderActionChoiceSheet），
+    /// 强调色 / 文字 / 行底 / 弹窗明暗全部跟随当前主题色板自适应；选中后由 settings.pageTurn 触发引擎重建。
+    private var pageTurnSheet: some View {
+        ReaderActionChoiceSheet(
+            title: "翻页方式",
+            options: ComicPageTurnMode.allCases.map { mode in
+                ReaderActionChoiceOption(
+                    id: "pageTurn.\(mode.rawValue)",
+                    title: mode.title,
+                    isSelected: mode == settings.pageTurn,
+                    accessibilityIdentifier: "comic.pageTurn.mode.\(mode.rawValue)",
+                    action: {
+                        settings.pageTurn = mode
+                        isPageTurnSheetPresented = false
+                    }
+                )
+            },
+            onCancel: { isPageTurnSheetPresented = false }
+        )
+        .preferredColorScheme(panelColorScheme)
+    }
+
+    private func presentPageTurnSheet() {
+        closeActivePanelIfNeeded()
+        isPageTurnSheetPresented = true
+    }
+
+    /// 「更多」（原确认对话框迁入统一面板）：加入书架、离线缓存与下载控制。
+    private var morePanelContent: some View {
+        VStack(spacing: 0) {
+            if onAddToBookshelf != nil, !isInBookshelf {
+                moreActionRow(
+                    title: isAddingToBookshelf ? "正在加入…" : "加入书架",
+                    systemImage: "plus",
+                    isDisabled: isAddingToBookshelf
+                ) {
+                    closeActivePanel()
+                    saveToBookshelf()
+                }
+                ReaderSettingsDivider()
+            }
+            moreActionRow(title: "缓存本章供离线阅读", systemImage: "arrow.down.circle") {
+                closeActivePanel()
+                onRequestCacheCurrent?()
+            }
+            if let onRequestRetryFailed {
+                ReaderSettingsDivider()
+                moreActionRow(title: "重试失败项", systemImage: "arrow.clockwise") {
+                    closeActivePanel()
+                    onRequestRetryFailed()
+                }
+            }
+            if let onRequestCancelDownload {
+                ReaderSettingsDivider()
+                moreActionRow(title: "取消当前下载", systemImage: "xmark.circle", role: .destructive) {
+                    closeActivePanel()
+                    onRequestCancelDownload()
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+        .background(ReaderSettingsStyle.panelBackground)
+    }
+
+    private func moreActionRow(
+        title: String,
+        systemImage: String,
+        role: ButtonRole? = nil,
+        isDisabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isDestructive = role == .destructive
+        return Button(role: role, action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: systemImage)
+                    .appChromeFont(size: 16, weight: .medium)
+                    .foregroundStyle(isDestructive ? Color.red : ReaderSettingsStyle.accent)
+                    .frame(width: 24)
+                Text(title)
+                    .appChromeFont(size: 15, weight: .medium)
+                    .foregroundStyle(isDestructive ? Color.red : ReadingChromeStyle.onChrome(0.9))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, AppSpacing.large)
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.5 : 1)
+    }
+
+    private func openPanel(_ panel: ComicPanel) {
+        panelContentDirection = panelNavigation.open(panel, asDetail: false)
+        let animation = panelState.openingAnimation(reduceMotion: reduceMotion, isFullScreen: false)
+        withAnimation(animation) {
+            panelState.applyOpen(panel)
+        }
+    }
+
+    private func togglePanel(_ panel: ComicPanel) {
+        if activePanel == panel {
+            closeActivePanel()
+        } else {
+            openPanel(panel)
+        }
+    }
+
+    private func closeActivePanel() {
+        let animation = panelState.closingAnimation(reduceMotion: reduceMotion, isFullScreen: false)
+        var transition = 0
+        withAnimation(animation) {
+            transition = panelState.applyClose()
+        }
+        ReaderPanelTransitionState.scheduleRetirement(
+            token: transition,
+            reduceMotion: reduceMotion,
+            isFullScreen: false,
+            state: $panelState,
+            navigation: $panelNavigation
+        )
+    }
+
+    /// 目录／换源由调用方接管整屏表现前，先把当前面板退场，避免返回时残留在屏幕上。
+    private func closeActivePanelIfNeeded() {
+        guard activePanel != nil else { return }
+        closeActivePanel()
+    }
+
+    // MARK: - chrome 显隐与返回手势
+
     private func toggleChrome() {
         AppHaptics.light()
-        withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) {
+        withAnimation(readerChromeAnimation) {
             isChromeVisible.toggle()
         }
     }
 
-    private func presentPageTurnMenu() {
-        AppHaptics.light()
-        withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) {
-            isPageTurnMenuPresented = true
+    private func hideChrome() {
+        guard activePanel == nil, renderedPanel == nil else { return }
+        withAnimation(readerChromeAnimation) {
+            isChromeVisible = false
         }
     }
 
-    private func dismissPageTurnMenu() {
-        withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) {
-            isPageTurnMenuPresented = false
+    private var canHandleChromeExitSwipe: Bool {
+        activePanel == nil && renderedPanel == nil && !isAddingToBookshelf && !didRequestReaderExit
+    }
+
+    private var allowsReaderBackGesture: Bool {
+        guard activePanel == nil, renderedPanel == nil, !didRequestReaderExit else { return false }
+        switch ReaderPopGestureMode(rawValue: popGestureType) ?? .always {
+        case .disabled: return false
+        case .guarded: return isChromeVisible
+        case .always: return true
         }
     }
 
-    // MARK: - 工具栏（参考漫画阅读页：深色顶栏导航 + 深色底栏四 tab + 右下进度浮标）
+    private var usesDarkChrome: Bool {
+        AppSkinBehavior.active.comicForcesDarkScheme || inheritedColorScheme == .dark
+    }
 
-    /// chrome 常深色，不跟随系统浅色/深色模式；色板与文字阅读器共享。
-    private static var chromeBackground: Color { ReadingChromeStyle.background }
-    private static var chromeInactive: Color { ReadingChromeStyle.inactive }
+    private var currentSwipeActionContext: ReaderSwipeActionContext {
+        ReaderSwipeActionContext(isMenuVisible: isChromeVisible || activePanel != nil)
+    }
 
-    private var topToolbar: some View {
-        HStack(spacing: AppSpacing.xSmall) {
-            if AppSkinLayout.active.readerBars.isInk {
-                // 新版主题顶栏与文字阅读器一致：SF Symbol + 统一按压反馈。
-                Button(action: exitReader) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(ReadingChromeStyle.iconTint)
-                        .frame(width: 44, height: ReadingChromeStyle.topBarHeight)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(InkReaderPressStyle())
-                .accessibilityLabel("返回")
-                .accessibilityIdentifier("comic.back.button")
-            } else {
-                Button(action: exitReader) {
-                    Image("target_back")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 34, height: 34)
-                        .frame(width: 44, height: ReadingChromeStyle.topBarHeight)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(ReaderAssetButtonStyle(highlightedAssetName: "target_back_hl", imageSize: 34))
-                .accessibilityLabel("返回")
-                .accessibilityIdentifier("comic.back.button")
-            }
+    private func updateSwipeGestureHint(_ state: ReaderSwipeGestureHintState?) {
+        swipeGestureFeedback.updateHint(state)
+    }
 
-            // 香色顶栏只放书名；当前话数在右下进度浮标里。
-            Text(bookTitle)
-                .appChromeFont(size: 17)
-                .foregroundStyle(ReadingChromeStyle.iconTint)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityValue(viewModel.currentManifest?.title ?? "")
-
-            if AppSkinLayout.active.readerBars.isInk {
-                Button { isCacheActionPresented = true } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(ReadingChromeStyle.iconTint)
-                        .frame(width: 44, height: ReadingChromeStyle.topBarHeight)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(InkReaderPressStyle())
-                .accessibilityLabel("更多")
-                .accessibilityIdentifier("comic.more.button")
-            } else {
-                Button { isCacheActionPresented = true } label: {
-                    Image("target_more")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 34, height: 34)
-                        .frame(width: 44, height: ReadingChromeStyle.topBarHeight)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(ReaderAssetButtonStyle(highlightedAssetName: "target_more_hl", imageSize: 34))
-                .accessibilityLabel("更多")
-                .accessibilityIdentifier("comic.more.button")
-            }
+    private func handleChromeRightSwipeExit() {
+        guard let decision = swipeGestureFeedback.resolveChromeRightSwipeExit(
+            isAllowed: isChromeVisible && canHandleChromeExitSwipe
+        ) else { return }
+        if decision.shouldEmitHaptic {
+            AppHaptics.light()
         }
-        .padding(.horizontal, 6)
-        .padding(.leading, viewportSafeAreaInsets.leading)
-        .padding(.trailing, viewportSafeAreaInsets.trailing)
-        .padding(.top, comicSafeAreaTopInset)
-        // 与文字阅读器顶栏同源：safe + ReadingChromeStyle.topBarHeight。
-        .frame(height: comicSafeAreaTopInset + ReadingChromeStyle.topBarHeight, alignment: .bottom)
-        .background(Self.chromeBackground.ignoresSafeArea(edges: .top))
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color.black.opacity(0.55))
-                .frame(height: 1)
-        }
-        .readerHeaderPullDown(isEnabled: allowsReaderBackGesture && isChromeVisible) {
-            exitReader()
-        }
+        exitReader()
     }
 
     private func exitReader() {
@@ -379,126 +676,12 @@ import UIKit
     }
 
     private func showBookshelfToast(_ message: String) {
-        withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) { bookshelfToast = message }
+        withAnimation(readerChromeAnimation) { bookshelfToast = message }
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_600_000_000)
             guard bookshelfToast == message else { return }
-            withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) { bookshelfToast = nil }
+            withAnimation(readerChromeAnimation) { bookshelfToast = nil }
         }
-    }
-
-    private var allowsReaderBackGesture: Bool {
-        guard !isSettingsPresented, !isCacheActionPresented, !isPageTurnMenuPresented,
-              !didRequestReaderExit else { return false }
-        switch ReaderPopGestureMode(rawValue: popGestureType) ?? .always {
-        case .disabled: return false
-        case .guarded: return isChromeVisible
-        case .always: return true
-        }
-    }
-
-    private var bottomToolbar: some View {
-        VStack(spacing: 0) {
-            downloadStatusLine
-            ReaderBottomChapterStepper(
-                canGoPrevious: (viewModel.chapterPosition ?? 0) > 0,
-                canGoNext: !viewModel.isLastChapter(viewModel.currentChapterIndex),
-                progress: ReaderPaginationController.progress(
-                    currentPage: viewModel.currentPageIndex,
-                    totalPages: viewModel.currentManifest?.pages.count ?? 0
-                ),
-                currentPage: viewModel.currentPageIndex,
-                totalPages: viewModel.currentManifest?.pages.count ?? 0,
-                onPrevious: { Task { await viewModel.previousChapter() } },
-                onNext: { Task { await viewModel.nextChapter() } },
-                onScrub: { value in
-                    guard let total = viewModel.currentManifest?.pages.count,
-                          let page = ReaderPaginationController.pageIndex(forProgress: value, totalPages: total) else { return }
-                    let chapter = viewModel.currentChapterIndex
-                    Task { await viewModel.moveToChapter(chapter, page: page) }
-                }
-            )
-            .frame(height: ReadingChromeStyle.stepperHeight)
-            .background(ReadingChromeStyle.controlBackground)
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(ReadingChromeStyle.subtleFill)
-                    .frame(height: 1)
-            }
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(ReadingChromeStyle.wellFill)
-                    .frame(height: 1)
-            }
-            ReaderBottomToolbar(
-                items: [
-                    .init(id: "catalog", title: "目录", assetName: "target_mulu", selectedAssetName: "target_mulu_hl", isSelected: false, action: { onOpenCatalog?() }, accessibilityID: "comic.tab.catalog"),
-                    .init(id: "pageTurn", title: "翻页", assetName: "target_fanye", selectedAssetName: "target_fanye_hl", isSelected: isPageTurnMenuPresented, action: { presentPageTurnMenu() }, accessibilityID: "comic.tab.pageTurn"),
-                    .init(id: "settings", title: "设置", assetName: "target_zihao", selectedAssetName: "target_zihao_hl", isSelected: isSettingsPresented, action: { isSettingsPresented = true }, accessibilityID: "comic.tab.settings"),
-                    .init(id: "sourceSwitch", title: "换源", assetName: "target_shuaxin", selectedAssetName: "target_shuaxin_hl", isSelected: false, action: { onRequestSourceSwitch?() }, accessibilityID: "comic.tab.sourceSwitch"),
-                ],
-                accent: Self.accent,
-                animation: AppMotion.panel(reduceMotion: reduceMotion)
-            )
-            .padding(.horizontal, AppSpacing.xSmall)
-            .frame(height: ReadingChromeStyle.toolbarHeight)
-            .background(Self.chromeBackground)
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(ReadingChromeStyle.hairline)
-                    .frame(height: 1)
-            }
-        }
-        .padding(.leading, viewportSafeAreaInsets.leading)
-        .padding(.trailing, viewportSafeAreaInsets.trailing)
-        .padding(.bottom, comicSafeAreaBottomInset)
-        .background(Self.chromeBackground.ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.black.opacity(0.50))
-                .frame(height: 1)
-        }
-    }
-
-    /// 翻页菜单沿用阅读器栏的实色背景，避免正文透进选项下方。
-    private var pageTurnMenu: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(ComicPageTurnMode.allCases.enumerated()), id: \.element) { index, mode in
-                if index > 0 {
-                    Rectangle()
-                        .fill(ReadingChromeStyle.onChrome(0.12))
-                        .frame(height: 0.5)
-                        .padding(.horizontal, AppSpacing.standard)
-                }
-                Button {
-                    settings.pageTurn = mode
-                    dismissPageTurnMenu()
-                } label: {
-                    HStack {
-                        Text(mode.title)
-                            .appChromeFont(size: 15)
-                            .foregroundStyle(ReadingChromeStyle.onChrome(1))
-                        if mode == settings.pageTurn {
-                            Text("✓")
-                                .appChromeFont(size: 15, weight: .semibold)
-                                .foregroundStyle(Self.accent)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(mode.title)
-                .accessibilityAddTraits(mode == settings.pageTurn ? .isSelected : [])
-                .accessibilityIdentifier("comic.pageTurn.mode.\(mode.rawValue)")
-            }
-        }
-        .frame(width: 280)
-        .background(
-            RoundedRectangle(cornerRadius: AppRadius.medium, style: .continuous)
-                .fill(Color(uiColor: ReadingChromeStyle.opaquePanelColor()))
-        )
     }
 
     /// 章节加载/离线缓存状态（有内容时才占位，不撑高底栏）。
@@ -512,7 +695,7 @@ import UIKit
         }
         if viewModel.isLoadingChapter {
             ProgressView()
-                .tint(.white)
+                .tint(ReadingChromeStyle.onChrome(0.8))
                 .scaleEffect(0.7)
         }
         if let error = viewModel.chapterErrorMessage {
@@ -556,77 +739,9 @@ import UIKit
 
     private var comicSafeAreaTopInset: CGFloat { viewportSafeAreaInsets.top }
     private var comicSafeAreaBottomInset: CGFloat { viewportSafeAreaInsets.bottom }
-
-    /// 选中态与文字阅读器强调色同源（香色红）。
-    private static var accent: Color { ReadingChromeStyle.accent }
 }
 
-/// 漫画设置页（行与标题同参考漫画设置页逐项对齐；预加载开关为引擎内部默认，不占设置行）。
-@MainActor struct ComicReaderSettingsView: View {
-    @ObservedObject var settings: ComicReaderSettings
-    @AppStorage(ReaderPopGestureMode.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        CompatibleNavigationRoot {
-            Form {
-                Section {
-                    Picker("阅读时侧滑返回方式", selection: $popGestureType) {
-                        ForEach(ReaderPopGestureMode.allCases) { mode in
-                            Text(mode.title).tag(mode.rawValue)
-                        }
-                    }
-                }
-                Section("进度信息") {
-                    Toggle(ComicReaderSettings.titles[ComicReaderSettings.Key.showChapterTitle] ?? "", isOn: $settings.showChapterTitle)
-                    ReaderHeaderTypographyControls(
-                        fontSize: $settings.chapterFontSize, fontWeight: $settings.chapterFontWeight,
-                        title: "章节标题"
-                    )
-                    Toggle(ComicReaderSettings.titles[ComicReaderSettings.Key.showPageProgress] ?? "", isOn: $settings.showPageProgress)
-                    Toggle(ComicReaderSettings.titles[ComicReaderSettings.Key.showFullProgress] ?? "", isOn: $settings.showFullProgress)
-                }
-                Section("滚动模式") {
-                    Toggle(ComicReaderSettings.titles[ComicReaderSettings.Key.fastScroll] ?? "", isOn: $settings.fastScroll)
-                    Text("开启后，松手滑行距离更长，适合快速浏览长条漫画。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Toggle(ComicReaderSettings.titles[ComicReaderSettings.Key.showDividers] ?? "", isOn: $settings.showDividers)
-                    Toggle(ComicReaderSettings.titles[ComicReaderSettings.Key.showScrollIndicator] ?? "", isOn: $settings.showScrollIndicator)
-                }
-            }
-            .navigationTitle("漫画阅读")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
-            .modifier(ComicSettingsBackground())
-            .tint(Self.accent)
-        }
-        .preferredColorScheme(AppSkinBehavior.active.comicForcesDarkScheme ? .dark : nil)
-    }
-
-    private static var accent: Color { ReadingChromeStyle.accent }
-}
-
-// MARK: - UIKit 桥接
-
-/// 设置表深色底（与阅读器 chrome 同色；iOS 15 无 scrollContentBackground，仅 16+ 隐藏默认底）。
-private struct ComicSettingsBackground: ViewModifier {
-    func body(content: Content) -> some View {
-        Group {
-            if #available(iOS 16.0, *) {
-                content
-                    .scrollContentBackground(.hidden)
-                    .background(ReadingChromeStyle.background.ignoresSafeArea())
-            } else {
-                content
-                    .background(ReadingChromeStyle.background.ignoresSafeArea())
-            }
-        }
-    }
-}
+// MARK: - 系统版本兼容
 
 /// 值变更的系统版本兼容（与 RootView.onChangeCompat 同语义）。
 private struct ComicChangeModifier<Value: Equatable>: ViewModifier {
@@ -639,199 +754,5 @@ private struct ComicChangeModifier<Value: Equatable>: ViewModifier {
         } else {
             content.onChange(of: value) { _ in action() }
         }
-    }
-}
-
-/// 滚动引擎桥接（会话直连，SwiftUI 只处理页面级事件）。
-@MainActor struct ComicScrollBridgeView: UIViewControllerRepresentable {
-    weak var session: ComicReaderViewModel?
-    @ObservedObject var settings: ComicReaderSettings
-    @Binding var isChromeVisible: Bool
-    var onTapCenter: () -> Void
-    var onRequestChapter: (Int) -> Void
-
-    func makeUIViewController(context: Context) -> ComicReaderScrollEngine {
-        let engine = ComicReaderScrollEngine()
-        engine.session = session
-        engine.delegate = context.coordinator
-        engine.isChromeVisible = isChromeVisible
-        engine.showsDividers = settings.showDividers
-        engine.prefetchingEnabled = settings.prefetchingEnabled
-        engine.fastScrollEnabled = settings.fastScroll
-        engine.chapterHeaderStyle = settings.chapterHeaderStyle
-        engine.tableView.showsVerticalScrollIndicator = settings.showScrollIndicator
-        context.coordinator.engine = engine
-        return engine
-    }
-
-    func updateUIViewController(_ engine: ComicReaderScrollEngine, context: Context) {
-        engine.session = session
-        engine.isChromeVisible = isChromeVisible
-        engine.showsDividers = settings.showDividers
-        engine.prefetchingEnabled = settings.prefetchingEnabled
-        engine.fastScrollEnabled = settings.fastScroll
-        engine.chapterHeaderStyle = settings.chapterHeaderStyle
-        if engine.tableView.showsVerticalScrollIndicator != settings.showScrollIndicator {
-            engine.tableView.showsVerticalScrollIndicator = settings.showScrollIndicator
-        }
-        context.coordinator.syncContentIfNeeded(engine: engine, session: session)
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(
-            onTapCenter: onTapCenter,
-            onRequestChapter: onRequestChapter
-        )
-    }
-
-    @MainActor final class Coordinator: NSObject, ComicReaderScrollEngineDelegate {
-        weak var engine: ComicReaderScrollEngine?
-        private var loadedChapterKey = ""
-        let onTapCenter: () -> Void
-        let onRequestChapter: (Int) -> Void
-
-        init(
-            onTapCenter: @escaping () -> Void,
-            onRequestChapter: @escaping (Int) -> Void
-        ) {
-            self.onTapCenter = onTapCenter
-            self.onRequestChapter = onRequestChapter
-        }
-
-        func syncContentIfNeeded(engine: ComicReaderScrollEngine, session: ComicReaderViewModel?) {
-            guard let session else { return }
-            let window = session.scrollWindowIndices(around: session.currentChapterIndex)
-            let key = window.map { index in
-                if let manifest = session.manifest(chapterIndex: index) {
-                    return "\(index):\(manifest.revision):\(manifest.pages.count)"
-                } else {
-                    return "\(index):\(session.chapterLoadState(at: index))"
-                }
-            }.joined(separator: "|")
-
-            let didKeyChange = (key != loadedChapterKey)
-            // 阅读进度跨章不等于内容变更。显式导航仍须重建连续区间，
-            // 因为同一窗口中可能隔着尚未加载的章节。
-            if didKeyChange || session.programmaticNavigationTarget != nil {
-                loadedChapterKey = key
-                engine.reload(rows: Self.scrollRows(for: session), forNavigation: session.programmaticNavigationTarget != nil)
-            }
-
-            if let target = session.programmaticNavigationTarget {
-                session.programmaticNavigationTarget = nil
-                engine.scrollToRow(
-                    chapterIndex: target.chapterIndex,
-                    pageIndex: target.pageIndex,
-                    progressInPage: target.progressInPage,
-                    animated: false
-                )
-            }
-        }
-
-        static func scrollRows(for session: ComicReaderViewModel) -> [ComicScrollRow] {
-            let window = session.scrollWindowIndices(around: session.currentChapterIndex)
-            guard let current = window.firstIndex(of: session.currentChapterIndex),
-                  session.currentManifest != nil else { return [] }
-            var first = current
-            var last = current
-            while first > 0, session.manifest(chapterIndex: window[first - 1]) != nil { first -= 1 }
-            while last + 1 < window.count, session.manifest(chapterIndex: window[last + 1]) != nil { last += 1 }
-            var rows: [ComicScrollRow] = []
-            if first > 0 {
-                let index = window[first - 1]
-                rows.append(.chapterStatus(chapterIndex: index, isPrevious: true, state: session.chapterLoadState(at: index)))
-            }
-            // Join only a contiguous run. An unavailable middle chapter must not
-            // silently disappear just because a later prefetch finished first.
-            for position in first...last {
-                let index = window[position]
-                if let manifest = session.manifest(chapterIndex: index) {
-                    rows += manifest.pages.map { .page(chapterIndex: index, page: $0) }
-                }
-            }
-            if last + 1 < window.count {
-                let index = window[last + 1]
-                rows.append(.chapterStatus(chapterIndex: index, isPrevious: false, state: session.chapterLoadState(at: index)))
-            } else if session.isLastChapter(window[last]) {
-                rows.append(.bookEnd(chapterIndex: window[last]))
-            }
-            return rows
-        }
-
-        func scrollEngineDidTapCenter(_ engine: ComicReaderScrollEngine) { onTapCenter() }
-        func scrollEngine(_ engine: ComicReaderScrollEngine, didRequestChapter index: Int) { onRequestChapter(index) }
-    }
-}
-
-/// 单页引擎桥接。
-@MainActor struct ComicPageBridgeView: UIViewControllerRepresentable {
-    weak var session: ComicReaderViewModel?
-    @Binding var isChromeVisible: Bool
-    /// 日漫模式（右左）与页间隔来自翻页方式；变更由上层 `.id` 重建引擎。
-    var isRightToLeft: Bool = false
-    var hasPageGap: Bool = false
-    var onTapCenter: () -> Void
-
-    func makeUIViewController(context: Context) -> ComicReaderPageEngine {
-        let engine = ComicReaderPageEngine()
-        engine.session = session
-        engine.delegate = context.coordinator
-        engine.isChromeVisible = isChromeVisible
-        engine.isRightToLeft = isRightToLeft
-        engine.hasPageGap = hasPageGap
-        context.coordinator.engine = engine
-        return engine
-    }
-
-    func updateUIViewController(_ engine: ComicReaderPageEngine, context: Context) {
-        engine.session = session
-        engine.isChromeVisible = isChromeVisible
-        engine.isRightToLeft = isRightToLeft
-        engine.hasPageGap = hasPageGap
-        context.coordinator.syncContentIfNeeded(engine: engine, session: session)
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onTapCenter: onTapCenter)
-    }
-
-    @MainActor final class Coordinator: NSObject, ComicReaderPageEngineDelegate {
-        weak var engine: ComicReaderPageEngine?
-        private var loadedKey = ""
-        let onTapCenter: () -> Void
-
-        init(onTapCenter: @escaping () -> Void) {
-            self.onTapCenter = onTapCenter
-        }
-
-        func syncContentIfNeeded(engine: ComicReaderPageEngine, session: ComicReaderViewModel?) {
-            guard let session else { return }
-            let window = session.windowIndices(around: session.currentChapterIndex)
-            let key = window.map { index in
-                if let manifest = session.manifest(chapterIndex: index) {
-                    return "\(index):\(manifest.revision):\(manifest.pages.count)"
-                } else {
-                    return "\(index):none"
-                }
-            }.joined(separator: "|")
-
-            let didKeyChange = (key != loadedKey)
-            if didKeyChange {
-                loadedKey = key
-                var pages: [(chapterIndex: Int, page: ComicPage)] = []
-                for index in window {
-                    guard let manifest = session.manifest(chapterIndex: index) else { continue }
-                    pages += manifest.pages.map { (index, $0) }
-                }
-                engine.reload(pages: pages)
-            }
-
-            if let target = session.programmaticNavigationTarget {
-                session.programmaticNavigationTarget = nil
-                engine.showPage(chapterIndex: target.chapterIndex, pageIndex: target.pageIndex, animated: false)
-            }
-        }
-
-        func pageEngineDidTapCenter(_ engine: ComicReaderPageEngine) { onTapCenter() }
     }
 }

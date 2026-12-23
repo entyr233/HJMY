@@ -568,6 +568,14 @@ struct CatalogPageView: View {
             .accessibilityLabel("定位在读章节")
             .accessibilityIdentifier("catalog.locate.current.button")
 
+            // 漫画阅读器的全屏目录仍保留换源入口（在线/本地传入 nil 时不显示）。
+            catalogSwitchSourceButton {
+                CatalogReaderQuickActionLabel(
+                    systemImage: "arrow.triangle.2.circlepath",
+                    foreground: actionForeground
+                )
+            }
+
             catalogScrollEdgeButton(
                 hasChapters: true,
                 isDisabled: edgeDisabled,
@@ -1480,29 +1488,12 @@ struct CatalogPageView: View {
         return displayProjection.legacyCurrentChapterIndex(id: resolvedCurrentID)
     }
 
-    /// 目录行文字颜色：当前章用强调色（红）；读过的深色；已缓存但还没读的浅红；其余灰色。
-    static func rowTextColor(
-        isCurrent: Bool,
-        isVolume: Bool,
-        isRead: Bool,
-        isCached: Bool,
-        accent: Color,
-        primary: Color,
-        secondary: Color
-    ) -> Color {
-        if isCurrent { return accent }
-        if isVolume || isRead { return primary }
-        if isCached { return accent.opacity(0.55) }
-        return secondary.opacity(0.8)
-    }
-
     // MARK: - Styling
     private var primaryText: Color { Color.skin(.labelText) }
     private var secondaryText: Color { Color.skin(.secondaryLabelText) }
     private var tertiaryText: Color { InkPaper.tertiaryText }
     private var headerBackground: Color { InkPaper.pageCanvas }
     private var rowBackground: Color { InkPaper.pageCanvas }
-    private var searchBackground: Color { Color(.secondarySystemBackground) }
     private var pageBackground: Color { InkPaper.pageCanvas }
 
     // MARK: - 新版「纸墨」目录
@@ -1748,7 +1739,6 @@ final class CatalogDisplayProjection: ObservableObject {
     private var unfilteredLegacyRows: [ChapterCatalogSnapshot.Row] = []
     private var legacyNumbering: CatalogContinuousNumbering?
     private var legacyFirstOffsetByID: [String: Int] = [:]
-    private var legacyTitles: [Int: String] = [:]
 
     func generationToken(
         snapshot: ChapterCatalogSnapshot?,
@@ -1874,7 +1864,6 @@ final class CatalogDisplayProjection: ObservableObject {
         legacyGeneration = UUID()
         legacyNumbering = CatalogContinuousNumbering(chapters: chapters)
         legacyFirstOffsetByID.removeAll(keepingCapacity: true)
-        legacyTitles.removeAll(keepingCapacity: true)
         unfilteredLegacyRows = chapters.enumerated().map { offset, chapter in
             let id = chapter.id
             if legacyFirstOffsetByID[id] == nil { legacyFirstOffsetByID[id] = offset }
@@ -1890,47 +1879,9 @@ final class CatalogDisplayProjection: ObservableObject {
             || (conversionMode != 0 && ChineseConverter.convert(title, mode: conversionMode).localizedCaseInsensitiveContains(keyword))
     }
 
-    func legacyDisplayTitle(for chapter: ChapterItem, offset: Int) -> String {
-        if let title = legacyTitles[offset] { return title }
-        let title = ChapterCatalogSnapshot.displayTitle(chapter.title)
-        legacyTitles[offset] = title
-        return title
-    }
-
     func legacyCurrentChapterIndex(id: String) -> Int? {
         guard let offset = legacyFirstOffsetByID[id], let legacyChapters else { return nil }
         return legacyChapters[offset].index
-    }
-}
-
-/// 目录一行：序号紧贴标题（“1. 第一章 …”），不再给序号留固定宽度。
-/// 以前序号列固定 44pt，序号只有一两位数时，序号和标题之间空出一大截。
-/// 当前章节只用强调色（红）标出，不再加「当前」标签；VoiceOver 仍通过“已选中”特征读出。
-struct CatalogChapterRowView: View {
-    let numberText: String
-    let title: String
-    let isCurrent: Bool
-    let textColor: Color
-
-    var body: some View {
-        HStack(spacing: AppSpacing.xSmall) {
-            Text(numberText)
-                .appFont(size: 15)
-                .foregroundStyle(textColor)
-                .fixedSize()
-
-            Text(title)
-                .appFont(size: 15)
-                .foregroundStyle(textColor)
-                .lineLimit(1)
-
-            Spacer(minLength: 8)
-        }
-        .padding(.horizontal, AppSpacing.standard)
-        .frame(height: 46, alignment: .leading)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 }
 

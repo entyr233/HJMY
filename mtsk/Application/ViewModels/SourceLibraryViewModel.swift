@@ -143,7 +143,6 @@ struct SourceCheckProgress: Equatable, Sendable {
 
 @MainActor
 final class SourceLibraryViewModel: ObservableObject {
-    @Published var importText = ""
     @Published private(set) var sources: [SourceSummary] = [] {
         didSet { sourcesRevision &+= 1 }
     }
@@ -165,8 +164,6 @@ final class SourceLibraryViewModel: ObservableObject {
     @Published private(set) var ruleTraceReport: SourceWorkflowReplayReport?
     @Published private(set) var pausedRuleTraceEvent: SourceRuleDebugTraceEvent?
     @Published private(set) var isTracingRules = false
-    @Published var replayKeyword = ""
-    @Published var selectedSourceGroup: String?
     @Published private(set) var sourceCheckResults: [String: SourceCheckResult] = [:]
     @Published private(set) var isCheckingSources = false
     @Published private(set) var isCheckPaused = false
@@ -201,14 +198,20 @@ final class SourceLibraryViewModel: ObservableObject {
     private let healthStore: SourceSearchHealthStore
     private let mirrorStore: SourceMirrorStore
     private var cancellables = Set<AnyCancellable>()
-    private var pendingImportPayload: PendingImportPayload?
+    private var pendingImportPayloads: [PendingImportPayload] = []
     private var activeRuleTraceRecorder: SourceRuleDebugTraceRecorder?
 
-    private var previewTask: Task<(PendingImportPayload, SourceImportPreview), Error>?
+    private var previewTask: Task<PreparedImportPreview, Error>?
 
     private struct PendingImportPayload: Sendable {
         let rawData: Data
         let fileExtension: String?
+    }
+
+    /// 待确认的导入预览：单文件只有一份 payload；多文件合并预览时按文件顺序与合并条目里的 `payloadIndex` 一一对应。
+    private struct PreparedImportPreview: Sendable {
+        let payloads: [PendingImportPayload]
+        let preview: SourceImportPreview
     }
 
     init(
@@ -292,9 +295,6 @@ final class SourceLibraryViewModel: ObservableObject {
             if !isLoaded {
                 isLoaded = true
             }
-            if let selectedSourceGroup, !sourceGroups.contains(selectedSourceGroup) {
-                self.selectedSourceGroup = nil
-            }
             if errorMessage?.hasPrefix("书源读取失败：") == true {
                 errorMessage = nil
                 notice = nil
@@ -311,21 +311,12 @@ final class SourceLibraryViewModel: ObservableObject {
     }
 
     var sourceGroups: [String] {
-        Array(Set(sources.flatMap { Self.sourceGroupNames($0.group) }))
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        SourceGroupTags.sortedForDisplay(Array(Set(sources.flatMap { Self.sourceGroupNames($0.group) })))
     }
 
-    var filteredSources: [SourceSummary] {
-        guard let selectedSourceGroup else {
-            return sources
-        }
-        return sources.filter {
-            Self.sourceGroupNames($0.group).contains(selectedSourceGroup)
-        }
-    }
-
-    func sourceGroupNames(for source: SourceSummary) -> [String] {
-        Self.sourceGroupNames(source.group)
+    /// 是否还有未带任何分组标签的书源；筛「未分组」清空后据此收回筛选。
+    var hasUngroupedSources: Bool {
+        sources.contains { SourceGroupTags.parse($0.group).isEmpty }
     }
 
     /// Resolve immediately before an action so a summary can never be saved as a rule.
@@ -377,12 +368,6 @@ final class SourceLibraryViewModel: ObservableObject {
     @discardableResult
     func checkSource(_ source: StoredSource, autoDisableInvalid: Bool = false) async -> SourceCheckBatchSummary {
         await checkSources([source], autoDisableInvalid: autoDisableInvalid)
-    }
-
-    func checkFilteredSources() async {
-        let targets = filteredSources
-        guard !targets.isEmpty else { return }
-        await checkSources(targets)
     }
 
     @discardableResult
@@ -509,9 +494,6 @@ final class SourceLibraryViewModel: ObservableObject {
                 "delete sources ok: count=\(targets.count) aliases=\(targets.map(\.alias).joined(separator: ","))",
                 category: .source
             )
-            if let group = selectedSourceGroup, !sourceGroups.contains(group) {
-                selectedSourceGroup = nil
-            }
             Task { await checkCoordinator.refreshResumable() }
         } catch {
             logger.log("delete sources failed: \(error.localizedDescription)", category: "source")
@@ -566,6 +548,38 @@ final class SourceLibraryViewModel: ObservableObject {
                 searchFailingAliases.subtract(aliases)
             }
             logger.log("set sources enabled ok: enabled=\(enabled) count=\(targets.count)", category: "source")
+        }
+    }
+
+    /// 书源分组编辑（站点管理批量与详情页单源共用）。
+    /// 复用检测提交的元数据写入路径（`commitSourceCheck`，disable 固定为 false）：
+    /// source_group 列与 rawJSON 同步更新，带乐观并发守卫，源被并发改动时宁可不动。
+    @discardableResult
+    func setSourceGroups(_ targets: [SourceSummary], groups: [String]) async -> (updatedCount: Int, totalCount: Int) {
+        guard !targets.isEmpty else { return (0, 0) }
+        let joined = SourceGroupTags.serialize(groups)
+        do {
+            let fullSources = try await loadSourcesForAction(targets)
+            var updatedCount = 0
+            for source in fullSources {
+                if try await sourceRepository.commitSourceCheck(source: source, group: joined, disable: false) {
+                    updatedCount += 1
+                }
+            }
+            await loadSources()
+            if updatedCount == fullSources.count {
+                presentSuccess("已更新 \(updatedCount) 个书源的分组")
+            } else if updatedCount == 0 {
+                presentFailure("书源刚被其他操作修改，分组未保存，请重试")
+            } else {
+                presentFailure("分组已更新 \(updatedCount) 个书源，其余 \(fullSources.count - updatedCount) 个刚被修改，未保存")
+            }
+            return (updatedCount, fullSources.count)
+        } catch {
+            logger.log("set source groups failed: \(error.localizedDescription)", category: "source")
+            presentFailure("分组保存失败：\(error.localizedDescription)")
+            await loadSources()
+            return (0, targets.count)
         }
     }
 
@@ -652,43 +666,49 @@ final class SourceLibraryViewModel: ObservableObject {
     }
 
     private static func sourceGroupNames(_ raw: String?) -> [String] {
-        let separators = CharacterSet(charactersIn: ",，;；|")
-        return (raw ?? "")
-            .components(separatedBy: separators)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-    }
-
-    func importCurrentText() async {
-        guard !isImporting else { return }
-        clearFeedback()
-        let trimmed = importText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            presentFailure("请先粘贴 JSON 或 JS 书源。")
-            return
-        }
-        isImporting = true
-        defer { isImporting = false }
-
-        do {
-            importReport = try await importSourcesUseCase.execute(rawJSON: trimmed)
-            importText = ""
-            presentImportReport(importReport)
-            await loadSources()
-        } catch {
-            logger.log("import failed: \(error.localizedDescription)", category: "source")
-            presentFailure(error.localizedDescription)
-        }
+        SourceGroupTags.parse(raw)
     }
 
     @discardableResult
     func previewFileImport(at url: URL) async -> Bool? {
-        await runImportPreview {
-            let didAccess = url.startAccessingSecurityScopedResource()
-            defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
-            let data = try await Self.loadImportData(from: url)
-            return PendingImportPayload(rawData: data, fileExtension: url.pathExtension)
+        await runImportPreview { try await self.previewPrepared(Self.loadPayload(from: url)) }
+    }
+
+    /// 一次预览多份外部文件：书源文件合并成一个预览、一次确认导入；全是替换规则文件时合并规则预览（两者混选时提示分开导入）。
+    @discardableResult
+    func previewFileImports(at urls: [URL]) async -> Bool? {
+        if urls.count == 1, let url = urls.first { return await previewFileImport(at: url) }
+        guard !urls.isEmpty else { return false }
+        return await runImportPreview {
+            var payloads: [PendingImportPayload] = []
+            var sourcePreviews: [(preview: SourceImportPreview, fileName: String?)] = []
+            var rulePreviews: [ReaderFilterRuleCodec.ImportPreview] = []
+            for url in urls {
+                let payload = try await Self.loadPayload(from: url)
+                let preview = try await self.importSourcesUseCase.previewImport(rawData: payload.rawData, fileExtension: payload.fileExtension)
+                payloads.append(payload)
+                if let rules = preview.replacementRules { rulePreviews.append(rules) }
+                else { sourcePreviews.append((preview, url.lastPathComponent)) }
+            }
+            guard sourcePreviews.isEmpty || rulePreviews.isEmpty else {
+                throw ReaderError.invalidSource(String(localized: "书源文件与替换规则文件请分开选择导入。"))
+            }
+            let preview = sourcePreviews.isEmpty
+                ? SourceImportPreview(items: [], skipped: [], replacementRules: .merged(rulePreviews))
+                : SourceImportPreview.merged(sourcePreviews)
+            return PreparedImportPreview(payloads: payloads, preview: preview)
         }
+    }
+
+    private nonisolated static func loadPayload(from url: URL) async throws -> PendingImportPayload {
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+        return PendingImportPayload(rawData: try await loadImportData(from: url), fileExtension: url.pathExtension)
+    }
+
+    private func previewPrepared(_ payload: PendingImportPayload) async throws -> PreparedImportPreview {
+        let preview = try await importSourcesUseCase.previewImport(rawData: payload.rawData, fileExtension: payload.fileExtension)
+        return PreparedImportPreview(payloads: [payload], preview: preview)
     }
 
     func importFile(at url: URL) async {
@@ -718,12 +738,13 @@ final class SourceLibraryViewModel: ObservableObject {
     @discardableResult
     func importFromURL(_ urlString: String) async -> Bool? {
         await runImportPreview {
-            guard let payload = SourceImportLinkParser.parse(urlString) else {
+            guard let parsed = SourceImportLinkParser.parse(urlString) else {
                 throw ReaderError.invalidSource("请输入有效的书源网址、导入链接或 JSON。")
             }
-            switch payload {
+            let payload: PendingImportPayload
+            switch parsed {
             case .inlineJSON(let json):
-                return PendingImportPayload(rawData: Data(json.utf8), fileExtension: "json")
+                payload = PendingImportPayload(rawData: Data(json.utf8), fileExtension: "json")
             case .remoteURL(let resolvedURLString):
                 guard let url = URL(string: resolvedURLString) else {
                     throw ReaderError.invalidSource("URL 格式不正确，需要 http 或 https 开头。")
@@ -735,8 +756,9 @@ final class SourceLibraryViewModel: ObservableObject {
                     throw ReaderError.networkFailure(Self.httpStatusFailureMessage(statusCode: response.statusCode))
                 }
                 let ext = SourceImportLinkParser.resolvedFileExtension(url: response.url ?? url, response: response, data: data)
-                return PendingImportPayload(rawData: data, fileExtension: ext)
+                payload = PendingImportPayload(rawData: data, fileExtension: ext)
             }
+            return try await self.previewPrepared(payload)
         }
     }
 
@@ -821,7 +843,7 @@ final class SourceLibraryViewModel: ObservableObject {
             presentFailure("请至少选择一个书源。")
             return
         }
-        guard let pendingImportPayload else {
+        guard !pendingImportPayloads.isEmpty else {
             presentFailure("导入预览已失效，请重新选择文件或 URL。")
             return
         }
@@ -829,13 +851,22 @@ final class SourceLibraryViewModel: ObservableObject {
         isImporting = true
         defer { isImporting = false }
 
+        let isRulesImport = importPreview?.replacementRules != nil
+        // 单文件预览的选中键就是文件内 alias；多文件合并预览的选中键带文件序号作用域。
+        let selectionByPayload = isRulesImport ? [:] : SourceImportPreview.splitBatchSelection(selectedAliases)
         do {
-            importReport = try await importSourcesUseCase.execute(
-                rawData: pendingImportPayload.rawData,
-                fileExtension: pendingImportPayload.fileExtension,
-                selectedInputAliases: selectedAliases
-            )
-            presentImportReport(importReport)
+            var combined = SourceImportReport(importedCount: 0, updatedCount: 0, failedCount: 0, reports: [])
+            for (index, payload) in pendingImportPayloads.enumerated() {
+                let selected = selectionByPayload[index] ?? []
+                if !isRulesImport, selected.isEmpty { continue }
+                let report = try await importSourcesUseCase.execute(
+                    rawData: payload.rawData, fileExtension: payload.fileExtension,
+                    selectedInputAliases: isRulesImport ? nil : selected
+                )
+                combined = combined.merging(report)
+            }
+            importReport = combined
+            presentImportReport(combined)
             clearPendingImportPreview()
             await loadSources()
         } catch {
@@ -853,39 +884,6 @@ final class SourceLibraryViewModel: ObservableObject {
         clearPendingImportPreview()
     }
 
-    func importBundledSamples() async {
-        let sampleFiles = [
-            "sample_http_source",
-            "sample_https_source",
-            "sample_api_source",
-            "sample_webview_source"
-        ]
-        var merged: [String] = []
-
-        for name in sampleFiles {
-            let url = Bundle.main.url(forResource: name, withExtension: "json", subdirectory: "Resources/Fixtures")
-                ?? Bundle.main.url(forResource: name, withExtension: "json")
-            if let url, let content = try? String(contentsOf: url) {
-                merged.append(content)
-            }
-        }
-
-        let mergedJSON = merged
-            .compactMap { $0.data(using: .utf8) }
-            .compactMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-            .reduce(into: [String: Any]()) { partial, item in
-                partial.merge(item) { _, new in new }
-            }
-
-        guard !mergedJSON.isEmpty, let data = JSONSafeValue.data(from: mergedJSON, options: [.prettyPrinted, .sortedKeys]) else {
-            presentFailure("未找到样例书源资源。")
-            return
-        }
-
-        importText = String(decoding: data, as: UTF8.self)
-        await importCurrentText()
-    }
-
     func presentError(_ message: String) {
         presentFailure(message)
     }
@@ -893,7 +891,7 @@ final class SourceLibraryViewModel: ObservableObject {
     /// 新请求接管正在下载的预览。已显示的预览和正在写库的导入需要先完成。
     /// 返回 nil 表示请求已被取代，调用方无需更新界面。
     private func runImportPreview(
-        load: @escaping @MainActor () async throws -> PendingImportPayload
+        load: @escaping @MainActor () async throws -> PreparedImportPreview
     ) async -> Bool? {
         guard importPreview == nil, !isImporting || previewTask != nil else {
             presentFailure("请先完成或取消当前导入。")
@@ -903,12 +901,9 @@ final class SourceLibraryViewModel: ObservableObject {
         clearFeedback()
         isImporting = true
         let task = Task {
-            let payload = try await load()
+            let prepared = try await load()
             try Task.checkCancellation()
-            let preview = try await importSourcesUseCase.previewImport(
-                rawData: payload.rawData, fileExtension: payload.fileExtension
-            )
-            return (payload, preview)
+            return prepared
         }
         previewTask = task
         let result = await task.result
@@ -916,13 +911,13 @@ final class SourceLibraryViewModel: ObservableObject {
         previewTask = nil
         defer { isImporting = false }
         switch result {
-        case .success(let (payload, preview)):
-            guard !preview.items.isEmpty || preview.replacementRules != nil else {
+        case .success(let prepared):
+            guard !prepared.preview.items.isEmpty || prepared.preview.replacementRules != nil else {
                 presentFailure("没有可导入的书源，请检查文件或链接内容。")
                 return false
             }
-            pendingImportPayload = payload
-            importPreview = preview
+            pendingImportPayloads = prepared.payloads
+            importPreview = prepared.preview
             importReport = nil
             return true
         case .failure(let error):
@@ -934,7 +929,7 @@ final class SourceLibraryViewModel: ObservableObject {
 
     private func clearPendingImportPreview() {
         isExternalImportPreviewPending = false
-        pendingImportPayload = nil
+        pendingImportPayloads = []
         importPreview = nil
     }
 
@@ -980,7 +975,6 @@ final class SourceLibraryViewModel: ObservableObject {
         isReplaying = true
         replayErrorMessage = nil
         replayReport = nil
-        replayKeyword = trimmedKeyword
         defer { isReplaying = false }
 
         do {
@@ -1034,7 +1028,6 @@ final class SourceLibraryViewModel: ObservableObject {
         ruleTraceEvents = []
         ruleTraceReport = nil
         pausedRuleTraceEvent = nil
-        replayKeyword = trimmedKeyword
         defer {
             isTracingRules = false
             pausedRuleTraceEvent = nil
@@ -1266,11 +1259,6 @@ final class SourceLibraryViewModel: ObservableObject {
                     .appendingPathExtension(coordinatedURL.pathExtension)
                 defer { try? FileManager.default.removeItem(at: targetURL) }
 
-                if FileManager.default.fileExists(atPath: targetURL.path) {
-                    try FileManager.default.removeItem(at: targetURL)
-                }
-
-                try? FileManager.default.removeItem(at: targetURL)
                 try FileManager.default.copyItem(at: coordinatedURL, to: targetURL)
                 loadedData = try Data(contentsOf: targetURL, options: .mappedIfSafe)
             } catch {

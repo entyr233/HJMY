@@ -34,7 +34,7 @@ struct ReaderTypographySettings: Hashable, Sendable {
         titleLineSpacing: 10,
         titleTopSpacing: ReaderTypographyLimits.defaultTitleTopSpacing,
         titleBottomSpacing: ReaderTypographyLimits.defaultTitleBottomSpacing,
-        titleFontWeight: 3,
+        titleFontWeight: 5,
         titleFontSizeOffset: 1
     )
 
@@ -139,10 +139,10 @@ struct ReaderLayoutPreset: Identifiable, Hashable, Sendable {
             horizontalMargin: horizontalMargin,
             topMargin: topMargin,
             bottomMargin: bottomMargin,
-            widgetLeft: horizontalMargin,
-            widgetRight: horizontalMargin,
+            widgetLeft: 0,
+            widgetRight: 0,
             widgetBottom: widgetBottom,
-            widgetTitleLeft: horizontalMargin,
+            widgetTitleLeft: 0,
             widgetTitleTop: widgetTitleTop,
             typography: ReaderTypographySettings(
                 headIndentCharacters: 2,
@@ -153,7 +153,7 @@ struct ReaderLayoutPreset: Identifiable, Hashable, Sendable {
                 titleLineSpacing: lineSpacing,
                 titleTopSpacing: ReaderTypographyLimits.defaultTitleTopSpacing,
                 titleBottomSpacing: paragraphSpacing,
-                titleFontWeight: 3,
+                titleFontWeight: 5,
                 titleFontSizeOffset: 1
             )
         )
@@ -175,9 +175,11 @@ enum ReaderTypographyLimits {
     static let horizontalPadding: ClosedRange<Double> = 0...200
     static let topMargin: ClosedRange<Double> = -100...200
     static let bottomMargin: ClosedRange<Double> = -100...120
-    static let widgetHorizontal: ClosedRange<Double> = 0...200
+    static let widgetHorizontal: ClosedRange<Double> = -120...200
     static let widgetTitleTop: ClosedRange<Double> = -100...200
     static let widgetBottom: ClosedRange<Double> = -100...120
+    /// 页眉下边距 / 页脚上边距（挂件与正文之间的额外留白，以 0 为基准，支持负值收紧）。
+    static let widgetVerticalSpacing: ClosedRange<Double> = -120...120
     static let headerFontSize: ClosedRange<Double> = 10...24
     static let headerFontWeight: ClosedRange<Double> = -3...5
     static let footerFontSize: ClosedRange<Double> = 10...24
@@ -295,7 +297,7 @@ struct ReaderLayoutLegacyGlobalDefaults: Equatable, Sendable {
         typesetStyleRaw = (ReaderTypesetStyle(rawValue: defaults.integer(forKey: "reader.typeset.style")) ?? .classic).rawValue
         showChapterTitle = defaults.object(forKey: "tr_showCpTitle") as? Bool ?? true
         showChapterProgress = defaults.object(forKey: "tr_showProgress") as? Bool ?? true
-        showBookProgress = defaults.bool(forKey: "tr_showFProgress")
+        showBookProgress = (defaults.object(forKey: "tr_showFProgress") as? Bool) ?? true
         showTime = defaults.bool(forKey: "tr_showTime")
         showBatteryView = defaults.bool(forKey: "tr_showBatView")
         showBatteryLabel = defaults.bool(forKey: "tr_showBatLabel")
@@ -336,6 +338,12 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
     var widgetBottom: Double
     var widgetTitleLeft: Double
     var widgetTitleTop: Double
+    /// 页眉右边距（新）；旧数据缺省时回退为页眉左边距。
+    var widgetTitleRight: Double
+    /// 页眉下边距：页眉与正文之间的额外留白。
+    var widgetTitleBottom: Double
+    /// 页脚上边距：正文与页脚之间的额外留白。
+    var widgetTop: Double
     var headIndentCharacters: Double
     var fontWeight: Double
     var wordSpacing: Double
@@ -360,6 +368,11 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
     var footerFontWeight: Double
     var headerHorizontalFollowsBody: Bool
     var footerHorizontalFollowsBody: Bool
+    /// 页眉 / 页脚上下边距是否跟随正文的上/下边距。
+    var headerVerticalFollowsBody: Bool
+    var footerVerticalFollowsBody: Bool
+    /// 页眉 / 页脚四槽位模块配置（新）；6 个旧布尔值始终由它推导以兼容旧渲染与配置键。
+    var pageInfoBars: ReaderPageInfoBars
 
     init(
         fontName: String,
@@ -376,6 +389,9 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         widgetBottom: Double,
         widgetTitleLeft: Double,
         widgetTitleTop: Double,
+        widgetTitleRight: Double? = nil,
+        widgetTitleBottom: Double = 0,
+        widgetTop: Double = 0,
         headIndentCharacters: Double,
         fontWeight: Double,
         wordSpacing: Double,
@@ -390,7 +406,7 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         typesetStyleRaw: Int = ReaderTypesetStyle.classic.rawValue,
         showChapterTitle: Bool = true,
         showChapterProgress: Bool = true,
-        showBookProgress: Bool = false,
+        showBookProgress: Bool = true,
         showTime: Bool = false,
         showBatteryView: Bool = false,
         showBatteryLabel: Bool = false,
@@ -399,7 +415,10 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         footerFontSize: Double = ReaderPageFooterStyle.defaultFontSize,
         footerFontWeight: Double = ReaderPageFooterStyle.defaultFontWeight,
         headerHorizontalFollowsBody: Bool = true,
-        footerHorizontalFollowsBody: Bool = true
+        footerHorizontalFollowsBody: Bool = true,
+        headerVerticalFollowsBody: Bool = false,
+        footerVerticalFollowsBody: Bool = false,
+        pageInfoBars: ReaderPageInfoBars? = nil
     ) {
         self.fontName = fontName
         self.fontSize = fontSize
@@ -415,6 +434,9 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         self.widgetBottom = widgetBottom
         self.widgetTitleLeft = widgetTitleLeft
         self.widgetTitleTop = widgetTitleTop
+        self.widgetTitleRight = widgetTitleRight ?? widgetTitleLeft
+        self.widgetTitleBottom = widgetTitleBottom
+        self.widgetTop = widgetTop
         self.headIndentCharacters = headIndentCharacters
         self.fontWeight = fontWeight
         self.wordSpacing = wordSpacing
@@ -439,6 +461,26 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         self.footerFontWeight = footerFontWeight
         self.headerHorizontalFollowsBody = headerHorizontalFollowsBody
         self.footerHorizontalFollowsBody = footerHorizontalFollowsBody
+        self.headerVerticalFollowsBody = headerVerticalFollowsBody
+        self.footerVerticalFollowsBody = footerVerticalFollowsBody
+        let resolvedBars = (pageInfoBars ?? ReaderPageInfoBars(
+            legacyShowingChapterTitle: showChapterTitle,
+            showTime: showTime,
+            showBatteryView: showBatteryView,
+            showBatteryLabel: showBatteryLabel,
+            showChapterProgress: showChapterProgress,
+            showBookProgress: showBookProgress
+        )).normalized()
+        self.pageInfoBars = resolvedBars
+        if pageInfoBars != nil {
+            let flags = resolvedBars.legacyFlags
+            self.showChapterTitle = flags.showChapterTitle
+            self.showTime = flags.showTime
+            self.showBatteryView = flags.showBattery
+            self.showBatteryLabel = flags.showBatteryLevel
+            self.showChapterProgress = flags.showChapterProgress
+            self.showBookProgress = flags.showBookProgress
+        }
     }
 
     init(
@@ -461,6 +503,9 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
             widgetBottom: snapshot.widgetBottom,
             widgetTitleLeft: snapshot.widgetTitleLeft,
             widgetTitleTop: snapshot.widgetTitleTop,
+            widgetTitleRight: snapshot.widgetTitleRight,
+            widgetTitleBottom: snapshot.widgetTitleBottom,
+            widgetTop: snapshot.widgetTop,
             headIndentCharacters: snapshot.headIndentCharacters,
             fontWeight: snapshot.fontWeight,
             wordSpacing: snapshot.wordSpacing,
@@ -484,8 +529,93 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
             footerFontSize: snapshot.footerFontSize,
             footerFontWeight: snapshot.footerFontWeight,
             headerHorizontalFollowsBody: snapshot.headerHorizontalFollowsBody,
-            footerHorizontalFollowsBody: snapshot.footerHorizontalFollowsBody
+            footerHorizontalFollowsBody: snapshot.footerHorizontalFollowsBody,
+            headerVerticalFollowsBody: snapshot.headerVerticalFollowsBody,
+            footerVerticalFollowsBody: snapshot.footerVerticalFollowsBody,
+            pageInfoBars: snapshot.pageInfoBars
         )
+    }
+
+    /// 兼容旧版「显示章节标题」开关：同步写回页眉槽位与兼容布尔值。
+    mutating func setShowChapterTitle(_ isOn: Bool) {
+        var next = pageInfoBars
+        next.headerLeading.removeAll { $0 == .chapterTitle }
+        next.headerTrailing.removeAll { $0 == .chapterTitle }
+        if isOn { next.headerLeading.append(.chapterTitle) }
+        pageInfoBars = next.normalized()
+        syncLegacyPageInfoFlagsFromBars()
+    }
+
+    /// 兼容旧版页眉/页脚开关：按模块归属写入对应槽位（章节标题/书名 → 页眉左；时间/电池/电量 → 页脚左；页码/进度 → 页脚右）。
+    mutating func setPageInfoModuleEnabled(_ kind: ReaderPageInfoModuleKind, _ isOn: Bool) {
+        var next = pageInfoBars
+        switch kind {
+        case .bookTitle, .chapterTitle:
+            next.headerLeading.removeAll { $0 == kind }
+            next.headerTrailing.removeAll { $0 == kind }
+            if isOn { next.headerLeading.append(kind) }
+        case .time, .batteryIcon, .batteryLevel:
+            next.footerLeading.removeAll { $0 == kind }
+            if isOn { next.footerLeading.append(kind) }
+        case .chapterPage, .chapterProgress, .bookPage, .bookProgress:
+            next.footerTrailing.removeAll { $0 == kind }
+            if isOn { next.footerTrailing.append(kind) }
+        }
+        pageInfoBars = next.normalized()
+        syncLegacyPageInfoFlagsFromBars()
+    }
+
+    /// 由槽位配置回推 6 个兼容布尔值。
+    mutating func syncLegacyPageInfoFlagsFromBars() {
+        let flags = pageInfoBars.legacyFlags
+        showChapterTitle = flags.showChapterTitle
+        showTime = flags.showTime
+        showBatteryView = flags.showBattery
+        showBatteryLabel = flags.showBatteryLevel
+        showChapterProgress = flags.showChapterProgress
+        showBookProgress = flags.showBookProgress
+    }
+
+    /// 向槽位追加模块；同一侧同种模块只保留一个。
+    mutating func addPageInfoModule(_ kind: ReaderPageInfoModuleKind, to slot: ReaderPageInfoSlot) {
+        guard !pageInfoBars[slot].contains(kind) else { return }
+        var bars = pageInfoBars
+        bars[slot].append(kind)
+        pageInfoBars = bars.normalized()
+        syncLegacyPageInfoFlagsFromBars()
+    }
+
+    /// 从槽位移除模块。
+    mutating func removePageInfoModule(_ kind: ReaderPageInfoModuleKind, from slot: ReaderPageInfoSlot) {
+        guard pageInfoBars[slot].contains(kind) else { return }
+        var bars = pageInfoBars
+        bars[slot].removeAll { $0 == kind }
+        pageInfoBars = bars.normalized()
+        syncLegacyPageInfoFlagsFromBars()
+    }
+
+    /// 槽位间移动（同栏拖拽或菜单跨页眉/页脚）；目标槽位已有同种模块时忽略。
+    mutating func movePageInfoModule(
+        _ kind: ReaderPageInfoModuleKind,
+        from source: ReaderPageInfoSlot,
+        to target: ReaderPageInfoSlot
+    ) {
+        guard source != target, pageInfoBars[source].contains(kind), !pageInfoBars[target].contains(kind) else { return }
+        var bars = pageInfoBars
+        bars[source].removeAll { $0 == kind }
+        bars[target].append(kind)
+        pageInfoBars = bars.normalized()
+        syncLegacyPageInfoFlagsFromBars()
+    }
+
+    /// 同槽位拖拽排序：把模块移到末尾（拖到槽位空白处时使用）。
+    mutating func movePageInfoModuleToEnd(_ kind: ReaderPageInfoModuleKind, in slot: ReaderPageInfoSlot) {
+        guard let index = pageInfoBars[slot].firstIndex(of: kind), index != pageInfoBars[slot].count - 1 else { return }
+        var bars = pageInfoBars
+        bars[slot].remove(at: index)
+        bars[slot].append(kind)
+        pageInfoBars = bars.normalized()
+        syncLegacyPageInfoFlagsFromBars()
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -503,6 +633,9 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         case widgetBottom
         case widgetTitleLeft
         case widgetTitleTop
+        case widgetTitleRight
+        case widgetTitleBottom
+        case widgetTop
         case headIndentCharacters
         case fontWeight
         case wordSpacing
@@ -528,6 +661,9 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         case footerFontWeight
         case headerHorizontalFollowsBody
         case footerHorizontalFollowsBody
+        case headerVerticalFollowsBody
+        case footerVerticalFollowsBody
+        case pageInfoBars
         case widgetVerticalMarginsVersion
     }
 
@@ -669,11 +805,33 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         let decodedWidgetLeft = widgetLeft
         let decodedWidgetRight = widgetRight
         headerHorizontalFollowsBody = try decodeLegacyField(Bool.self, forKey: .headerHorizontalFollowsBody) {
-            abs(decodedWidgetTitleLeft - decodedHorizontalPadding) < 0.01
+            true
         }
         footerHorizontalFollowsBody = try decodeLegacyField(Bool.self, forKey: .footerHorizontalFollowsBody) {
-            abs(decodedWidgetLeft - decodedHorizontalPadding) < 0.01 && abs(decodedWidgetRight - decodedHorizontalPadding) < 0.01
+            true
         }
+        headerVerticalFollowsBody = (((try? container.decodeIfPresent(Bool.self, forKey: .headerVerticalFollowsBody)) ?? nil) ?? false)
+        footerVerticalFollowsBody = (((try? container.decodeIfPresent(Bool.self, forKey: .footerVerticalFollowsBody)) ?? nil) ?? false)
+        let rawDecodedTitleRight: Double? = (try? container.decodeIfPresent(Double.self, forKey: .widgetTitleRight)) ?? nil
+        widgetTitleRight = ReaderTypographyLimits.clamped(rawDecodedTitleRight ?? widgetTitleLeft, to: ReaderTypographyLimits.widgetHorizontal)
+        let rawDecodedTitleBottom: Double? = (try? container.decodeIfPresent(Double.self, forKey: .widgetTitleBottom)) ?? nil
+        widgetTitleBottom = ReaderTypographyLimits.clamped(rawDecodedTitleBottom ?? 0, to: ReaderTypographyLimits.widgetVerticalSpacing)
+        let rawDecodedWidgetTop: Double? = (try? container.decodeIfPresent(Double.self, forKey: .widgetTop)) ?? nil
+        widgetTop = ReaderTypographyLimits.clamped(rawDecodedWidgetTop ?? 0, to: ReaderTypographyLimits.widgetVerticalSpacing)
+        if let decodedBars = try? container.decodeIfPresent(ReaderPageInfoBars.self, forKey: .pageInfoBars) {
+            pageInfoBars = decodedBars.normalized()
+        } else {
+            // 旧数据没有槽位字段：由 6 个旧开关迁移，默认外观与旧版一致
+            pageInfoBars = ReaderPageInfoBars(
+                legacyShowingChapterTitle: showChapterTitle,
+                showTime: showTime,
+                showBatteryView: showBatteryView,
+                showBatteryLabel: showBatteryLabel,
+                showChapterProgress: showChapterProgress,
+                showBookProgress: showBookProgress
+            )
+        }
+        syncLegacyPageInfoFlagsFromBars()
     }
 
     func encode(to encoder: Encoder) throws {
@@ -692,6 +850,9 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         try container.encode(widgetBottom, forKey: .widgetBottom)
         try container.encode(widgetTitleLeft, forKey: .widgetTitleLeft)
         try container.encode(widgetTitleTop, forKey: .widgetTitleTop)
+        try container.encode(widgetTitleRight, forKey: .widgetTitleRight)
+        try container.encode(widgetTitleBottom, forKey: .widgetTitleBottom)
+        try container.encode(widgetTop, forKey: .widgetTop)
         try container.encode(headIndentCharacters, forKey: .headIndentCharacters)
         try container.encode(fontWeight, forKey: .fontWeight)
         try container.encode(wordSpacing, forKey: .wordSpacing)
@@ -716,11 +877,35 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         try container.encode(footerFontWeight, forKey: .footerFontWeight)
         try container.encode(headerHorizontalFollowsBody, forKey: .headerHorizontalFollowsBody)
         try container.encode(footerHorizontalFollowsBody, forKey: .footerHorizontalFollowsBody)
+        try container.encode(headerVerticalFollowsBody, forKey: .headerVerticalFollowsBody)
+        try container.encode(footerVerticalFollowsBody, forKey: .footerVerticalFollowsBody)
+        try container.encode(pageInfoBars, forKey: .pageInfoBars)
         try container.encode(Self.currentWidgetVerticalMarginsVersion, forKey: .widgetVerticalMarginsVersion)
     }
 
     var effectiveWidgetTitleLeft: Double {
         headerHorizontalFollowsBody ? horizontalPadding : widgetTitleLeft
+    }
+
+    var effectiveWidgetTitleRight: Double {
+        headerHorizontalFollowsBody ? horizontalPadding : widgetTitleRight
+    }
+
+    /// 页眉 / 页脚上下边距：开启「上下边距跟随正文」时分别取正文的上/下边距。
+    var effectiveWidgetTitleTop: Double {
+        headerVerticalFollowsBody ? topMargin : widgetTitleTop
+    }
+
+    var effectiveWidgetTitleBottom: Double {
+        headerVerticalFollowsBody ? bottomMargin : widgetTitleBottom
+    }
+
+    var effectiveWidgetTop: Double {
+        footerVerticalFollowsBody ? topMargin : widgetTop
+    }
+
+    var effectiveWidgetBottom: Double {
+        footerVerticalFollowsBody ? bottomMargin : widgetBottom
     }
 
     var effectiveWidgetLeft: Double {
@@ -748,7 +933,8 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
             showBattery: showBatteryView,
             showBatteryLevel: showBatteryLabel,
             headerStyle: headerStyle,
-            footerStyle: footerStyle
+            footerStyle: footerStyle,
+            pageInfoBars: pageInfoBars
         )
     }
 
@@ -756,9 +942,12 @@ struct ReaderLayoutPreferences: Codable, Equatable, Sendable {
         ReaderPageWidgetInsets(
             left: CGFloat(effectiveWidgetLeft),
             right: CGFloat(effectiveWidgetRight),
-            bottom: CGFloat(widgetBottom),
+            bottom: CGFloat(effectiveWidgetBottom),
             titleLeft: CGFloat(effectiveWidgetTitleLeft),
-            titleTop: CGFloat(widgetTitleTop)
+            titleTop: CGFloat(effectiveWidgetTitleTop),
+            titleRight: CGFloat(effectiveWidgetTitleRight),
+            titleBottom: CGFloat(effectiveWidgetTitleBottom),
+            top: CGFloat(effectiveWidgetTop)
         )
     }
 
@@ -849,8 +1038,13 @@ final class ReaderPreferencesStore: ObservableObject {
         static let widgetBottom = ReaderPreferencesStore.widgetBottomKey
         static let widgetTitleLeft = "reader.layout.widgetTitleLeft"
         static let widgetTitleTop = ReaderPreferencesStore.widgetTitleTopKey
+        static let widgetTitleRight = "reader.layout.widgetTitleRight"
+        static let widgetTitleBottom = "reader.layout.widgetTitleBottom"
+        static let widgetTop = "reader.layout.widgetTop"
         static let headerHorizontalFollowsBody = "reader.layout.headerHorizontalFollowsBody"
         static let footerHorizontalFollowsBody = "reader.layout.footerHorizontalFollowsBody"
+        static let headerVerticalFollowsBody = "reader.layout.headerVerticalFollowsBody"
+        static let footerVerticalFollowsBody = "reader.layout.footerVerticalFollowsBody"
         static let headIndentCharacters = "reader.typography.headIndentCharacters"
         static let fontWeight = "reader.typography.fontWeight"
         static let wordSpacing = "reader.typography.wordSpacing"
@@ -892,6 +1086,8 @@ final class ReaderPreferencesStore: ObservableObject {
         static let bookDialogueHighlightPrefix = "reader.dialogueHighlight."
         static let globalAppearance = "reader.globalAppearance"
         static let bookAppearancePrefix = "reader.bookAppearance."
+        /// 页眉 / 页脚四槽位模块配置（JSON Data）；旧 6 个布尔键继续同步写入以兼容导入导出。
+        static let pageInfoBars = "reader.pageInfo.bars"
     }
 
     private let defaults: UserDefaults
@@ -1141,6 +1337,18 @@ final class ReaderPreferencesStore: ObservableObject {
         get { layout.widgetTitleTop }
         set { updateLayout(\.widgetTitleTop, value: ReaderTypographyLimits.clampedWidgetOffset(newValue, to: ReaderTypographyLimits.widgetTitleTop), key: Key.widgetTitleTop) }
     }
+    var widgetTitleRight: Double {
+        get { layout.widgetTitleRight }
+        set { updateLayout(\.widgetTitleRight, value: ReaderTypographyLimits.clamped(newValue, to: ReaderTypographyLimits.widgetHorizontal), key: Key.widgetTitleRight) }
+    }
+    var widgetTitleBottom: Double {
+        get { layout.widgetTitleBottom }
+        set { updateLayout(\.widgetTitleBottom, value: ReaderTypographyLimits.clamped(newValue, to: ReaderTypographyLimits.widgetVerticalSpacing), key: Key.widgetTitleBottom) }
+    }
+    var widgetTop: Double {
+        get { layout.widgetTop }
+        set { updateLayout(\.widgetTop, value: ReaderTypographyLimits.clamped(newValue, to: ReaderTypographyLimits.widgetVerticalSpacing), key: Key.widgetTop) }
+    }
     var headIndentCharacters: Double {
         get { layout.headIndentCharacters }
         set { updateLayout(\.headIndentCharacters, value: ReaderTypographyLimits.clamped(newValue, to: ReaderTypographyLimits.headIndentCharacters), key: Key.headIndentCharacters) }
@@ -1219,6 +1427,16 @@ final class ReaderPreferencesStore: ObservableObject {
     var footerHorizontalFollowsBody: Bool {
         get { layout.footerHorizontalFollowsBody }
         set { updateLayout(\.footerHorizontalFollowsBody, value: newValue, key: Key.footerHorizontalFollowsBody) }
+    }
+
+    var headerVerticalFollowsBody: Bool {
+        get { layout.headerVerticalFollowsBody }
+        set { updateLayout(\.headerVerticalFollowsBody, value: newValue, key: Key.headerVerticalFollowsBody) }
+    }
+
+    var footerVerticalFollowsBody: Bool {
+        get { layout.footerVerticalFollowsBody }
+        set { updateLayout(\.footerVerticalFollowsBody, value: newValue, key: Key.footerVerticalFollowsBody) }
     }
     @Published var fanjianMode: Int { didSet { defaults.set(fanjianMode, forKey: Key.fanjianMode) } }
     @Published var iPadDoubleCol: Bool { didSet { defaults.set(iPadDoubleCol, forKey: Key.iPadDoubleCol) } }
@@ -1351,7 +1569,7 @@ final class ReaderPreferencesStore: ObservableObject {
         fanjianMode = defaults.integer(forKey: Key.fanjianMode)
         iPadDoubleCol = defaults.bool(forKey: Key.iPadDoubleCol)
         keepScreenOn = defaults.bool(forKey: Key.keepScreenOn)
-        standardAutoDarkMode = defaults.bool(forKey: Key.autoDarkMode)
+        standardAutoDarkMode = Self.storedAutoDarkMode(in: defaults)
         autoHideHomeIndicator = defaults.object(forKey: Key.autoHideHomeIndicator) as? Bool ?? true
         statusBarStatus = defaults.integer(forKey: Key.statusBarStatus)
         turnPageType = defaults.object(forKey: Key.turnPageType) as? Int ?? 0
@@ -1440,6 +1658,11 @@ final class ReaderPreferencesStore: ObservableObject {
                 self.preferredNightThemeIndex = nil
             }
         }
+    }
+
+    /// 阅读页右上角「自动深色」默认开启：从未修改过时按 true 处理，用户显式关闭后以落盘值为准。
+    private static func storedAutoDarkMode(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: Key.autoDarkMode) as? Bool ?? true
     }
 
     /// 从本机 `UserDefaults` 读取当前有效标准排版并序列化为 JSON，供仅恢复阅读配色时补全缺失的本地 `reader.globalAppearance`。
@@ -1562,12 +1785,54 @@ final class ReaderPreferencesStore: ObservableObject {
             (isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetTitleLeft) as? Double)) ?? preset.widgetTitleLeft,
             to: ReaderTypographyLimits.widgetHorizontal
         )
+        let widgetTitleRight = ReaderTypographyLimits.clamped(
+            (isLegacyPadPreset ? nil : (defaults.object(forKey: Key.widgetTitleRight) as? Double)) ?? widgetTitleLeft,
+            to: ReaderTypographyLimits.widgetHorizontal
+        )
+        let widgetBottom = ReaderTypographyLimits.clampedWidgetOffset(
+            (isLegacyPadPreset ? nil : verticalResolution.widgetBottom) ?? preset.widgetBottom,
+            to: ReaderTypographyLimits.widgetBottom
+        )
+        let widgetTitleTop = ReaderTypographyLimits.clampedWidgetOffset(
+            (isLegacyPadPreset ? nil : verticalResolution.widgetTitleTop) ?? preset.widgetTitleTop,
+            to: ReaderTypographyLimits.widgetTitleTop
+        )
+        let widgetTitleBottom = ReaderTypographyLimits.clamped(
+            (defaults.object(forKey: Key.widgetTitleBottom) as? Double) ?? 0,
+            to: ReaderTypographyLimits.widgetVerticalSpacing
+        )
+        let widgetTop = ReaderTypographyLimits.clamped(
+            (defaults.object(forKey: Key.widgetTop) as? Double) ?? 0,
+            to: ReaderTypographyLimits.widgetVerticalSpacing
+        )
         let legacyGlobals = ReaderLayoutLegacyGlobalDefaults(defaults: defaults)
-        let headerFollowsBody = (defaults.object(forKey: Key.headerHorizontalFollowsBody) as? Bool)
-            ?? (abs(widgetTitleLeft - horizontalPadding) < 0.01)
-        let footerFollowsBody = (defaults.object(forKey: Key.footerHorizontalFollowsBody) as? Bool)
-            ?? (abs(widgetLeft - horizontalPadding) < 0.01 && abs(widgetRight - horizontalPadding) < 0.01)
+        // 页眉 / 页脚左右边距跟随正文默认开启。
+        let headerFollowsBody = (defaults.object(forKey: Key.headerHorizontalFollowsBody) as? Bool) ?? true
+        let footerFollowsBody = (defaults.object(forKey: Key.footerHorizontalFollowsBody) as? Bool) ?? true
+        let bodyTopMargin = ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : marginResolution.topMargin) ?? preset.topMargin, to: ReaderTypographyLimits.topMargin)
+        let bodyBottomMargin = ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : marginResolution.bottomMargin) ?? preset.bottomMargin, to: ReaderTypographyLimits.bottomMargin)
+        let headerVerticalFollowsBody = (defaults.object(forKey: Key.headerVerticalFollowsBody) as? Bool)
+            ?? (abs(widgetTitleTop - bodyTopMargin) < 0.01 && abs(widgetTitleBottom - bodyBottomMargin) < 0.01)
+        let footerVerticalFollowsBody = (defaults.object(forKey: Key.footerVerticalFollowsBody) as? Bool)
+            ?? (abs(widgetTop - bodyTopMargin) < 0.01 && abs(widgetBottom - bodyBottomMargin) < 0.01)
 
+        let legacyBars = ReaderPageInfoBars(
+            legacyShowingChapterTitle: legacyGlobals.showChapterTitle,
+            showTime: legacyGlobals.showTime,
+            showBatteryView: legacyGlobals.showBatteryView,
+            showBatteryLabel: legacyGlobals.showBatteryLabel,
+            showChapterProgress: legacyGlobals.showChapterProgress,
+            showBookProgress: legacyGlobals.showBookProgress
+        )
+        var resolvedBars = legacyBars
+        if let data = defaults.data(forKey: Key.pageInfoBars),
+           let stored = try? JSONDecoder().decode(ReaderPageInfoBars.self, from: data) {
+            let normalizedStored = stored.normalized()
+            // 旧键仍是配置导入/备份的写入路径：两者不一致时以旧键为准重建槽位，避免旧入口改动被覆盖
+            if normalizedStored.legacyFlagsMatch(legacyBars) {
+                resolvedBars = normalizedStored
+            }
+        }
         let layout = ReaderLayoutPreferences(
             fontName: defaults.string(forKey: Key.fontName) ?? "",
             fontSize: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.fontSize) as? Double ?? 20, to: ReaderTypographyLimits.fontSize),
@@ -1583,6 +1848,9 @@ final class ReaderPreferencesStore: ObservableObject {
             widgetBottom: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : verticalResolution.widgetBottom) ?? preset.widgetBottom, to: ReaderTypographyLimits.widgetBottom),
             widgetTitleLeft: widgetTitleLeft,
             widgetTitleTop: ReaderTypographyLimits.clampedWidgetOffset((isLegacyPadPreset ? nil : verticalResolution.widgetTitleTop) ?? preset.widgetTitleTop, to: ReaderTypographyLimits.widgetTitleTop),
+            widgetTitleRight: widgetTitleRight,
+            widgetTitleBottom: widgetTitleBottom,
+            widgetTop: widgetTop,
             headIndentCharacters: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.headIndentCharacters) as? Double ?? typography.headIndentCharacters, to: ReaderTypographyLimits.headIndentCharacters),
             fontWeight: ReaderTypographyLimits.clamped(defaults.object(forKey: Key.fontWeight) as? Double ?? typography.fontWeight, to: ReaderTypographyLimits.fontWeight),
             wordSpacing: ReaderTypographyLimits.clampedOneDecimal(defaults.object(forKey: Key.wordSpacing) as? Double ?? typography.wordSpacing, to: ReaderTypographyLimits.wordSpacing),
@@ -1614,7 +1882,10 @@ final class ReaderPreferencesStore: ObservableObject {
             footerFontSize: legacyGlobals.footerFontSize,
             footerFontWeight: legacyGlobals.footerFontWeight,
             headerHorizontalFollowsBody: headerFollowsBody,
-            footerHorizontalFollowsBody: footerFollowsBody
+            footerHorizontalFollowsBody: footerFollowsBody,
+            headerVerticalFollowsBody: headerVerticalFollowsBody,
+            footerVerticalFollowsBody: footerVerticalFollowsBody,
+            pageInfoBars: resolvedBars
         )
         return (layout, !isLegacyPadPreset && verticalResolution.hasDeferredMigration)
     }
@@ -1640,7 +1911,7 @@ final class ReaderPreferencesStore: ObservableObject {
         if preferredNightThemeIndex != latestPreferredNight {
             preferredNightThemeIndex = latestPreferredNight
         }
-        let latestAutoDarkMode = defaults.bool(forKey: Key.autoDarkMode)
+        let latestAutoDarkMode = Self.storedAutoDarkMode(in: defaults)
         if standardAutoDarkMode != latestAutoDarkMode {
             standardAutoDarkMode = latestAutoDarkMode
         }
@@ -2148,6 +2419,8 @@ final class ReaderPreferencesStore: ObservableObject {
         next.widgetTitleTop = preset.widgetTitleTop
         next.headerHorizontalFollowsBody = true
         next.footerHorizontalFollowsBody = true
+        next.headerVerticalFollowsBody = false
+        next.footerVerticalFollowsBody = false
         next.headIndentCharacters = preset.typography.headIndentCharacters
         next.fontWeight = preset.typography.fontWeight
         next.wordSpacing = preset.typography.wordSpacing
@@ -2185,6 +2458,34 @@ final class ReaderPreferencesStore: ObservableObject {
         if !editing { persistLayout() }
     }
 
+    /// 更新页眉 / 页脚模块（整份布局写入，槽位与 6 个兼容布尔键同步持久化）。
+    func setPageInfoModuleEnabled(_ kind: ReaderPageInfoModuleKind, _ isOn: Bool) {
+        var next = layout
+        next.setPageInfoModuleEnabled(kind, isOn)
+        applyPageInfoLayout(next)
+    }
+
+    private func applyPageInfoLayout(_ next: ReaderLayoutPreferences) {
+        guard next != layout else { return }
+        if let isDark = bookAppearanceIsDark {
+            updateBookAppearance(persist: !isAdjustingTypography) { $0[isDark].layout = next }
+            return
+        }
+        standardLayout = next
+        if !isAdjustingTypography {
+            let flags = next.pageInfoBars.legacyFlags
+            defaults.set(flags.showChapterTitle, forKey: Key.showChapterTitle)
+            defaults.set(flags.showTime, forKey: Key.showTime)
+            defaults.set(flags.showBattery, forKey: Key.showBatteryView)
+            defaults.set(flags.showBatteryLevel, forKey: Key.showBatteryLabel)
+            defaults.set(flags.showChapterProgress, forKey: Key.showChapterProgress)
+            defaults.set(flags.showBookProgress, forKey: Key.showBookProgress)
+            if let data = try? JSONEncoder().encode(next.pageInfoBars.normalized()) {
+                defaults.set(data, forKey: Key.pageInfoBars)
+            }
+        }
+    }
+
     private func persistLayout() {
         if let target = activeAppearanceTarget {
             switch target {
@@ -2213,9 +2514,14 @@ final class ReaderPreferencesStore: ObservableObject {
         defaults.set(layout.widgetBottom, forKey: Key.widgetBottom)
         defaults.set(layout.widgetTitleLeft, forKey: Key.widgetTitleLeft)
         defaults.set(layout.widgetTitleTop, forKey: Key.widgetTitleTop)
+        defaults.set(layout.widgetTitleRight, forKey: Key.widgetTitleRight)
+        defaults.set(layout.widgetTitleBottom, forKey: Key.widgetTitleBottom)
+        defaults.set(layout.widgetTop, forKey: Key.widgetTop)
         defaults.set(true, forKey: Key.widgetVerticalMarginsAreRelative)
         defaults.set(layout.headerHorizontalFollowsBody, forKey: Key.headerHorizontalFollowsBody)
         defaults.set(layout.footerHorizontalFollowsBody, forKey: Key.footerHorizontalFollowsBody)
+        defaults.set(layout.headerVerticalFollowsBody, forKey: Key.headerVerticalFollowsBody)
+        defaults.set(layout.footerVerticalFollowsBody, forKey: Key.footerVerticalFollowsBody)
         defaults.set(layout.headIndentCharacters, forKey: Key.headIndentCharacters)
         defaults.set(layout.fontWeight, forKey: Key.fontWeight)
         defaults.set(layout.wordSpacing, forKey: Key.wordSpacing)
@@ -2234,6 +2540,9 @@ final class ReaderPreferencesStore: ObservableObject {
         defaults.set(layout.showTime, forKey: Key.showTime)
         defaults.set(layout.showBatteryView, forKey: Key.showBatteryView)
         defaults.set(layout.showBatteryLabel, forKey: Key.showBatteryLabel)
+        if let pageInfoBarsData = try? JSONEncoder().encode(layout.pageInfoBars.normalized()) {
+            defaults.set(pageInfoBarsData, forKey: Key.pageInfoBars)
+        }
         defaults.set(layout.headerFontSize, forKey: Key.headerFontSize)
         defaults.set(layout.headerFontWeight, forKey: Key.headerFontWeight)
         defaults.set(layout.footerFontSize, forKey: Key.footerFontSize)
@@ -2442,12 +2751,16 @@ final class ReaderPreferencesStore: ObservableObject {
                 ? CGFloat(raw)
                 : CGFloat(ReaderViewportLayout.migratedLegacyWidgetTitleTop(raw, safeAreaTop: safeArea.top))
         }()
+        let resolvedTitleLeft = stored(Key.widgetTitleLeft, preset.widgetTitleLeft)
         let widgets = ReaderPageWidgetInsets(
             left: stored(Key.widgetLeft, preset.widgetLeft),
             right: stored(Key.widgetRight, preset.widgetRight),
             bottom: resolvedWidgetBottom,
-            titleLeft: stored(Key.widgetTitleLeft, preset.widgetTitleLeft),
-            titleTop: resolvedWidgetTitleTop
+            titleLeft: resolvedTitleLeft,
+            titleTop: resolvedWidgetTitleTop,
+            titleRight: stored(Key.widgetTitleRight, resolvedTitleLeft),
+            titleBottom: 0,
+            top: 0
         )
         let visibility = ReaderPageInfoVisibility(
             showChapterTitle: defaults.object(forKey: Key.showChapterTitle) as? Bool ?? true,

@@ -7,9 +7,6 @@
 //
 
 import SwiftUI
-#if canImport(UIKit)
-import UIKit
-#endif
 
 enum ReadingStatsHomePreference {
     static let key = "home.showReadingStatsTab"
@@ -471,33 +468,22 @@ private struct NumericTextTransitionModifier: ViewModifier {
     }
 }
 
+/// 图表取色：全部由当前主题色板派生，随主题与系统深浅一起变化，
+/// 不再混入与主题无关的固定色值。
 private enum ReadingStatsPalette {
-    static var mutedBarColor: Color {
-        #if canImport(UIKit)
-        Color(uiColor: InkPaper.dynamicUI(light: 0xD7C3B3, dark: 0x6B5D52))
-        #else
-        InkPaper.fill
-        #endif
-    }
+    /// 趋势图未选中柱：主题三级墨色。
+    static var mutedBarColor: Color { InkPaper.inkTertiary }
 
+    /// 时间分配类别色：主题强调色领头，其余由主题墨色按透明度形成明度阶，
+    /// 各主题下都融进同一色系，不出现突兀色块。
     static func color(at index: Int) -> Color {
-        #if canImport(UIKit)
         switch index {
         case 0: return InkPaper.accent
-        case 1: return Color(uiColor: InkPaper.dynamicUI(light: 0x5E857B, dark: 0x7BA398))
-        case 2: return Color(uiColor: InkPaper.dynamicUI(light: 0xB58D54, dark: 0xCCA46A))
-        case 3: return Color(uiColor: InkPaper.dynamicUI(light: 0x827E94, dark: 0x9C98AE))
-        default: return Color(uiColor: InkPaper.dynamicUI(light: 0xABA399, dark: 0x7E776F))
+        case 1: return InkPaper.ink.opacity(0.72)
+        case 2: return InkPaper.ink.opacity(0.52)
+        case 3: return InkPaper.ink.opacity(0.34)
+        default: return InkPaper.ink.opacity(0.2)
         }
-        #else
-        switch index {
-        case 0: return InkPaper.accent
-        case 1: return .teal
-        case 2: return .orange
-        case 3: return .indigo
-        default: return .gray
-        }
-        #endif
     }
 }
 

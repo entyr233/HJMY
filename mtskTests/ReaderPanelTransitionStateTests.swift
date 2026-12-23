@@ -5,22 +5,25 @@ import Testing
 
 @Suite("Reader panel transition state")
 struct ReaderPanelTransitionStateTests {
-    @Test @MainActor func settingsReplacesProgressUntilExitCompletes() {
+    @Test @MainActor func progressRowRetractsWithLogicalPanelAndRestoresOnClose() {
         var state = ReaderPanelTransitionState<String>()
-        let initialHeight = state.bottomBarLayout.height
-        #expect(state.bottomBarLayout.showsProgress)
+        let layout = ReaderBottomBarLayout()
+        #expect(!state.retractsProgressRow)
+        #expect(layout.panelAnchorHeight == ReadingChromeStyle.toolbarHeight)
+        #expect(layout.height == layout.toolbarHeight + layout.progressHeight)
 
         for panel in ["settings", "fonts", "settings"] {
             state.applyOpen(panel)
-            #expect(!state.bottomBarLayout.showsProgress)
-            #expect(state.bottomBarLayout.height == ReadingChromeStyle.toolbarHeight)
+            #expect(state.retractsProgressRow)
         }
 
-        state.applyClose()
-        #expect(!state.bottomBarLayout.showsProgress)
+        _ = state.applyClose()
+        // 关闭即恢复展开，不等 rendered 卸载或固定延时清理。
+        #expect(!state.retractsProgressRow)
+        #expect(state.rendered == "settings")
         state.retireRendered()
-        #expect(state.bottomBarLayout.showsProgress)
-        #expect(state.bottomBarLayout.height == initialHeight)
+        #expect(!state.retractsProgressRow)
+        #expect(layout.height == layout.toolbarHeight + layout.progressHeight)
     }
 
     @Test func openSetsAllThreeStates() {
@@ -82,8 +85,12 @@ struct ReaderPanelTransitionStateTests {
     }
 
     @Test func cleanupDelayShrinksWithReduceMotion() {
-        #expect(ReaderPanelTransitionState<String>.cleanupDelayNanoseconds(reduceMotion: false) == 320_000_000)
-        #expect(ReaderPanelTransitionState<String>.cleanupDelayNanoseconds(reduceMotion: true) == 120_000_000)
+        #expect(ReaderPanelTransitionState<String>.cleanupDelayNanoseconds(reduceMotion: false) == 380_000_000)
+        #expect(ReaderPanelTransitionState<String>.cleanupDelayNanoseconds(reduceMotion: true) == 140_000_000)
+        #expect(ReaderPanelTransitionState<String>.cleanupDelayNanoseconds(reduceMotion: false)
+            == ReaderPanelMotion.retirementDelayNanoseconds)
+        #expect(ReaderPanelTransitionState<String>.cleanupDelayNanoseconds(reduceMotion: true)
+            == ReaderPanelMotion.reducedRetirementDelayNanoseconds)
     }
 
     @Test func staleCloseTokenPreservesNewPanelAndNavigationPath() {

@@ -52,10 +52,8 @@ struct HomeDockSettingsView: View {
                     showsStats: true,
                     onSearch: {},
                     importActions: HomeImportActions(
-                        onScanSource: {},
                         onImportDocument: {},
-                        onWiFiTransfer: {},
-                        onManageSources: {}
+                        onWiFiTransfer: {}
                     ),
                     shrunk: .constant(false),
                     availableWidth: 320

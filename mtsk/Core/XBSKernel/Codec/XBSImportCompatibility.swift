@@ -44,7 +44,36 @@ enum XBSImportCompatibility {
             }
             copy[action.rawValue] = config
         }
+        // 香色模型用 stringValue 读 sourceType，导出里可能是数字（2 漫画 / 4 视频）或
+        // image/manga 这类别名；BookSource 解码只收字符串，不归一会导致整条导入失败，
+        // 或入库时被 SourceNormalizer 降级成文本源。
+        if let rawType = object["sourceType"], let canonical = normalizedSourceType(rawType) {
+            copy["sourceType"] = canonical
+        }
         return copy
+    }
+
+    /// 规范串 text/audio/comic/file/video 及已知别名（含 Android 数字串）归一为规范串；
+    /// 未知字符串原样保留，交给校验器提示。
+    static func normalizedSourceType(_ value: Any) -> String? {
+        switch value {
+        case let text as String:
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            switch trimmed.lowercased() {
+            case "text", "0": return BookSourceKind.text.stringValue
+            case "audio", "1": return BookSourceKind.audio.stringValue
+            case "comic", "image", "manga", "picture", "2": return BookSourceKind.comic.stringValue
+            case "file", "3": return BookSourceKind.file.stringValue
+            case "video", "4": return BookSourceKind.video.stringValue
+            default: return trimmed
+            }
+        case let number as NSNumber:
+            guard let intValue = Int(exactly: number.doubleValue) else { return nil }
+            return BookSourceKind(intValue: intValue).stringValue
+        default:
+            return nil
+        }
     }
 
     /// 现有校验器（冻结）对香色源有几处误判，导入器在这里复核，其余错误原样保留：

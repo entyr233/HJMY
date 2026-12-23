@@ -179,47 +179,6 @@ struct CustomTTSEngineConfiguration: Equatable {
     }
 }
 
-enum CustomTTSVoiceListParser {
-    static func parse(data: Data) -> [CustomTTSVoice] {
-        if let strings = try? JSONDecoder().decode([String].self, from: data) {
-            return strings.map { CustomTTSVoice(id: $0, name: $0) }
-        }
-        if let objects = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-            return objects.compactMap(parseObject(_:))
-        }
-        if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            for key in ["voices", "data", "items", "results"] {
-                if let objects = root[key] as? [[String: Any]] {
-                    return objects.compactMap(parseObject(_:))
-                }
-                if let strings = root[key] as? [String] {
-                    return strings.map { CustomTTSVoice(id: $0, name: $0) }
-                }
-            }
-        }
-        return []
-    }
-
-    private static func parseObject(_ object: [String: Any]) -> CustomTTSVoice? {
-        let id = firstString(object, keys: ["id", "voice", "voiceId", "shortName", "name"])
-        let name = firstString(object, keys: ["displayName", "label", "name", "localName"]) ?? id
-        guard let id, !id.isEmpty else { return nil }
-        return CustomTTSVoice(id: id, name: name ?? id)
-    }
-
-    private static func firstString(_ object: [String: Any], keys: [String]) -> String? {
-        for key in keys {
-            if let value = object[key] as? String {
-                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    return trimmed
-                }
-            }
-        }
-        return nil
-    }
-}
-
 private extension String {
     var jsonEscaped: String {
         let data = try? JSONEncoder().encode(self)

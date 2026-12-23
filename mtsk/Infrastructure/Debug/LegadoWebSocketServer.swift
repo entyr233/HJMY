@@ -42,8 +42,6 @@ final class LegadoWebSocketConnection: LegadoWebSocketConnectionProtocol, @unche
     private var isSending = false
     private var cancelAfterFlush = false
     private var readBuffer = Data()
-    private var fragmentOpcode: UInt8?
-    private var fragmentPayload = Data()
     private var didHandshake = false
     private var closed = false
     private var didNotifyClosed = false

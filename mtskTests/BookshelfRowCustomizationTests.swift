@@ -81,6 +81,9 @@ final class BookshelfRowCustomizationTests: XCTestCase {
         XCTAssertTrue(config.style(for: .title).isBold)
         XCTAssertEqual(config.style(for: .title).color, .primary)
         XCTAssertEqual(config.style(for: .percentage).color, .accent)
+        XCTAssertFalse(config.style(for: .percentage).isBold)
+        XCTAssertEqual(config.style(for: .percentage).weightDelta, 0)
+        XCTAssertEqual(config.style(for: .percentage).resolvedWeightValue, 0)
         XCTAssertEqual(config.style(for: .percentage).percentageFractionDigits, 1)
         XCTAssertEqual(config.style(for: .readingPosition).showsPrefix, true)
         XCTAssertEqual(config.style(for: .readingPosition).fontSize, 13)
@@ -523,6 +526,8 @@ final class BookshelfRowCustomizationTests: XCTestCase {
         XCTAssertEqual(config.style(for: .author).weightDelta, 3)
         XCTAssertTrue(config.style(for: .author).isItalic)
         XCTAssertEqual(config.style(for: .percentage).percentageFractionDigits, 2)
+        XCTAssertFalse(config.style(for: .percentage).isBold, "旧版布局的阅读进度字重同样迁移为常规")
+        XCTAssertEqual(config.style(for: .percentage).weightDelta, 0)
         XCTAssertEqual(config.style(for: .title).fontSize, 17, "未迁移的字段采用新版默认样式")
     }
 
@@ -585,6 +590,55 @@ final class BookshelfRowCustomizationTests: XCTestCase {
         XCTAssertEqual(ShelfFieldStyle(isBold: true, weightDelta: 0).resolvedWeightValue, 2)
         XCTAssertEqual(ShelfFieldStyle(isBold: true, weightDelta: 1).resolvedWeightValue, 3)
         XCTAssertEqual(ShelfFieldStyle(isBold: false, weightDelta: -2).resolvedWeightValue, -2)
+    }
+
+    func testVersion2LibraryMigratesProgressWeightToRegular() throws {
+        var config = BookshelfRowCustomizationConfiguration()
+        config.setStyle(ShelfFieldStyle(fontSize: 16, fontName: "STSong", isBold: true, weightDelta: 1,
+                                        isItalic: true, color: .accent, showsPrefix: true,
+                                        percentageFractionDigits: 2),
+                        for: .percentage)
+        var savedConfig = config
+        savedConfig.setStyle(ShelfFieldStyle(fontSize: 12, isBold: true, color: .primary), for: .percentage)
+        let stored = ShelfLayoutLibrary(current: config,
+                                        saved: [ShelfLayoutEntry(name: "旧样式", configuration: savedConfig)])
+        let raw = try XCTUnwrap(BookshelfRowCustomizationStore.encode(stored))
+        // 模拟 v3 之前写入本机的记录。
+        let legacyV2 = try mutateJSONObject(raw) { $0["version"] = 2 }
+        let decoded = try XCTUnwrap(BookshelfRowCustomizationStore.decode(legacyV2))
+        XCTAssertEqual(decoded.version, ShelfLayoutLibrary.currentVersion)
+        XCTAssertEqual(decoded.saved.count, 1)
+        let savedStyle = decoded.saved[0].configuration.style(for: .percentage)
+        for style in [decoded.current.style(for: .percentage), savedStyle] {
+            XCTAssertFalse(style.isBold)
+            XCTAssertEqual(style.weightDelta, 0)
+            XCTAssertEqual(style.resolvedWeightValue, 0)
+        }
+        let current = decoded.current.style(for: .percentage)
+        XCTAssertEqual(current.fontSize, 16)
+        XCTAssertEqual(current.fontName, "STSong")
+        XCTAssertTrue(current.isItalic)
+        XCTAssertEqual(current.color, .accent)
+        XCTAssertEqual(current.percentageFractionDigits, 2)
+        XCTAssertEqual(savedStyle.fontSize, 12)
+        XCTAssertEqual(savedStyle.color, .primary)
+        XCTAssertTrue(decoded.current.style(for: .title).isBold, "迁移不影响其他字段")
+        XCTAssertTrue(decoded.saved[0].configuration.style(for: .title).isBold)
+    }
+
+    func testCurrentVersionKeepsCustomProgressWeightAndAcceptsV2Import() throws {
+        var config = BookshelfRowCustomizationConfiguration()
+        config.setStyle(ShelfFieldStyle(fontSize: 14, isBold: true, weightDelta: 1, color: .accent),
+                        for: .percentage)
+        let raw = try XCTUnwrap(BookshelfRowCustomizationStore.encode(ShelfLayoutLibrary(current: config)))
+        let decoded = try XCTUnwrap(BookshelfRowCustomizationStore.decode(raw))
+        XCTAssertEqual(decoded.current.style(for: .percentage).resolvedWeightValue, 3,
+                       "迁移只执行一次，之后用户仍可自定义字重")
+        let legacyV2 = try mutateJSONObject(raw) { $0["version"] = 2 }
+        XCTAssertTrue(BookshelfRowCustomizationStore.isValidImportRecord(legacyV2),
+                      "旧版 v2 导出仍可导入")
+        let wrongStructuredVersion = try mutateJSONObject(raw) { $0["version"] = 1 }
+        XCTAssertFalse(BookshelfRowCustomizationStore.isValidImportRecord(wrongStructuredVersion))
     }
 
     // MARK: - 配置导入校验
@@ -798,6 +852,65 @@ final class BookshelfRowCustomizationTests: XCTestCase {
         XCTAssertEqual(compactTitle.frame.minY, ShelfRowLayoutEngine.topContentInset, accuracy: 0.01)
     }
 
+    func testAllPreviewSamplesUseUniformFieldHeightInEveryPreset() {
+        for preset in ShelfLayoutPreset.allCases {
+            var config = BookshelfRowCustomizationConfiguration()
+            config.lines = preset.lines
+            for sample in ShelfPreviewSample.allCases {
+                let result = layout(config, values: sample.values)
+                let ownHeights = result.blocks.map { fakeMeasure($0.field, $0.text, $0.style).height }
+                let expected = ownHeights.max() ?? 0
+                XCTAssertEqual(result.blocks.count, ownHeights.count)
+                for block in result.blocks {
+                    XCTAssertEqual(block.frame.height, expected, accuracy: 0.01,
+                                   "\(sample.title) / \(preset.title) 的「\(block.field.title)」应与整行字段等高")
+                }
+                if let top = result.blocks.map(\.frame.minY).min() {
+                    XCTAssertEqual(top, ShelfRowLayoutEngine.topContentInset, accuracy: 0.01)
+                }
+                assertNoOverlap(result)
+            }
+        }
+    }
+
+    func testLocalPDFUsesSameFieldHeightInAllDefaultPresets() {
+        let values = ShelfPreviewSample.pdf.values
+        var heights: [CGFloat] = []
+        for preset in ShelfLayoutPreset.allCases {
+            var config = BookshelfRowCustomizationConfiguration()
+            config.lines = preset.lines
+            let result = layout(config, values: values)
+            XCTAssertEqual(Set(result.blocks.map(\.field)), [.title, .percentage, .readingPosition])
+            heights.append(contentsOf: result.blocks.map(\.frame.height))
+        }
+        XCTAssertFalse(heights.isEmpty)
+        // 书名（17pt）是本地 PDF 可见字段中最高的一个，三个默认样式都应统一到同一字段高度。
+        let expected = fakeMeasure(.title, values.title, ShelfCustomField.title.defaultStyle).height
+        for height in heights {
+            XCTAssertEqual(height, expected, accuracy: 0.01)
+        }
+    }
+
+    func testUpdatesPresetGrowsRowToFitUniformFieldHeight() {
+        var config = BookshelfRowCustomizationConfiguration()
+        config.lines = ShelfLayoutPreset.updates.lines
+        let result = layout(config)
+        let fieldHeight = fakeMeasure(.title, sampleValues.title, config.style(for: .title)).height
+        XCTAssertEqual(fieldHeight, 21)
+        XCTAssertEqual(result.blocks.count, 6)
+        XCTAssertTrue(result.blocks.allSatisfy { abs($0.frame.height - fieldHeight) < 0.01 })
+        XCTAssertEqual(result.infoHeight,
+                       ShelfRowLayoutEngine.topContentInset + fieldHeight * 4 + 3 * 3, accuracy: 0.01)
+        XCTAssertEqual(result.infoHeight, 96)
+        XCTAssertEqual(result.rowHeight, result.infoHeight + 24)
+        assertNoOverlap(result)
+        // 日常三行仍落在 84pt 字段区内，行高不变。
+        config.lines = ShelfLayoutPreset.daily.lines
+        let daily = layout(config)
+        XCTAssertEqual(daily.infoHeight, 84)
+        XCTAssertTrue(daily.blocks.allSatisfy { abs($0.frame.height - fieldHeight) < 0.01 })
+    }
+
     @MainActor
     func testEditingDraftAutosavesWithoutChangingAppliedLibraryUntilApply() throws {
         let suiteName = "bookshelf.customization.draft.\(UUID().uuidString)"
@@ -873,5 +986,176 @@ final class BookshelfRowCustomizationTests: XCTestCase {
         XCTAssertEqual(reopened.library.saved.map(\.name), ["A"])
         XCTAssertEqual(reopened.library.saved.first?.configuration.lines, ShelfLayoutPreset.compact.lines)
         XCTAssertEqual(reopened.editingLibrary().saved.map(\.name), ["A"])
+    }
+
+    // MARK: - 书封模式
+
+    func testCoverDefaultsAndPresets() {
+        let config = BookshelfRowCustomizationConfiguration(mode: .cover)
+        XCTAssertEqual(config.lines, [ShelfLine([.title]), ShelfLine([.readingPosition])])
+        XCTAssertEqual(config.lineSpacing, 2)
+        XCTAssertEqual(config.booksPerRow, 3)
+        XCTAssertEqual(config.style(for: .title).fontSize, 14)
+        XCTAssertTrue(config.style(for: .title).isBold)
+        XCTAssertEqual(config.style(for: .title).maxLines, 1)
+        XCTAssertEqual(config.style(for: .title).align, .left)
+        XCTAssertEqual(config.style(for: .readingPosition).showsPrefix, false)
+        XCTAssertEqual(config.style(for: .percentage).showsPrefix, false)
+        XCTAssertEqual(config.style(for: .unreadCount).color, .secondary)
+        XCTAssertEqual(config.style(for: .updateStatus).color, .accent)
+        // 列表默认保持不变
+        let list = BookshelfRowCustomizationConfiguration()
+        XCTAssertEqual(list.style(for: .title).fontSize, 17)
+        XCTAssertEqual(list.style(for: .unreadCount).color, .accent)
+        // 预设顺序：作者 / 读到 / 进度 / 追更
+        XCTAssertEqual(ShelfCoverLayoutPreset.allCases.map(\.title), ["作者", "读到", "进度", "追更"])
+        XCTAssertEqual(ShelfCoverLayoutPreset.author.lines, [ShelfLine([.title]), ShelfLine([.author])])
+        XCTAssertEqual(ShelfCoverLayoutPreset.progress.lines, [ShelfLine([.title]), ShelfLine([.percentage])])
+        XCTAssertEqual(ShelfCoverLayoutPreset.updates.lines,
+                       [ShelfLine([.title]), ShelfLine([.unreadCount]), ShelfLine([.latestChapter])])
+        XCTAssertEqual(ShelfLayoutLibrary(mode: .cover).current, config)
+    }
+
+    func testPercentagePrefixOnlyWhenEnabledAndNotFinished() {
+        let values = sampleValues
+        var style = ShelfFieldStyle(fontSize: 11, showsPrefix: false)
+        XCTAssertEqual(values.text(for: .percentage, style: style), "36.4%")
+        style.showsPrefix = true
+        XCTAssertEqual(values.text(for: .percentage, style: style), "读到 36.4%")
+        let finished = ShelfCustomRowValues(title: "书", percentage: 1)
+        XCTAssertEqual(finished.text(for: .percentage, style: style), "已读完")
+        style.percentageFractionDigits = 0
+        XCTAssertEqual(values.text(for: .percentage, style: style), "读到 36%")
+    }
+
+    private func coverLayout(_ config: BookshelfRowCustomizationConfiguration, width: CGFloat,
+                             values: ShelfCustomRowValues? = nil,
+                             scale: CGFloat = 1) -> ShelfRowLayoutResult {
+        let options = ShelfTextLayoutOptions.cover(scale: scale)
+        return ShelfRowLayoutEngine.layout(
+            configuration: config, values: values ?? sampleValues, canvasWidth: width,
+            options: options, measureHeight: { field, text, style, maxWidth in
+                let single = self.fakeMeasure(field, text, style)
+                guard style.maxLines > 1 else { return single.height }
+                let lines = max(1, min(style.maxLines, Int(ceil(single.width / max(1, maxWidth)))))
+                return single.height * CGFloat(lines)
+            }, measure: fakeMeasure
+        )
+    }
+
+    func testCoverLayoutSupportsPerFieldAlignment() {
+        var config = BookshelfRowCustomizationConfiguration(mode: .cover)
+        var titleStyle = config.style(for: .title)
+        titleStyle.align = .center
+        config.setStyle(titleStyle, for: .title)
+        var readStyle = config.style(for: .readingPosition)
+        readStyle.align = .right
+        config.setStyle(readStyle, for: .readingPosition)
+        let result = coverLayout(config, width: 100)
+        XCTAssertEqual(result.blocks.count, 2)
+        let title = block(.title, in: result)!
+        let read = block(.readingPosition, in: result)!
+        XCTAssertEqual(title.alignment, .center)
+        XCTAssertEqual(title.frame.minX, 0, accuracy: 0.01)
+        XCTAssertEqual(title.frame.width, 100, accuracy: 0.01)
+        XCTAssertEqual(read.alignment, .right)
+        XCTAssertEqual(read.frame.width, 100, accuracy: 0.01)
+        XCTAssertLessThan(result.infoHeight, ShelfRowLayoutResult.baseInfoHeight)
+
+        // 同一行多个字段有剩余空间：靠左在左、靠右在右
+        var mixed = BookshelfRowCustomizationConfiguration(mode: .cover)
+        mixed.lines = [ShelfLine([.author, .percentage])]
+        var pct = mixed.style(for: .percentage)
+        pct.align = .right
+        mixed.setStyle(pct, for: .percentage)
+        let mixedResult = coverLayout(mixed, width: 282)
+        let author = block(.author, in: mixedResult)!
+        let percentage = block(.percentage, in: mixedResult)!
+        XCTAssertEqual(author.frame.minX, 0, accuracy: 0.01)
+        XCTAssertEqual(percentage.frame.maxX, 282, accuracy: 0.01)
+        XCTAssertEqual(mixedResult.separators.count, 0)
+        XCTAssertFalse(mixedResult.isExpanded)
+    }
+
+    func testCoverLayoutNeverExpandsEvenWithManyFields() {
+        var config = BookshelfRowCustomizationConfiguration(mode: .cover)
+        config.lines = [ShelfLine(ShelfCustomField.allCases)]
+        let result = coverLayout(config, width: 60)
+        XCTAssertFalse(result.isExpanded)
+        XCTAssertEqual(result.infoWidth, 60, accuracy: 0.01)
+        XCTAssertEqual(result.blocks.count, ShelfCustomField.allCases.count)
+        for item in result.blocks {
+            XCTAssertGreaterThanOrEqual(item.frame.minX, -0.01)
+            XCTAssertLessThanOrEqual(item.frame.maxX, 60.01)
+        }
+    }
+
+    func testCoverScaleKeepsTextLegibleAtFourAndFivePerRow() {
+        // 相对 3 列基准，下限 0.90、上限 1.75：4–5 本/行时字号不再继续缩小
+        XCTAssertEqual(ShelfCoverTextMetrics.scale(itemWidth: 59, referenceWidth: 109), 0.9, accuracy: 0.0001)
+        XCTAssertEqual(ShelfCoverTextMetrics.scale(itemWidth: 78, referenceWidth: 109), 0.9, accuracy: 0.0001)
+        XCTAssertEqual(ShelfCoverTextMetrics.scale(itemWidth: 109, referenceWidth: 109), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(ShelfCoverTextMetrics.scale(itemWidth: 173, referenceWidth: 109), 173.0 / 109.0, accuracy: 0.001)
+        XCTAssertEqual(ShelfCoverTextMetrics.scale(itemWidth: 361, referenceWidth: 109), 1.75, accuracy: 0.0001)
+
+        let config = BookshelfRowCustomizationConfiguration(mode: .cover)
+        let result = coverLayout(config, width: 59, scale: 0.9)
+        let title = block(.title, in: result)!
+        XCTAssertEqual(title.style.fontSize, 13, "14pt × 0.9 四舍五入为 13pt")
+        XCTAssertEqual(result.blocks.first(where: { $0.field == .readingPosition })?.style.fontSize, 10,
+                       "11pt × 0.9 四舍五入为 10pt")
+    }
+
+    func testCoverStyleMaxLinesAndAlignmentDecodeDefaults() throws {
+        var config = BookshelfRowCustomizationConfiguration(mode: .cover)
+        var style = config.style(for: .title)
+        style.align = .center
+        style.maxLines = 2
+        config.setStyle(style, for: .title)
+        config.booksPerRow = 5
+        let raw = try XCTUnwrap(BookshelfRowCustomizationStore.encode(ShelfLayoutLibrary(current: config)))
+        XCTAssertTrue(BookshelfRowCustomizationStore.isValidImportRecord(raw))
+        let decoded = try XCTUnwrap(BookshelfRowCustomizationStore.decode(raw))
+        XCTAssertEqual(decoded.current.style(for: .title).align, .center)
+        XCTAssertEqual(decoded.current.style(for: .title).maxLines, 2)
+        XCTAssertEqual(decoded.current.booksPerRow, 5)
+
+        // 越界值在严格校验中被拒绝
+        let badBooksPerRow = try mutateJSONObject(raw) { root in
+            var current = try XCTUnwrap(root["current"] as? [String: Any])
+            current["booksPerRow"] = 6
+            root["current"] = current
+        }
+        XCTAssertFalse(BookshelfRowCustomizationStore.isValidImportRecord(badBooksPerRow))
+        let badAlign = try mutateV2Current(raw) { current in
+            var styles = try XCTUnwrap(current["styles"] as? [[String: Any]])
+            styles[0]["align"] = "justify"
+            current["styles"] = styles
+        }
+        XCTAssertFalse(BookshelfRowCustomizationStore.isValidImportRecord(badAlign))
+        let badMaxLines = try mutateV2Current(raw) { current in
+            var styles = try XCTUnwrap(current["styles"] as? [[String: Any]])
+            styles[0]["maxLines"] = 4
+            current["styles"] = styles
+        }
+        XCTAssertFalse(BookshelfRowCustomizationStore.isValidImportRecord(badMaxLines))
+    }
+
+    func testVersion3RecordMigratesPercentagePrefixOff() throws {
+        var config = BookshelfRowCustomizationConfiguration()
+        var pct = config.style(for: .percentage)
+        pct.showsPrefix = true
+        config.setStyle(pct, for: .percentage)
+        config.booksPerRow = 4
+        let raw = try XCTUnwrap(BookshelfRowCustomizationStore.encode(ShelfLayoutLibrary(current: config)))
+        let legacyV3 = try mutateJSONObject(raw) { $0["version"] = 3 }
+        XCTAssertTrue(BookshelfRowCustomizationStore.isValidImportRecord(legacyV3))
+        let decoded = try XCTUnwrap(BookshelfRowCustomizationStore.decode(legacyV3))
+        XCTAssertEqual(decoded.current.style(for: .percentage).showsPrefix, false)
+        XCTAssertEqual(decoded.current.style(for: .title).align, .left)
+        XCTAssertEqual(decoded.current.booksPerRow, 4)
+        // v4 记录保留用户主动开启的前缀
+        let v4 = try XCTUnwrap(BookshelfRowCustomizationStore.decode(raw))
+        XCTAssertEqual(v4.current.style(for: .percentage).showsPrefix, true)
     }
 }

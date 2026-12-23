@@ -274,7 +274,6 @@ final class SourceDetailViewModel: ObservableObject {
 }
 
 typealias SourceDiscoverMode = DiscoverMode
-typealias SourceDiscoverFilterGroup = DiscoverFilterGroup
 typealias SourceDiscoverFilterEntry = DiscoverFilterEntry
 
 /// 过滤书源运行器产生的内部技术调试字段（如 `page=1`、`items=xx`、`nodes=` 等），

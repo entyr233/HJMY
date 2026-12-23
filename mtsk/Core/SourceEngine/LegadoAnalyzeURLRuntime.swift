@@ -1498,11 +1498,6 @@ struct LegadoAnalyzeURLRuntime {
         return LegadoParamEncoder.encode(fieldsText, charset: charset, isQuery: true)
     }
 
-    // 保留旧方法供非书源请求使用（兼容性）
-    private func percentEncoded(_ params: [String: String], charset: String?) -> String {
-        return encodeFormParams(params, charset: charset)
-    }
-
     private func percentEncodeComponent(_ value: String, charset: String?) -> String {
         let encoding = stringEncoding(for: charset) ?? .utf8
         guard let data = value.data(using: encoding) else {

@@ -11,7 +11,7 @@ struct SourceDetailLoader: View {
     var body: some View {
         Group {
             if let model {
-                SourceDetailView(viewModel: model)
+                SourceDetailView(viewModel: model, library: library)
             } else if let message {
                 Text(message).foregroundStyle(.secondary).padding()
             } else {

@@ -237,7 +237,11 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
     var headerFontWeight: Double
     var widgetTitleTop: Double
     var widgetTitleLeft: Double
+    var widgetTitleRight: Double
+    var widgetTitleBottom: Double
+    var widgetTop: Double
     var headerHorizontalFollowsBody: Bool
+    var headerVerticalFollowsBody: Bool
 
     var showChapterProgress: Bool
     var showBookProgress: Bool
@@ -250,6 +254,9 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
     var widgetLeft: Double
     var widgetRight: Double
     var footerHorizontalFollowsBody: Bool
+    var footerVerticalFollowsBody: Bool
+    /// 页眉 / 页脚四槽位模块配置；旧快照无此字段时由上面 6 个开关迁移。
+    var pageInfoBars: ReaderPageInfoBars
 
     init(
         fontSize: Double = 20,
@@ -264,7 +271,7 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         bottomMargin: Double = 0,
         typesetStyleRaw: Int = ReaderTypesetStyle.classic.rawValue,
         titleFontSizeOffset: Double = 1,
-        titleFontWeight: Double = 3,
+        titleFontWeight: Double = 5,
         titleLineSpacing: Double = 10,
         titleTopSpacing: Double = ReaderTypographyLimits.defaultTitleTopSpacing,
         titleBottomSpacing: Double = ReaderTypographyLimits.defaultTitleBottomSpacing,
@@ -274,19 +281,25 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         headerFontSize: Double = 12,
         headerFontWeight: Double = 0,
         widgetTitleTop: Double = 0,
-        widgetTitleLeft: Double = 20,
+        widgetTitleLeft: Double = 0,
+        widgetTitleRight: Double? = nil,
+        widgetTitleBottom: Double = 0,
+        widgetTop: Double = 0,
         headerHorizontalFollowsBody: Bool = true,
+        headerVerticalFollowsBody: Bool = false,
         showChapterProgress: Bool = true,
-        showBookProgress: Bool = false,
+        showBookProgress: Bool = true,
         showTime: Bool = false,
         showBatteryView: Bool = false,
         showBatteryLabel: Bool = false,
         footerFontSize: Double = ReaderPageFooterStyle.defaultFontSize,
         footerFontWeight: Double = ReaderPageFooterStyle.defaultFontWeight,
         widgetBottom: Double = 0,
-        widgetLeft: Double = 20,
-        widgetRight: Double = 20,
-        footerHorizontalFollowsBody: Bool = true
+        widgetLeft: Double = 0,
+        widgetRight: Double = 0,
+        footerHorizontalFollowsBody: Bool = true,
+        footerVerticalFollowsBody: Bool = false,
+        pageInfoBars: ReaderPageInfoBars? = nil
     ) {
         self.fontSize = fontSize
         self.fontWeight = fontWeight
@@ -311,7 +324,11 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         self.headerFontWeight = headerFontWeight
         self.widgetTitleTop = widgetTitleTop
         self.widgetTitleLeft = widgetTitleLeft
+        self.widgetTitleRight = widgetTitleRight ?? widgetTitleLeft
+        self.widgetTitleBottom = widgetTitleBottom
+        self.widgetTop = widgetTop
         self.headerHorizontalFollowsBody = headerHorizontalFollowsBody
+        self.headerVerticalFollowsBody = headerVerticalFollowsBody
         self.showChapterProgress = showChapterProgress
         self.showBookProgress = showBookProgress
         self.showTime = showTime
@@ -323,6 +340,25 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         self.widgetLeft = widgetLeft
         self.widgetRight = widgetRight
         self.footerHorizontalFollowsBody = footerHorizontalFollowsBody
+        self.footerVerticalFollowsBody = footerVerticalFollowsBody
+        let resolvedBars = (pageInfoBars ?? ReaderPageInfoBars(
+            legacyShowingChapterTitle: showChapterTitle,
+            showTime: showTime,
+            showBatteryView: showBatteryView,
+            showBatteryLabel: showBatteryLabel,
+            showChapterProgress: showChapterProgress,
+            showBookProgress: showBookProgress
+        )).normalized()
+        self.pageInfoBars = resolvedBars
+        if pageInfoBars != nil {
+            let flags = resolvedBars.legacyFlags
+            self.showChapterTitle = flags.showChapterTitle
+            self.showTime = flags.showTime
+            self.showBatteryView = flags.showBattery
+            self.showBatteryLabel = flags.showBatteryLevel
+            self.showChapterProgress = flags.showChapterProgress
+            self.showBookProgress = flags.showBookProgress
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -349,7 +385,11 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         case headerFontWeight
         case widgetTitleTop
         case widgetTitleLeft
+        case widgetTitleRight
+        case widgetTitleBottom
+        case widgetTop
         case headerHorizontalFollowsBody
+        case headerVerticalFollowsBody
         case showChapterProgress
         case showBookProgress
         case showTime
@@ -361,6 +401,8 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         case widgetLeft
         case widgetRight
         case footerHorizontalFollowsBody
+        case footerVerticalFollowsBody
+        case pageInfoBars
     }
 
     private enum LegacyCodingKeys: String, CodingKey {
@@ -400,7 +442,12 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         headerFontWeight = try container.decode(Double.self, forKey: .headerFontWeight)
         widgetTitleTop = try container.decode(Double.self, forKey: .widgetTitleTop)
         widgetTitleLeft = try container.decode(Double.self, forKey: .widgetTitleLeft)
-        headerHorizontalFollowsBody = try container.decode(Bool.self, forKey: .headerHorizontalFollowsBody)
+        widgetTitleRight = try container.decodeIfPresent(Double.self, forKey: .widgetTitleRight) ?? widgetTitleLeft
+        widgetTitleBottom = try container.decodeIfPresent(Double.self, forKey: .widgetTitleBottom) ?? 0
+        widgetTop = try container.decodeIfPresent(Double.self, forKey: .widgetTop) ?? 0
+        headerHorizontalFollowsBody = try container.decodeIfPresent(Bool.self, forKey: .headerHorizontalFollowsBody) ?? true
+        headerVerticalFollowsBody = try container.decodeIfPresent(Bool.self, forKey: .headerVerticalFollowsBody)
+            ?? (abs(widgetTitleTop - topMargin) < 0.01 && abs(widgetTitleBottom - bottomMargin) < 0.01)
         showChapterProgress = try container.decode(Bool.self, forKey: .showChapterProgress)
         showBookProgress = try container.decode(Bool.self, forKey: .showBookProgress)
         showTime = try container.decode(Bool.self, forKey: .showTime)
@@ -411,7 +458,28 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         widgetBottom = try container.decode(Double.self, forKey: .widgetBottom)
         widgetLeft = try container.decode(Double.self, forKey: .widgetLeft)
         widgetRight = try container.decode(Double.self, forKey: .widgetRight)
-        footerHorizontalFollowsBody = try container.decode(Bool.self, forKey: .footerHorizontalFollowsBody)
+        footerHorizontalFollowsBody = try container.decodeIfPresent(Bool.self, forKey: .footerHorizontalFollowsBody) ?? true
+        footerVerticalFollowsBody = try container.decodeIfPresent(Bool.self, forKey: .footerVerticalFollowsBody)
+            ?? (abs(widgetTop - topMargin) < 0.01 && abs(widgetBottom - bottomMargin) < 0.01)
+        if let decodedBars = try? container.decodeIfPresent(ReaderPageInfoBars.self, forKey: .pageInfoBars) {
+            pageInfoBars = decodedBars.normalized()
+        } else {
+            pageInfoBars = ReaderPageInfoBars(
+                legacyShowingChapterTitle: showChapterTitle,
+                showTime: showTime,
+                showBatteryView: showBatteryView,
+                showBatteryLabel: showBatteryLabel,
+                showChapterProgress: showChapterProgress,
+                showBookProgress: showBookProgress
+            )
+        }
+        let pageInfoFlags = pageInfoBars.legacyFlags
+        showChapterTitle = pageInfoFlags.showChapterTitle
+        showTime = pageInfoFlags.showTime
+        showBatteryView = pageInfoFlags.showBattery
+        showBatteryLabel = pageInfoFlags.showBatteryLevel
+        showChapterProgress = pageInfoFlags.showChapterProgress
+        showBookProgress = pageInfoFlags.showBookProgress
     }
 
     func encode(to encoder: Encoder) throws {
@@ -441,7 +509,11 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         try container.encode(headerFontWeight, forKey: .headerFontWeight)
         try container.encode(widgetTitleTop, forKey: .widgetTitleTop)
         try container.encode(widgetTitleLeft, forKey: .widgetTitleLeft)
+        try container.encode(widgetTitleRight, forKey: .widgetTitleRight)
+        try container.encode(widgetTitleBottom, forKey: .widgetTitleBottom)
+        try container.encode(widgetTop, forKey: .widgetTop)
         try container.encode(headerHorizontalFollowsBody, forKey: .headerHorizontalFollowsBody)
+        try container.encode(headerVerticalFollowsBody, forKey: .headerVerticalFollowsBody)
         try container.encode(showChapterProgress, forKey: .showChapterProgress)
         try container.encode(showBookProgress, forKey: .showBookProgress)
         try container.encode(showTime, forKey: .showTime)
@@ -453,6 +525,8 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         try container.encode(widgetLeft, forKey: .widgetLeft)
         try container.encode(widgetRight, forKey: .widgetRight)
         try container.encode(footerHorizontalFollowsBody, forKey: .footerHorizontalFollowsBody)
+        try container.encode(footerVerticalFollowsBody, forKey: .footerVerticalFollowsBody)
+        try container.encode(pageInfoBars, forKey: .pageInfoBars)
     }
 
     init(from layout: ReaderLayoutPreferences) {
@@ -480,7 +554,11 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
             headerFontWeight: layout.headerFontWeight,
             widgetTitleTop: layout.widgetTitleTop,
             widgetTitleLeft: layout.widgetTitleLeft,
+            widgetTitleRight: layout.widgetTitleRight,
+            widgetTitleBottom: layout.widgetTitleBottom,
+            widgetTop: layout.widgetTop,
             headerHorizontalFollowsBody: layout.headerHorizontalFollowsBody,
+            headerVerticalFollowsBody: layout.headerVerticalFollowsBody,
             showChapterProgress: layout.showChapterProgress,
             showBookProgress: layout.showBookProgress,
             showTime: layout.showTime,
@@ -491,7 +569,9 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
             widgetBottom: layout.widgetBottom,
             widgetLeft: layout.widgetLeft,
             widgetRight: layout.widgetRight,
-            footerHorizontalFollowsBody: layout.footerHorizontalFollowsBody
+            footerHorizontalFollowsBody: layout.footerHorizontalFollowsBody,
+            footerVerticalFollowsBody: layout.footerVerticalFollowsBody,
+            pageInfoBars: layout.pageInfoBars
         )
     }
 
@@ -522,7 +602,7 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
             widgetTitleLeft: preset.widgetTitleLeft,
             headerHorizontalFollowsBody: true,
             showChapterProgress: true,
-            showBookProgress: false,
+            showBookProgress: true,
             showTime: false,
             showBatteryView: false,
             showBatteryLabel: false,
@@ -543,7 +623,9 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
     }
 
     func validated() -> ReaderLayoutSnapshot {
-        ReaderLayoutSnapshot(
+        let bars = pageInfoBars.normalized()
+        let flags = bars.legacyFlags
+        return ReaderLayoutSnapshot(
             fontSize: ReaderTypographyLimits.clampedInteger(fontSize, to: ReaderTypographyLimits.fontSize),
             fontWeight: ReaderTypographyLimits.clampedInteger(fontWeight, to: ReaderTypographyLimits.fontWeight),
             lineSpacing: ReaderTypographyLimits.clampedInteger(lineSpacing, to: ReaderTypographyLimits.lineSpacing),
@@ -562,23 +644,29 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
             titleBottomSpacing: ReaderTypographyLimits.clampedInteger(titleBottomSpacing, to: ReaderTypographyLimits.titleSpacingInput),
             titleWordSpacing: ReaderTypographyLimits.clampedOneDecimal(titleWordSpacing, to: ReaderTypographyLimits.wordSpacing),
             titleAlignmentRaw: min(max(titleAlignmentRaw, 0), 2),
-            showChapterTitle: showChapterTitle,
+            showChapterTitle: flags.showChapterTitle,
             headerFontSize: ReaderTypographyLimits.clampedInteger(headerFontSize, to: ReaderTypographyLimits.headerFontSize),
             headerFontWeight: ReaderTypographyLimits.clampedInteger(headerFontWeight, to: ReaderTypographyLimits.headerFontWeight),
             widgetTitleTop: ReaderTypographyLimits.clampedWidgetOffsetInteger(widgetTitleTop, to: ReaderTypographyLimits.widgetTitleTop),
             widgetTitleLeft: ReaderTypographyLimits.clampedInteger(widgetTitleLeft, to: ReaderTypographyLimits.widgetHorizontal),
+            widgetTitleRight: ReaderTypographyLimits.clampedInteger(widgetTitleRight, to: ReaderTypographyLimits.widgetHorizontal),
+            widgetTitleBottom: ReaderTypographyLimits.clampedInteger(widgetTitleBottom, to: ReaderTypographyLimits.widgetVerticalSpacing),
+            widgetTop: ReaderTypographyLimits.clampedInteger(widgetTop, to: ReaderTypographyLimits.widgetVerticalSpacing),
             headerHorizontalFollowsBody: headerHorizontalFollowsBody,
-            showChapterProgress: showChapterProgress,
-            showBookProgress: showBookProgress,
-            showTime: showTime,
-            showBatteryView: showBatteryView,
-            showBatteryLabel: showBatteryLabel,
+            headerVerticalFollowsBody: headerVerticalFollowsBody,
+            showChapterProgress: flags.showChapterProgress,
+            showBookProgress: flags.showBookProgress,
+            showTime: flags.showTime,
+            showBatteryView: flags.showBattery,
+            showBatteryLabel: flags.showBatteryLevel,
             footerFontSize: ReaderTypographyLimits.clampedInteger(footerFontSize, to: ReaderTypographyLimits.footerFontSize),
             footerFontWeight: ReaderTypographyLimits.clampedInteger(footerFontWeight, to: ReaderTypographyLimits.footerFontWeight),
             widgetBottom: ReaderTypographyLimits.clampedWidgetOffsetInteger(widgetBottom, to: ReaderTypographyLimits.widgetBottom),
             widgetLeft: ReaderTypographyLimits.clampedInteger(widgetLeft, to: ReaderTypographyLimits.widgetHorizontal),
             widgetRight: ReaderTypographyLimits.clampedInteger(widgetRight, to: ReaderTypographyLimits.widgetHorizontal),
-            footerHorizontalFollowsBody: footerHorizontalFollowsBody
+            footerHorizontalFollowsBody: footerHorizontalFollowsBody,
+            footerVerticalFollowsBody: footerVerticalFollowsBody,
+            pageInfoBars: bars
         )
     }
 
@@ -617,6 +705,9 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
         try checkRange(headerFontWeight, ReaderTypographyLimits.headerFontWeight, "页眉字重")
         try checkRange(widgetTitleTop, ReaderTypographyLimits.widgetTitleTop, "页眉上边距")
         try checkRange(widgetTitleLeft, ReaderTypographyLimits.widgetHorizontal, "页眉左边距")
+        try checkRange(widgetTitleRight, ReaderTypographyLimits.widgetHorizontal, "页眉右边距")
+        try checkRange(widgetTitleBottom, ReaderTypographyLimits.widgetVerticalSpacing, "页眉下边距")
+        try checkRange(widgetTop, ReaderTypographyLimits.widgetVerticalSpacing, "页脚上边距")
         try checkRange(footerFontSize, ReaderTypographyLimits.footerFontSize, "页脚字号")
         try checkRange(footerFontWeight, ReaderTypographyLimits.footerFontWeight, "页脚字重")
         try checkRange(widgetBottom, ReaderTypographyLimits.widgetBottom, "页脚下边距")
@@ -672,6 +763,10 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
             && (headerHorizontalFollowsBody || eq(widgetTitleLeft, other.widgetTitleLeft))
         let footerHorizMatches = footerHorizontalFollowsBody == other.footerHorizontalFollowsBody
             && (footerHorizontalFollowsBody || (eq(widgetLeft, other.widgetLeft) && eq(widgetRight, other.widgetRight)))
+        let headerVertMatches = headerVerticalFollowsBody == other.headerVerticalFollowsBody
+            && (headerVerticalFollowsBody || (eq(widgetTitleTop, other.widgetTitleTop) && eq(widgetTitleBottom, other.widgetTitleBottom)))
+        let footerVertMatches = footerVerticalFollowsBody == other.footerVerticalFollowsBody
+            && (footerVerticalFollowsBody || (eq(widgetTop, other.widgetTop) && eq(widgetBottom, other.widgetBottom)))
 
         return eq(fontSize, other.fontSize)
             && eq(fontWeight, other.fontWeight)
@@ -695,7 +790,11 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
             && eq(headerFontSize, other.headerFontSize)
             && eq(headerFontWeight, other.headerFontWeight)
             && eq(widgetTitleTop, other.widgetTitleTop)
+            && eq(widgetTitleRight, other.widgetTitleRight)
+            && eq(widgetTitleBottom, other.widgetTitleBottom)
+            && eq(widgetTop, other.widgetTop)
             && headerLeftMatches
+            && headerVertMatches
             && showChapterProgress == other.showChapterProgress
             && showBookProgress == other.showBookProgress
             && showTime == other.showTime
@@ -705,6 +804,8 @@ struct ReaderLayoutSnapshot: Codable, Equatable, Hashable, Sendable {
             && eq(footerFontWeight, other.footerFontWeight)
             && eq(widgetBottom, other.widgetBottom)
             && footerHorizMatches
+            && footerVertMatches
+            && pageInfoBars == other.pageInfoBars
     }
 
     func matches(layout: ReaderLayoutPreferences) -> Bool {

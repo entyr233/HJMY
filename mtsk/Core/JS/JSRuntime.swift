@@ -341,10 +341,12 @@ final class JSRuntime: @unchecked Sendable {
     private var sourceVariablesAccessClock = 0
     private struct SourceEvaluationScope {
         let key: String
+        let name: String
         let properties: LegadoSourcePropertyStore
 
-        init(key: String) {
+        init(key: String, name: String) {
             self.key = key
+            self.name = name
             properties = key.isEmpty ? LegadoSourcePropertyStore() : .shared
         }
     }
@@ -1739,7 +1741,7 @@ final class JSRuntime: @unchecked Sendable {
         } else {
             context = try makeContext()
         }
-        bindSourceScope(sourceIdentity(from: config), to: context)
+        bindSourceScope(sourceIdentity(from: config), name: sourceName(from: config), to: context)
         // A rule can re-enter its own jsLib realm on this thread (source.login(),
         // java.getString with a JavaScript rule). The inner evaluation hands the
         // context back as it found it: JavaScriptCore calls the exception handler
@@ -3404,7 +3406,7 @@ final class JSRuntime: @unchecked Sendable {
             UIPasteboard.general.string = text
             #endif
         }
-        let nativeStartBrowser: @convention(block) (String, String) -> Void = { url, title in
+        let nativeStartBrowser: @convention(block) (String, String, String) -> Void = { url, title, userAgent in
             self.emitLog("[startBrowser] host=\(URL(string: url)?.host ?? "local")")
             // Legado 的 startBrowser 进入应用内 WebView，用户完成登录/验证后
             // 仍然要把当前页面的 Cookie 留在书源 CookieStore 中。跳 Safari
@@ -3413,7 +3415,8 @@ final class JSRuntime: @unchecked Sendable {
                 url: url,
                 title: title.isEmpty ? "书源网页" : title,
                 html: nil,
-                javaScript: nil
+                javaScript: nil,
+                browserOptions: userAgent.isEmpty ? "" : "{\"userAgent\":\(String(reflecting: userAgent))}"
             )
         }
         let nativeShowBrowser: @convention(block) (String, String, String, String) -> Void = { url, html, javaScript, options in
@@ -3426,14 +3429,15 @@ final class JSRuntime: @unchecked Sendable {
                 browserOptions: options
             )
         }
-        let nativeStartBrowserAwait: @convention(block) (String, String, Bool) -> JSValue? = { url, title, refetchAfterSuccess in
+        let nativeStartBrowserAwait: @convention(block) (String, String, Bool, String) -> JSValue? = { url, title, refetchAfterSuccess, userAgent in
             self.emitLog("[startBrowserAwait] host=\(URL(string: url)?.host ?? "local"), refetch=\(refetchAfterSuccess)")
             // 对标 Android SourceVerificationHelp.getVerificationResult(useBrowser=true)
             return self.presentSourceBrowserAndWait(
                 url: url,
                 title: String(title),
                 verificationEnable: true,
-                refetchAfterSuccess: Bool(refetchAfterSuccess)
+                refetchAfterSuccess: Bool(refetchAfterSuccess),
+                userAgent: userAgent.isEmpty ? nil : userAgent
             )
         }
         let nativeGetVerificationCode: @convention(block) (String) -> String = { imageUrl in
@@ -3968,6 +3972,10 @@ final class JSRuntime: @unchecked Sendable {
             return ""
         }
 
+        // 书源作用域绑定在 JS 线程的 JSContext 上（bindSourceScope），主线程取不到：
+        // 与 startBrowserAwait 一致，先在 JS 线程捕获，再切主线程呈现与回调。
+        let sourceKey = currentSourceKey()
+        let sourceName = currentSourceName()
         let semaphore = DispatchSemaphore(value: 0)
         let lock = NSLock()
         var result = ""
@@ -3982,8 +3990,8 @@ final class JSRuntime: @unchecked Sendable {
             // 使用增强版验证码视图控制器
             let vc = VerificationCodeViewController(
                 imageURL: trimmed,
-                sourceKey: self.currentSourceKey(),
-                sourceName: self.currentSourceName(),
+                sourceKey: sourceKey.isEmpty ? nil : sourceKey,
+                sourceName: sourceName.isEmpty ? nil : sourceName,
                 completion: { code, action in
                     switch action {
                     case .confirm:
@@ -3991,9 +3999,9 @@ final class JSRuntime: @unchecked Sendable {
                         result = code
                         lock.unlock()
                     case .disableSource:
-                        self.handleSourceAction(.disableSource)
+                        self.handleSourceAction(.disableSource, sourceKey: sourceKey, sourceName: sourceName)
                     case .deleteSource:
-                        self.handleSourceAction(.deleteSource)
+                        self.handleSourceAction(.deleteSource, sourceKey: sourceKey, sourceName: sourceName)
                     case .cancel:
                         break
                     }
@@ -4029,7 +4037,8 @@ final class JSRuntime: @unchecked Sendable {
         url: String,
         title: String,
         verificationEnable: Bool,
-        refetchAfterSuccess: Bool
+        refetchAfterSuccess: Bool,
+        userAgent: String? = nil
     ) -> JSValue? {
         let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -4067,7 +4076,8 @@ final class JSRuntime: @unchecked Sendable {
                 sourceKey: sourceKey,
                 sourceName: sourceName,
                 verificationEnable: verificationEnable,
-                refetchAfterSuccess: refetchAfterSuccess
+                refetchAfterSuccess: refetchAfterSuccess,
+                userAgent: userAgent
             )
             box.set(result)
         }
@@ -4168,7 +4178,8 @@ final class JSRuntime: @unchecked Sendable {
         sourceKey: String,
         sourceName: String,
         verificationEnable: Bool,
-        refetchAfterSuccess: Bool
+        refetchAfterSuccess: Bool,
+        userAgent: String? = nil
     ) async -> SourceBrowserAwaitResult {
         await withCheckedContinuation { continuation in
             let continuationBox = SourceBrowserContinuationBox(continuation)
@@ -4185,6 +4196,11 @@ final class JSRuntime: @unchecked Sendable {
                 sourceName: sourceName,
                 verificationEnable: verificationEnable,
                 refetchAfterSuccess: refetchAfterSuccess,
+                presentationOptions: {
+                    var options = SourceBrowserOptions()
+                    options.userAgent = userAgent
+                    return options
+                }(),
                 httpHandler: { [weak self] rawURL in
                     guard let self else {
                         return SourceBrowserHTTPResult(body: "", headers: [:], statusCode: nil, finalURL: rawURL)
@@ -4226,9 +4242,13 @@ final class JSRuntime: @unchecked Sendable {
         return (config["bookSourceName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    private func bindSourceScope(_ sourceKey: String, to context: JSContext) {
+    private func sourceName(from config: [String: Any]) -> String {
+        (config["bookSourceName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private func bindSourceScope(_ sourceKey: String, name: String, to context: JSContext) {
         let contextID = ObjectIdentifier(context)
-        let scope = SourceEvaluationScope(key: sourceKey)
+        let scope = SourceEvaluationScope(key: sourceKey, name: name)
         locked {
             sourceScopesByContext[contextID, default: []].append(scope)
         }
@@ -4647,6 +4667,9 @@ final class JSRuntime: @unchecked Sendable {
 
     /// 获取当前执行的书源名称
     private func currentSourceName() -> String {
+        if let scopeName = currentSourceScope()?.name, !scopeName.isEmpty {
+            return scopeName
+        }
         stateLock.lock()
         defer { stateLock.unlock() }
         return sourceVariables["__sourceName"] ?? ""
@@ -4663,9 +4686,15 @@ final class JSRuntime: @unchecked Sendable {
     /// ```
     ///
     /// iOS 对齐：通过 NotificationCenter 通知上层执行实际数据库操作
-    private func handleSourceAction(_ action: VerificationCodeAction) {
-        let key = currentSourceKey()
-        let name = currentSourceName()
+    private func handleSourceAction(
+        _ action: VerificationCodeAction,
+        sourceKey: String? = nil,
+        sourceName: String? = nil
+    ) {
+        // 回调可能在主线程触发（验证码弹窗 completion），那里取不到 JS 线程绑定的
+        // 作用域，由调用方传入捕获好的键值；未传时沿用当前 JS 线程上的作用域。
+        let key = sourceKey ?? currentSourceKey()
+        let name = sourceName ?? currentSourceName()
         guard !key.isEmpty else {
             emitLog("[sourceAction] 无法识别书源标识")
             return
@@ -6231,15 +6260,6 @@ final class JSRuntime: @unchecked Sendable {
         scriptCacheAccessStamps.min(by: { $0.value < $1.value })?.key
     }
 
-    private func sourceVariable(sourceKey: String) -> String? {
-        locked {
-            let key = normalizedSourceKey(sourceKey)
-            guard let value = sourceVariables[key] else { return nil }
-            touchSourceVariable(key)
-            return value
-        }
-    }
-
     private func setSourceVariable(sourceKey: String, value: String) {
         locked {
             let key = normalizedSourceKey(sourceKey)
@@ -6634,23 +6654,6 @@ private struct NativeHTTPResponse: Sendable {
         self.statusMessage = statusMessage
         self.errorMessage = errorMessage
         self.callTime = callTime
-    }
-}
-
-private final class SynchronousResultBox<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: Result<Value, Error>?
-
-    func set(_ value: Result<Value, Error>) {
-        lock.lock()
-        self.value = value
-        lock.unlock()
-    }
-
-    func get() -> Result<Value, Error>? {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
     }
 }
 

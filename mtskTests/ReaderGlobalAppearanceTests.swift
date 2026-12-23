@@ -157,6 +157,30 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         XCTAssertEqual(draft.globalProfile.night.layout.fontSize, 27)
     }
 
+    func testAutoDarkModeDefaultsToEnabledAndRespectsExplicitOptOut() {
+        let freshStore = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        XCTAssertTrue(freshStore.autoDarkMode)
+        XCTAssertTrue(freshStore.globalOrStandardAutoDarkMode)
+        // 默认值不依赖落盘：同步最新 UserDefaults 后仍保持开启，也不会凭空写入键值。
+        freshStore.syncStandardPreferencesFromDefaults()
+        XCTAssertTrue(freshStore.autoDarkMode)
+        XCTAssertNil(defaults.object(forKey: "tr_autoDarkModel"))
+
+        // 用户显式关闭后落盘 false，重新创建与再次同步都以用户选择为准。
+        freshStore.autoDarkMode = false
+        XCTAssertFalse(freshStore.autoDarkMode)
+        XCTAssertEqual(defaults.object(forKey: "tr_autoDarkModel") as? Bool, false)
+
+        let reloaded = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
+        XCTAssertFalse(reloaded.autoDarkMode)
+        reloaded.syncStandardPreferencesFromDefaults()
+        XCTAssertFalse(reloaded.autoDarkMode)
+
+        reloaded.autoDarkMode = true
+        XCTAssertTrue(reloaded.autoDarkMode)
+        XCTAssertEqual(defaults.object(forKey: "tr_autoDarkModel") as? Bool, true)
+    }
+
     func testAutoDarkModeUnifiedControlDoesNotCrossOverwriteLayers() async throws {
         let store = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
         store.autoDarkMode = true

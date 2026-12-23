@@ -18,6 +18,7 @@
 
 import Combine
 import Foundation
+import SwiftUI
 
 @MainActor final class ComicReaderSettings: ObservableObject {
     enum Key {
@@ -33,7 +34,7 @@ import Foundation
         static let pageTurn = "cr_pageType"
     }
 
-    static let titles: [String: String] = [
+    nonisolated static let titles: [String: String] = [
         Key.showChapterTitle: "显示章节标题",
         Key.showPageProgress: "显示章节页进度",
         Key.showFullProgress: "显示全书百分比进度",
@@ -42,6 +43,11 @@ import Foundation
         Key.showScrollIndicator: "显示滚动条",
         Key.prefetchingEnabled: "预加载",
     ]
+
+    /// 设置项标题：漫画阅读设置面板与「我的 → 漫画阅读」设置页共用同一份文案。
+    nonisolated static func title(for key: String) -> String {
+        titles[key] ?? key
+    }
 
     private let defaults: UserDefaults
 
@@ -80,5 +86,93 @@ import Foundation
         self.showScrollIndicator = bool(Key.showScrollIndicator, fallback: false)
         self.prefetchingEnabled = bool(Key.prefetchingEnabled, fallback: true)
         self.pageTurn = ComicPageTurnMode(rawValue: defaults.string(forKey: Key.pageTurn) ?? "") ?? .scroll
+    }
+}
+
+// MARK: - 设置面板
+
+/// 漫画阅读设置面板（选项与原设置页一致）：侧滑返回方式、进度信息、滚动模式。
+@MainActor struct ComicReaderSettingsPanel: View {
+    @ObservedObject var settings: ComicReaderSettings
+    @AppStorage(ReaderPopGestureMode.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
+
+    private var accent: Color { ReaderSettingsStyle.accent }
+    private var primaryText: Color { ReadingChromeStyle.onChrome(0.9) }
+    private var secondaryText: Color { ReadingChromeStyle.onChrome(0.56) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Text("阅读时侧滑返回方式")
+                    .appChromeFont(size: 15, weight: .medium)
+                    .foregroundStyle(primaryText)
+                Spacer(minLength: 8)
+                Picker("阅读时侧滑返回方式", selection: $popGestureType) {
+                    ForEach(ReaderPopGestureMode.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .tint(accent)
+            }
+            .padding(.horizontal, AppSpacing.large)
+            .padding(.vertical, 6)
+            .frame(minHeight: 44)
+
+            ReaderSettingsDivider()
+
+            sectionHeader("进度信息")
+            toggleRow(ComicReaderSettings.Key.showChapterTitle, isOn: $settings.showChapterTitle)
+            ReaderHeaderTypographyControls(
+                fontSize: $settings.chapterFontSize,
+                fontWeight: $settings.chapterFontWeight,
+                title: "章节标题"
+            )
+            .padding(.horizontal, AppSpacing.large)
+            .padding(.vertical, 4)
+            toggleRow(ComicReaderSettings.Key.showPageProgress, isOn: $settings.showPageProgress)
+            toggleRow(ComicReaderSettings.Key.showFullProgress, isOn: $settings.showFullProgress)
+
+            ReaderSettingsDivider()
+
+            sectionHeader("滚动模式")
+            toggleRow(ComicReaderSettings.Key.fastScroll, isOn: $settings.fastScroll)
+            Text("开启后，松手滑行距离更长，适合快速浏览长条漫画。")
+                .appChromeFont(size: 12)
+                .foregroundStyle(secondaryText)
+                .padding(.horizontal, AppSpacing.large)
+                .padding(.bottom, 4)
+                .fixedSize(horizontal: false, vertical: true)
+            toggleRow(ComicReaderSettings.Key.showDividers, isOn: $settings.showDividers)
+            toggleRow(ComicReaderSettings.Key.showScrollIndicator, isOn: $settings.showScrollIndicator)
+        }
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .tint(accent)
+        .background(ReaderSettingsStyle.panelBackground)
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .appChromeFont(size: 12.5, weight: .semibold)
+            .foregroundStyle(secondaryText)
+            .padding(.horizontal, AppSpacing.large)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func toggleRow(_ key: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            Text(ComicReaderSettings.title(for: key))
+                .appChromeFont(size: 15, weight: .medium)
+                .foregroundStyle(primaryText)
+        }
+        .toggleStyle(.switch)
+        .tint(accent)
+        .padding(.horizontal, AppSpacing.large)
+        .padding(.vertical, 6)
+        .frame(minHeight: 44)
     }
 }

@@ -322,7 +322,7 @@ enum ConfigTransferCatalog {
         ConfigTransferSwitch("tr_showCpTitle", .bool, "显示章节名", .readerInteraction),
         ConfigTransferSwitch("tr_showProgress", .bool, "显示章节进度", .readerInteraction),
         ConfigTransferSwitch("tr_showFProgress", .bool, "显示全书进度", .readerInteraction),
-        ConfigTransferSwitch("cr_popGestureType", .int, "侧滑返回手势", .readerInteraction),
+        ConfigTransferSwitch(ReaderPopGestureMode.comicPopGestureKey, .int, "侧滑返回手势", .readerInteraction),
         ConfigTransferSwitch("reader.tapZones", .string, "九宫格点按区域", .readerInteraction),
         ConfigTransferSwitch("reader.swipeGesture.showHint", .bool, "滑动手势提示", .readerInteraction),
         ConfigTransferSwitch("reader.swipeGesture.up", .string, "上拉手势动作", .readerInteraction),
@@ -376,6 +376,11 @@ enum ConfigTransferCatalog {
                                  guard case .string(let raw) = value else { return false }
                                  return BookshelfRowCustomizationStore.isValidImportRecord(raw)
                              }),
+        ConfigTransferSwitch(BookshelfRowCustomizationStore.coverStorageKey, .string, "书封自定义", .bookshelf,
+                             validator: { value in
+                                 guard case .string(let raw) = value else { return false }
+                                 return BookshelfRowCustomizationStore.isValidImportRecord(raw)
+                             }),
         ConfigTransferSwitch("bs_notifyOnUpdate", .bool, "新章节通知", .bookshelf),
         ConfigTransferSwitch("bs_showUpdateBadge", .bool, "显示更新标记", .bookshelf),
         ConfigTransferSwitch("bs_tapCoverOpensDetail", .bool, "点击封面进入详情", .bookshelf),
@@ -402,17 +407,17 @@ enum ConfigTransferCatalog {
     // MARK: 漫画
 
     private static let comicSwitches: [ConfigTransferSwitch] = [
-        ConfigTransferSwitch("cr_pageType", .string, "漫画翻页方式", .comic),
-        ConfigTransferSwitch("comic_prefetchingEnabled", .bool, "漫画预加载", .comic),
-        ConfigTransferSwitch("comic.chapter.fontSize", .double, "漫画章节名字号", .comic,
+        ConfigTransferSwitch(ComicReaderSettings.Key.pageTurn, .string, "漫画翻页方式", .comic),
+        ConfigTransferSwitch(ComicReaderSettings.Key.prefetchingEnabled, .bool, "漫画预加载", .comic),
+        ConfigTransferSwitch(ComicReaderSettings.Key.chapterFontSize, .double, "漫画章节名字号", .comic,
                              validator: doubleIn(Bounds.fontSize)),
-        ConfigTransferSwitch("comic.chapter.fontWeight", .double, "漫画章节名字重", .comic),
-        ConfigTransferSwitch("cr_showCpTitle", .bool, "漫画显示章节名", .comic),
-        ConfigTransferSwitch("cr_showPProgress", .bool, "漫画显示章节进度", .comic),
-        ConfigTransferSwitch("cr_showFProgress", .bool, "漫画显示全书进度", .comic),
-        ConfigTransferSwitch("cr_fastS", .bool, "漫画快速滑动", .comic),
-        ConfigTransferSwitch("cr_showS", .bool, "漫画显示分隔线", .comic),
-        ConfigTransferSwitch("cr_showSI", .bool, "漫画显示滚动指示条", .comic)
+        ConfigTransferSwitch(ComicReaderSettings.Key.chapterFontWeight, .double, "漫画章节名字重", .comic),
+        ConfigTransferSwitch(ComicReaderSettings.Key.showChapterTitle, .bool, "漫画显示章节名", .comic),
+        ConfigTransferSwitch(ComicReaderSettings.Key.showPageProgress, .bool, "漫画显示章节进度", .comic),
+        ConfigTransferSwitch(ComicReaderSettings.Key.showFullProgress, .bool, "漫画显示全书进度", .comic),
+        ConfigTransferSwitch(ComicReaderSettings.Key.fastScroll, .bool, "漫画快速滑动", .comic),
+        ConfigTransferSwitch(ComicReaderSettings.Key.showDividers, .bool, "漫画显示分隔线", .comic),
+        ConfigTransferSwitch(ComicReaderSettings.Key.showScrollIndicator, .bool, "漫画显示滚动指示条", .comic)
     ]
 
     // MARK: 外观
@@ -459,7 +464,12 @@ enum ConfigTransferCatalog {
         ConfigTransferSwitch("sourceCheck.showBanner", .bool, "显示书源检测横幅", .interface),
         ConfigTransferSwitch("discover.displayMode", .string, "发现页展示模式", .interface,
                              validator: stringIn(["followTheme", "list", "curated"])),
-        ConfigTransferSwitch("dengxia.discover.listGrid", .bool, "发现页列表/网格", .interface)
+        ConfigTransferSwitch("dengxia.discover.listGrid", .bool, "发现页列表/网格", .interface),
+        ConfigTransferSwitch(DrawerMenuConfiguration.storageKey, .string, "侧滑菜单配置", .interface,
+                             validator: { value in
+                                 guard case .string(let json) = value else { return false }
+                                 return DrawerMenuConfiguration.isValidEncodedJSON(json)
+                             })
     ]
 
     // MARK: 刻意排除

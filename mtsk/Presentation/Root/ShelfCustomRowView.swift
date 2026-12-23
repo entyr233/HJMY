@@ -55,7 +55,7 @@ struct ShelfRowPresentation {
 
 enum ShelfCustomRowMetrics {
     static let coverWidth: CGFloat = 60
-    static let coverHeight = ShelfRowLayoutResult.baseInfoHeight
+    static let coverHeight: CGFloat = ShelfRowLayoutResult.baseInfoHeight
     static let coverTextSpacing: CGFloat = 16
     static let horizontalInset: CGFloat = 16
     // 与 BookshelfSelectionButton 的列表勾选区等宽。
@@ -90,6 +90,45 @@ enum ShelfCustomRowMetrics {
         ) { field, text, style in
             let label = ShelfRowTextRenderer.attributedText(text, style: style, size: size)
             assert(labels[field] == nil)
+            labels[field] = label
+            return label.size()
+        }
+        return ShelfRowPresentation(layout: layout, labels: labels)
+    }
+}
+
+/// 书封文字区度量：块宽 = 网格单格宽度；字段字号、行距、分隔随块宽相对 3 列基准自适应缩放，
+/// 下限 0.90×（保证每行 4–5 本时文字仍清晰可读），上限 1.75×；放不下的内容省略截断。
+enum ShelfCoverTextMetrics {
+    static let scaleRange: ClosedRange<CGFloat> = 0.9...1.75
+
+    static func scale(itemWidth: CGFloat, referenceWidth: CGFloat) -> CGFloat {
+        guard itemWidth > 0, referenceWidth > 0 else { return 1 }
+        return min(max(itemWidth / referenceWidth, scaleRange.lowerBound), scaleRange.upperBound)
+    }
+
+    @MainActor
+    static func presentation(
+        itemWidth: CGFloat, referenceWidth: CGFloat, size: DynamicTypeSize,
+        configuration: BookshelfRowCustomizationConfiguration, values: ShelfCustomRowValues
+    ) -> ShelfRowPresentation {
+        var labels: [ShelfCustomField: NSAttributedString] = [:]
+        let scale = self.scale(itemWidth: itemWidth, referenceWidth: referenceWidth)
+        let options = ShelfTextLayoutOptions.cover(scale: scale)
+        let layout = ShelfRowLayoutEngine.layout(
+            configuration: configuration, values: values, canvasWidth: itemWidth, options: options,
+            measureHeight: { field, text, style, maxWidth in
+                let label = ShelfRowTextRenderer.attributedText(text, style: style, size: size)
+                let singleHeight = ceil(label.size().height)
+                let rect = label.boundingRect(
+                    with: CGSize(width: max(1, maxWidth), height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
+                )
+                let limit = singleHeight * CGFloat(max(1, min(ShelfFieldStyle.maxLinesRange.upperBound, style.maxLines)))
+                return min(ceil(rect.height), limit)
+            }
+        ) { field, text, style in
+            let label = ShelfRowTextRenderer.attributedText(text, style: style, size: size)
             labels[field] = label
             return label.size()
         }
@@ -133,6 +172,76 @@ extension ShelfCustomRowValues {
     }
 }
 
+/// 字段块渲染（定位、分隔圆点、点选高亮与无障碍），列表行与书封卡片共用。
+struct ShelfRowFieldsView: View {
+    let presentation: ShelfRowPresentation
+    var highlightedField: ShelfCustomField? = nil
+    var selectField: ((ShelfCustomField) -> Void)? = nil
+    var accessibilityPrefix: String = "bookshelf.customization.preview"
+
+    var body: some View {
+        let layout = presentation.layout
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            ForEach(layout.blocks) { block in
+                if let label = presentation.labels[block.id] {
+                    fieldView(block, label: label)
+                        .position(x: block.frame.midX, y: block.frame.midY)
+                }
+            }
+            ForEach(layout.separators.indices, id: \.self) { index in
+                let rect = layout.separators[index]
+                Text("·")
+                    .font(.system(size: layout.separatorFontSize, weight: .semibold))
+                    .foregroundStyle(ShelfCustomizationTheme.secondaryText)
+                    .frame(width: rect.width, height: rect.height)
+                    .clipped()
+                    .position(x: rect.midX, y: rect.midY)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(width: layout.infoWidth, height: layout.infoHeight, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private func fieldView(_ block: ShelfRowBlockFrame, label: NSAttributedString) -> some View {
+        let text = ShelfRowLabel(value: label, maxLines: block.style.maxLines,
+                                 alignment: textAlignment(for: block.alignment))
+            .frame(width: block.frame.width, height: block.frame.height)
+            .clipped()
+        if let selectField {
+            Button { selectField(block.id) } label: {
+                text.background {
+                    if highlightedField == block.id {
+                        // 边框画在块内部，避免居中描边被块边界或外层容器裁掉一半。
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(ShelfCustomizationTheme.accent.opacity(0.13))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(ShelfCustomizationTheme.accent, lineWidth: 1)
+                            }
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(block.id.title)
+            .accessibilityValue(block.text)
+            .accessibilityIdentifier("\(accessibilityPrefix).\(block.id.rawValue)")
+        } else {
+            text.accessibilityLabel(block.text)
+        }
+    }
+
+    private func textAlignment(for alignment: ShelfFieldAlignment) -> NSTextAlignment {
+        switch alignment {
+        case .left: return .left
+        case .center: return .center
+        case .right: return .right
+        }
+    }
+}
+
 struct ShelfCustomListRow<Cover: View>: View {
     let presentation: ShelfRowPresentation
     var highlightedField: ShelfCustomField? = nil
@@ -157,75 +266,40 @@ struct ShelfCustomListRow<Cover: View>: View {
     }
 
     private var rowCore: some View {
-        let layout = presentation.layout
-        return HStack(alignment: .top, spacing: ShelfCustomRowMetrics.coverTextSpacing) {
+        HStack(alignment: .top, spacing: ShelfCustomRowMetrics.coverTextSpacing) {
             cover().frame(width: ShelfCustomRowMetrics.coverWidth, height: ShelfCustomRowMetrics.coverHeight)
-            ZStack(alignment: .topLeading) {
-                Color.clear
-                ForEach(layout.blocks) { block in
-                    if let label = presentation.labels[block.id] {
-                        fieldView(block, label: label)
-                            .position(x: block.frame.midX, y: block.frame.midY)
-                    }
-                }
-                ForEach(layout.separators.indices, id: \.self) { index in
-                    let rect = layout.separators[index]
-                    Text("·")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(ShelfCustomizationTheme.secondaryText)
-                        .frame(width: rect.width, height: rect.height)
-                        .clipped()
-                        .position(x: rect.midX, y: rect.midY)
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(width: layout.infoWidth, height: layout.infoHeight, alignment: .topLeading)
+            ShelfRowFieldsView(presentation: presentation, highlightedField: highlightedField,
+                               selectField: selectField)
         }
         .padding(.horizontal, ShelfCustomRowMetrics.horizontalInset)
         .padding(.vertical, ShelfRowLayoutResult.verticalInset)
     }
-
-    @ViewBuilder
-    private func fieldView(_ block: ShelfRowBlockFrame, label: NSAttributedString) -> some View {
-        let text = ShelfRowLabel(value: label)
-            .frame(width: block.frame.width, height: block.frame.height)
-            .clipped()
-        if let selectField {
-            Button { selectField(block.id) } label: {
-                text.background {
-                    if highlightedField == block.id {
-                        // 边框画在块内部，避免居中描边被块边界或外层容器裁掉一半。
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(ShelfCustomizationTheme.accent.opacity(0.13))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .strokeBorder(ShelfCustomizationTheme.accent, lineWidth: 1)
-                            }
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(block.id.title)
-            .accessibilityValue(block.text)
-            .accessibilityIdentifier("bookshelf.customization.preview.\(block.id.rawValue)")
-        } else {
-            text.accessibilityLabel(block.text)
-        }
-    }
 }
 
-/// UILabel 与测量共用同一串属性，保留单字形字体的合成字重和斜体。
+/// UILabel 与测量共用同一串属性，保留单字形字体的合成字重和斜体；
+/// 书封书名字段可设最多 1–3 行，超出部分尾部省略。
 private struct ShelfRowLabel: UIViewRepresentable {
     let value: NSAttributedString
+    var maxLines: Int = 1
+    var alignment: NSTextAlignment = .left
 
     func makeUIView(context: Context) -> UILabel {
         let label = UILabel()
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.lineBreakMode = .byTruncatingTail
         label.isUserInteractionEnabled = false
+        apply(to: label)
         return label
     }
 
-    func updateUIView(_ label: UILabel, context: Context) { label.attributedText = value }
+    func updateUIView(_ label: UILabel, context: Context) {
+        label.attributedText = value
+        apply(to: label)
+    }
+
+    private func apply(to label: UILabel) {
+        label.numberOfLines = max(1, min(ShelfFieldStyle.maxLinesRange.upperBound, maxLines))
+        label.textAlignment = alignment
+        label.lineBreakMode = .byTruncatingTail
+    }
 }

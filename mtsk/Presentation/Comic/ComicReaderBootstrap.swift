@@ -59,12 +59,7 @@ extension ComicLaunchContext {
             sourceID: item.sourceID, bookURL: item.detailURL,
             tocURL: item.cachedChapterListURL,
             chapters: (item.cachedChapters ?? []).filter { !$0.isVolume }.map {
-                ComicChapterDescriptor(
-                    index: $0.index, id: $0.id, url: $0.url, title: $0.title,
-                    bookURL: $0.bookUrl ?? item.detailURL,
-                    tocURL: $0.baseUrl ?? $0.detailUrl ?? item.cachedChapterListURL,
-                    ruleVariables: $0.ruleVariables
-                )
+                ComicChapterDescriptor(chapter: $0, bookURL: item.detailURL, tocURL: item.cachedChapterListURL)
             }
         )
     }
@@ -110,7 +105,6 @@ struct ComicReaderBootstrapView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.bookCloseAction) private var bookCloseAction
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var settings = ComicReaderSettings()
     @State private var viewModel: ComicReaderViewModel?
@@ -126,6 +120,10 @@ struct ComicReaderBootstrapView: View {
     @State private var downloadTask: Task<Void, Never>?
     @State private var downloadPollTask: Task<Void, Never>?
     @State private var isCatalogPresented = false
+    /// 全屏目录转场会话（与在线/本地阅读器共用 `ReaderCatalogSwipeDismissContainer` 状态机）。
+    @State private var catalogSession = ReaderCatalogTransitionSession()
+    @State private var catalogCloseToken = 0
+    @State private var isCatalogInteractiveDismissing = false
     @State private var catalogNavigationTask: Task<Void, Never>?
     @State private var catalogNavigationError: String?
     /// 会话代次：换源开始时递增，旧代次的异步续体与进度上报一律丢弃，
@@ -195,19 +193,43 @@ struct ComicReaderBootstrapView: View {
                 )
                 .overlay {
                     if isCatalogPresented {
-                        ComicCatalogPanel(
-                            chapters: chapters,
-                            sourceID: context.sourceID,
-                            bookURL: context.bookURL,
-                            bookTitle: context.title,
-                            currentChapterIndex: viewModel.currentChapterIndex,
-                            onSelectChapter: { index in
-                                selectCatalogChapter(index, in: viewModel)
+                        ReaderCatalogSwipeDismissContainer(
+                            session: catalogSession,
+                            isGesturePaused: isCatalogGesturePaused,
+                            paperColor: InkPaper.pageCanvas,
+                            onInteractiveDismissActiveChanged: { isCatalogInteractiveDismissing = $0 },
+                            onOpenCompleted: { sessionID, endpoint in
+                                _ = catalogSession.completeOpen(sessionID: sessionID, endpoint: endpoint)
                             },
-                            onRequestSourceSwitch: { requestSourceSwitch() },
-                            onClose: dismissCatalog
-                        )
-                        .transition(.appMove(edge: .leading))
+                            onInteractiveDismissBegan: { sessionID in
+                                catalogSession.beginInteractiveDismiss(sessionID: sessionID)
+                            },
+                            onInteractiveDismissCancelled: { sessionID, endpoint in
+                                _ = catalogSession.cancelInteractiveDismiss(sessionID: sessionID, endpoint: endpoint)
+                            },
+                            onInteractiveDismissCommit: { _ in
+                                commitInteractiveCatalogDismissToReading()
+                            },
+                            onExitCompleted: { sessionID, closeToken, endpoint in
+                                completeCatalogExit(sessionID: sessionID, closeToken: closeToken, endpoint: endpoint)
+                            }
+                        ) {
+                            ComicCatalogPanel(
+                                chapters: chapters,
+                                sourceID: context.sourceID,
+                                bookURL: context.bookURL,
+                                bookTitle: context.title,
+                                currentChapterIndex: viewModel.currentChapterIndex,
+                                onSelectChapter: { index in
+                                    selectCatalogChapter(index, in: viewModel)
+                                },
+                                onRequestSourceSwitch: { requestSourceSwitch() },
+                                onClose: { dismissCatalog() },
+                                isInteractiveDismissing: isCatalogInteractiveDismissing
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        .environmentObject(container)
                     }
                 }
                 .alert("切换章节失败", isPresented: Binding(
@@ -227,6 +249,7 @@ struct ComicReaderBootstrapView: View {
                     endComicReadingSession()
                     catalogNavigationTask?.cancel()
                     catalogNavigationTask = nil
+                    dismissCatalogImmediately()
                     // 退出阅读落盘最新位置（幂等：无排队时为空操作）。
                     // 离线下载独立于页面生命周期，继续在后台完成；只停掉进度轮询。
                     // 已冻结/已换代的旧 session 不再落盘，防止旧 bookID 写回书架。
@@ -305,9 +328,7 @@ struct ComicReaderBootstrapView: View {
             // 不再另起 Task —— 两次同代次 bootstrap 会竞争发布 VM。
             isComicReaderVisible = false
             endComicReadingSession()
-            catalogNavigationTask?.cancel()
-            catalogNavigationTask = nil
-            catalogNavigationError = nil
+            dismissCatalogImmediately()
             viewModel = nil
             autosave = nil
             chapters = []
@@ -347,20 +368,61 @@ struct ComicReaderBootstrapView: View {
         return viewModel != nil && loadFailure == nil
     }
 
-    private func presentCatalog() {
-        AppHaptics.light()
-        withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) {
-            isCatalogPresented = true
-        }
+    private var isCatalogGesturePaused: Bool {
+        catalogNavigationError != nil || isSwitchPrepareFailed || authUnavailableMessage != nil
     }
 
-    private func dismissCatalog() {
+    /// 取消在途选章导航并清掉失败提示。
+    private func cancelCatalogNavigation() {
         catalogNavigationTask?.cancel()
         catalogNavigationTask = nil
         catalogNavigationError = nil
-        withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) {
-            isCatalogPresented = false
+    }
+
+    private func presentCatalog() {
+        AppHaptics.light()
+        catalogNavigationError = nil
+        isCatalogInteractiveDismissing = false
+        let direction = ReaderCatalogDismissDirectionPreference.resolved()
+        catalogSession.beginOpen(direction: direction)
+        isCatalogPresented = true
+    }
+
+    /// 程序化退出（返回按钮、选章成功）：由统一目录转场会话驱动退场动画，完成后卸载。
+    private func dismissCatalog(intent: ReaderCatalogExitIntent = .returnToCurrent) {
+        cancelCatalogNavigation()
+        guard isCatalogPresented else { return }
+        catalogCloseToken += 1
+        _ = catalogSession.beginExit(intent: intent, closeToken: catalogCloseToken)
+    }
+
+    /// 目录即将被外部页面替换或阅读页关闭时立即收起，不等退场动画回调。
+    private func dismissCatalogImmediately() {
+        cancelCatalogNavigation()
+        catalogSession.invalidate()
+        isCatalogInteractiveDismissing = false
+        isCatalogPresented = false
+    }
+
+    /// 跟手拖动松手并达到退出阈值：返回本次退场令牌，转场容器据此播放退出动画。
+    private func commitInteractiveCatalogDismissToReading() -> Int? {
+        cancelCatalogNavigation()
+        guard isCatalogPresented else { return nil }
+        catalogCloseToken += 1
+        guard catalogSession.beginExit(intent: .returnToCurrent, closeToken: catalogCloseToken) else {
+            return nil
         }
+        return catalogCloseToken
+    }
+
+    private func completeCatalogExit(sessionID: Int, closeToken: Int, endpoint: ReaderCatalogTransitionEndpoint) {
+        isCatalogInteractiveDismissing = false
+        guard catalogSession.completeExit(
+            sessionID: sessionID,
+            closeToken: closeToken,
+            endpoint: endpoint
+        ) != nil else { return }
+        isCatalogPresented = false
     }
 
     private func selectCatalogChapter(_ index: Int, in session: ComicReaderViewModel) {
@@ -372,7 +434,7 @@ struct ComicReaderBootstrapView: View {
             guard !Task.isCancelled, generation == sessionGeneration, !isSessionFrozen else { return }
             catalogNavigationTask = nil
             if success {
-                dismissCatalog()
+                dismissCatalog(intent: .selectTarget)
             } else {
                 catalogNavigationError = session.chapterErrorMessage ?? "章节暂时无法打开，请重试。"
             }
@@ -579,7 +641,7 @@ struct ComicReaderBootstrapView: View {
                 return
             }
             if isCatalogPresented {
-                dismissCatalog()
+                dismissCatalogImmediately()
             }
             onRequestSourceSwitch?()
         }
@@ -612,13 +674,9 @@ struct ComicReaderBootstrapView: View {
             .filter { !$0.isVolume }
             .map {
                 ComicChapterDescriptor(
-                    index: $0.index,
-                    id: $0.id,
-                    url: $0.url,
-                    title: $0.title,
-                    bookURL: $0.bookUrl ?? prepared.targetDetailURL,
-                    tocURL: $0.baseUrl ?? $0.detailUrl,
-                    ruleVariables: $0.ruleVariables
+                    chapter: $0,
+                    bookURL: prepared.targetDetailURL,
+                    tocURL: prepared.targetChapterListURL
                 )
             }
         return ComicLaunchContext(

@@ -1684,12 +1684,6 @@ final class CookieManager: @unchecked Sendable {
             .lowercased()
     }
 
-    private func normalizedPath(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "/" }
-        return trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
-    }
-
     private func normalizedSourceKey(_ raw: String) -> String {
         raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }

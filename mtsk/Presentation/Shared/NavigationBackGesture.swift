@@ -694,32 +694,6 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
 }
 #endif
 
-/// 漫画工具栏展开时允许从正文左侧右滑返回。
-struct ComicChromeInteractionSurface: View {
-    let allowsReturn: Bool
-    let onHideChrome: () -> Void
-    let onReturn: () -> Void
-
-    var body: some View {
-        GeometryReader { geometry in
-            Color.black.opacity(0.001)
-                .contentShape(Rectangle())
-                .onTapGesture(perform: onHideChrome)
-                .gesture(
-                    DragGesture(minimumDistance: 18).onEnded { value in
-                        guard allowsReturn, value.startLocation.x >= 0,
-                              value.startLocation.x <= geometry.size.width * 0.37,
-                              value.translation.width >= 56,
-                              value.translation.width > abs(value.translation.height) * 1.5 else { return }
-                        onReturn()
-                    }
-                )
-        }
-        .ignoresSafeArea()
-        .accessibilityHidden(true)
-    }
-}
-
 extension View {
     /// 全屏右滑返回的防误触：手势进行中屏蔽本页点击，结束后自动恢复。
     /// 与 `hidesNavigationBarCompat(fullScreenBack:)` 搭配使用。

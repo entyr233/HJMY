@@ -123,27 +123,6 @@ final class ChapterListViewModel: ObservableObject {
         self.commitPreparedSourceSwitchUseCase = commitPreparedSourceSwitchUseCase
     }
 
-    func hydrateProgressIfNeeded() async {
-        if didAttemptProgressHydration {
-            await hydrateBookExtraIfNeeded()
-            return
-        }
-        let expectedBookID = bookID
-        let generation = stateGeneration
-        didAttemptProgressHydration = true
-        do {
-            let loaded = try await progressRepository.fetch(bookID: expectedBookID)
-            guard bookID == expectedBookID, stateGeneration == generation, !Task.isCancelled else { return }
-            progress = loaded
-            if let loaded {
-                isPersistedBookshelfEntry = loaded.isInBookshelf
-            }
-        } catch {
-            logWarning("Failed to hydrate reading progress for \(self.bookID): \(error.localizedDescription)")
-        }
-        await hydrateBookExtraIfNeeded()
-    }
-
     /// 目录页每次出现都重读进度：这个 view model 在详情页里复用，
     /// 读完书回来时手里的还是进详情页那一刻的进度，目录会定位到旧章节。
     func refreshProgress() async {
@@ -637,31 +616,16 @@ final class ChapterListViewModel: ObservableObject {
     }
 
     func makeComicLaunchContext(for chapter: ChapterItem) -> ComicLaunchContext {
+        let fallbackBookURL = detail.url ?? ReadingDataHealth.detailURL(from: bookID)
         let descriptors = chapters
             .filter { !$0.isVolume }
             .map {
-                ComicChapterDescriptor(
-                    index: $0.index,
-                    id: $0.id,
-                    url: $0.url,
-                    title: $0.title,
-                    bookURL: $0.bookUrl ?? detail.url ?? ReadingDataHealth.detailURL(from: bookID),
-                    tocURL: $0.baseUrl ?? $0.detailUrl ?? detail.chapterListUrl,
-                    ruleVariables: $0.ruleVariables
-                )
+                ComicChapterDescriptor(chapter: $0, bookURL: fallbackBookURL, tocURL: detail.chapterListUrl)
             }
         let resolvedDescriptors: [ComicChapterDescriptor]
         if descriptors.isEmpty {
             resolvedDescriptors = [
-                ComicChapterDescriptor(
-                    index: chapter.index,
-                    id: chapter.id,
-                    url: chapter.url,
-                    title: chapter.title,
-                    bookURL: chapter.bookUrl ?? detail.url ?? ReadingDataHealth.detailURL(from: bookID),
-                    tocURL: chapter.baseUrl ?? chapter.detailUrl ?? detail.chapterListUrl,
-                    ruleVariables: chapter.ruleVariables
-                )
+                ComicChapterDescriptor(chapter: chapter, bookURL: fallbackBookURL, tocURL: detail.chapterListUrl)
             ]
         } else {
             resolvedDescriptors = descriptors
@@ -672,7 +636,7 @@ final class ChapterListViewModel: ObservableObject {
             author: detail.author,
             coverURL: detail.cover,
             sourceID: detail.sourceID,
-            bookURL: detail.url ?? ReadingDataHealth.detailURL(from: bookID),
+            bookURL: fallbackBookURL,
             tocURL: detail.chapterListUrl,
             chapters: resolvedDescriptors,
             requestedStart: ComicNavigationTarget(chapterIndex: chapter.index, pageIndex: 0)

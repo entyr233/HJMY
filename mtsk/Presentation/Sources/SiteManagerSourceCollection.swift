@@ -26,9 +26,14 @@ struct SiteManagerSourceCollection: RandomAccessCollection {
         sourceBuffer[sourceIndices[position]]
     }
 
-    func filtering(state: SiteReplicaStateFilter, format: SiteReplicaFormatFilter = .all, query: String) -> Self {
+    func filtering(
+        state: SiteReplicaStateFilter,
+        format: SiteReplicaFormatFilter = .all,
+        group: SiteReplicaGroupFilter = .all,
+        query: String
+    ) -> Self {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard state != .all || format != .all || !trimmedQuery.isEmpty else { return self }
+        guard state != .all || format != .all || group != .all || !trimmedQuery.isEmpty else { return self }
         let normalizedQuery = trimmedQuery.folding(
             options: [.caseInsensitive, .diacriticInsensitive], locale: .current
         )
@@ -40,6 +45,11 @@ struct SiteManagerSourceCollection: RandomAccessCollection {
             case .disabled: if source.isEnabled { return false }
             }
             if let wanted = format.format, source.format != wanted { return false }
+            switch group {
+            case .all: break
+            case .ungrouped: if !SourceGroupTags.parse(source.group).isEmpty { return false }
+            case .group(let name): if !SourceGroupTags.parse(source.group).contains(name) { return false }
+            }
             guard !normalizedQuery.isEmpty else { return true }
             return [source.name, source.sourceURL, source.alias].contains { value in
                 value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
@@ -49,32 +59,28 @@ struct SiteManagerSourceCollection: RandomAccessCollection {
         return Self(sourceBuffer: sourceBuffer, sourceIndices: indices)
     }
 
-    func sectionModels(pinnedTopIDs: Set<String>) -> [SiteManagerSectionModel] {
+    /// 分节：TOP（置顶）/ 小说 / 漫画 / 音频 / 视频；本页新导入的书源排在本分区第一项，其余按权重降序、名称升序。
+    func sectionModels(pinnedTopIDs: Set<String>, highlightedIDs: Set<String> = []) -> [SiteManagerSectionModel] {
         var groups = Array(repeating: [Int](), count: 5)
         for index in sourceIndices {
             let source = sourceBuffer[index]
+            if pinnedTopIDs.contains(source.id) { groups[0].append(index); continue }
             let group: Int
-            if pinnedTopIDs.contains(source.id) {
-                group = 0
-            } else {
-                switch SiteReplicaType(sourceTypeValue: source.sourceType) {
-                case .text: group = 1
-                case .comic: group = 2
-                case .audio: group = 3
-                case .video: group = 4
-                }
+            switch SiteReplicaType(sourceTypeValue: source.sourceType) {
+            case .text: group = 1
+            case .comic: group = 2
+            case .audio: group = 3
+            case .video: group = 4
             }
             groups[group].append(index)
         }
-        let titles = ["TOP", SiteReplicaType.text.rawValue, SiteReplicaType.comic.rawValue,
-                      SiteReplicaType.audio.rawValue, SiteReplicaType.video.rawValue]
+        let titles = SiteManagerSectionIndex.titles
         return groups.enumerated().map { group, indices in
             let sortedIndices = indices.sorted { lhs, rhs in
-                let left = sourceBuffer[lhs]
-                let right = sourceBuffer[rhs]
-                if left.weight != right.weight {
-                    return left.weight > right.weight
-                }
+                let left = sourceBuffer[lhs], right = sourceBuffer[rhs]
+                let leftHighlighted = highlightedIDs.contains(left.id), rightHighlighted = highlightedIDs.contains(right.id)
+                if leftHighlighted != rightHighlighted { return leftHighlighted }
+                if left.weight != right.weight { return left.weight > right.weight }
                 return left.name.localizedCaseInsensitiveCompare(right.name) == .orderedAscending
             }
             return SiteManagerSectionModel(
@@ -85,54 +91,62 @@ struct SiteManagerSourceCollection: RandomAccessCollection {
     }
 }
 
-/// Body updates for typing, toasts or check progress reuse the same projection.
+/// 书源管理页一次求值所需的全部派生数据，按 `owner + revision + 筛选条件` 缓存复用：
+/// 输入法打字、提示条、检测进度等无关状态变化时不会重新过滤、分节或计数。
 @MainActor
 final class SiteManagerProjectionCache {
-    struct Projection {
-        let sources: SiteManagerSourceCollection
+    struct Snapshot {
+        /// 按启用状态 / 格式 / 分组 / 搜索过滤后的书源。
+        let filteredSources: SiteManagerSourceCollection
         let sections: [SiteManagerSectionModel]
+        /// 当前范围（启用状态 / 搜索 / 分组，不叠加格式本身）的各格式书源数，用于分段文案与候选项。
+        let formatCounts: [SourceFormat: Int]
+        /// 全库各格式书源数，不受任何筛选影响：决定格式筛选行是否显示，
+        /// 选中只含单一格式的分组或搜索结果时控件不会整行消失。
+        let libraryFormatCounts: [SourceFormat: Int]
+
+        var displayedSiteCount: Int {
+            filteredSources.count
+        }
     }
     private struct Key: Equatable {
         let owner: ObjectIdentifier
         let revision: Int
         let state: SiteReplicaStateFilter
         let format: SiteReplicaFormatFilter
+        let group: SiteReplicaGroupFilter
         let query: String
         let pinned: Set<String>
+        let newlyImported: Set<String>
     }
     private var key: Key?
-    private var value: Projection?
-    private struct FormatCountsKey: Equatable {
-        let owner: ObjectIdentifier
-        let revision: Int
-        let state: SiteReplicaStateFilter
-        let query: String
-    }
-    private var formatCountsKey: FormatCountsKey?
-    private var formatCountsValue: [SourceFormat: Int] = [:]
+    private var value: Snapshot?
 
-    /// 与启用状态、搜索结果同一范围；不叠加格式本身，保留切换到其他格式的入口。
-    func formatCounts(owner: ObjectIdentifier, revision: Int, sources: [SourceSummary],
-                      state: SiteReplicaStateFilter = .all, query: String = "") -> [SourceFormat: Int] {
-        let newKey = FormatCountsKey(owner: owner, revision: revision, state: state, query: query)
-        if formatCountsKey == newKey { return formatCountsValue }
-        var counts: [SourceFormat: Int] = [:]
-        for source in SiteManagerSourceCollection(sources).filtering(state: state, query: query) {
-            counts[source.format, default: 0] += 1
-        }
-        formatCountsKey = newKey
-        formatCountsValue = counts
-        return counts
-    }
-
-    func project(owner: ObjectIdentifier, revision: Int, sources: [SourceSummary],
-                 state: SiteReplicaStateFilter, format: SiteReplicaFormatFilter = .all,
-                 query: String, pinned: Set<String>) -> Projection {
-        let newKey = Key(owner: owner, revision: revision, state: state, format: format, query: query, pinned: pinned)
+    func snapshot(owner: ObjectIdentifier, revision: Int, sources: [SourceSummary],
+                  state: SiteReplicaStateFilter, format: SiteReplicaFormatFilter = .all,
+                  group: SiteReplicaGroupFilter = .all,
+                  query: String, pinned: Set<String>,
+                  newlyImported: Set<String> = []) -> Snapshot {
+        let newKey = Key(owner: owner, revision: revision, state: state, format: format, group: group,
+                         query: query, pinned: pinned, newlyImported: newlyImported)
         if key == newKey, let value { return value }
-        let filtered = SiteManagerSourceCollection(sources).filtering(state: state, format: format, query: query)
-        let projection = Projection(sources: filtered, sections: filtered.sectionModels(pinnedTopIDs: pinned))
-        key = newKey; value = projection
-        return projection
+        let allSources = SiteManagerSourceCollection(sources)
+        let filtered = allSources.filtering(state: state, format: format, group: group, query: query)
+        var formatCounts: [SourceFormat: Int] = [:]
+        for source in allSources.filtering(state: state, group: group, query: query) {
+            formatCounts[source.format, default: 0] += 1
+        }
+        var libraryFormatCounts: [SourceFormat: Int] = [:]
+        for source in sources {
+            libraryFormatCounts[source.format, default: 0] += 1
+        }
+        let snapshot = Snapshot(
+            filteredSources: filtered,
+            sections: filtered.sectionModels(pinnedTopIDs: pinned, highlightedIDs: newlyImported),
+            formatCounts: formatCounts,
+            libraryFormatCounts: libraryFormatCounts
+        )
+        key = newKey; value = snapshot
+        return snapshot
     }
 }

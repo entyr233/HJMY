@@ -42,6 +42,10 @@ struct ReaderLivePreviewContext: Equatable {
     var currentPageNumber: Int
     var totalPageCount: Int
     var bookProgress: Double
+    /// 书名：用于「书名（每章首页）」页眉/页脚模块预览。
+    var bookTitle: String = ""
+    var chapterIndex: Int = 0
+    var chapterCount: Int = 1
 
     static func sample(
         referenceViewportSize: CGSize,
@@ -74,7 +78,10 @@ struct ReaderLivePreviewContext: Equatable {
             turnPageType: turnPageType,
             currentPageNumber: 1,
             totalPageCount: 6,
-            bookProgress: 0.368
+            bookProgress: 0.368,
+            bookTitle: "红笺旧事",
+            chapterIndex: 6,
+            chapterCount: 24
         )
     }
     /// Resolves a valid positive preview viewport size without imposing artificial
@@ -448,6 +455,7 @@ struct ReaderLivePreviewView: View {
     @Environment(\.windowMetrics) private var windowMetrics
 
     @State private var renderedOutput: MTSKReaderTypesettingOutput?
+    @State private var showsInitialRenderPlaceholder = false
     @State private var committedRenderState: ReaderLivePreviewRenderState?
     @State private var inFlightRenderState: ReaderLivePreviewRenderState?
     @State private var latestOverlayLayout: ReaderViewportLayout?
@@ -610,6 +618,7 @@ struct ReaderLivePreviewView: View {
                         displayPageIndex: resolvedPage.pageIndex,
                         displayTotalPages: resolvedPage.totalPages,
                         bookProgress: context.bookProgress,
+                        bookTitle: context.bookTitle,
                         isScrollMode: context.turnPageType == 3,
                         isFullscreen: isFullscreen,
                         activeSection: activeSection,
@@ -677,7 +686,24 @@ struct ReaderLivePreviewView: View {
                             )
                     }
                 } else {
-                    context.theme.fallbackBackgroundColor
+                    ZStack {
+                        context.theme.fallbackBackgroundColor
+                        // 首次排版在后台进行；延迟显示占位，避免快速渲染时闪一下加载圈。
+                        if showsInitialRenderPlaceholder {
+                            VStack(spacing: 8) {
+                                ProgressView()
+                                    .progressViewStyle(.circular)
+                                    .tint(context.theme.subTextColor)
+                                Text("正在排版预览…")
+                                    .appChromeFont(size: 12, weight: .medium)
+                                    .foregroundStyle(context.theme.subTextColor)
+                            }
+                            .allowsHitTesting(false)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel("正在排版预览")
+                            .accessibilityIdentifier("reader.preview.rendering")
+                        }
+                    }
                 }
 
                 if !isFullscreen && context.isSampleContent {
@@ -710,6 +736,15 @@ struct ReaderLivePreviewView: View {
         }
         .onAppear {
             handleInputChange()
+        }
+        .task(id: renderedOutput == nil) {
+            guard renderedOutput == nil else {
+                if showsInitialRenderPlaceholder { showsInitialRenderPlaceholder = false }
+                return
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, renderedOutput == nil else { return }
+            showsInitialRenderPlaceholder = true
         }
         .onChangeCompat(of: inputTrigger) { _ in
             handleInputChange()
@@ -1126,6 +1161,7 @@ private struct MTSKPreviewPageCanvasView: View {
     let displayPageIndex: Int
     let displayTotalPages: Int
     let bookProgress: Double
+    let bookTitle: String
     let isScrollMode: Bool
     let isFullscreen: Bool
     let activeSection: ReaderTypographySection
@@ -1138,6 +1174,10 @@ private struct MTSKPreviewPageCanvasView: View {
 
     private var chapterPageText: String {
         ReaderPageInfoText.chapterPage(pageIndex: displayPageIndex, totalPages: displayTotalPages)
+    }
+
+    private var chapterProgressText: String {
+        ReaderPageInfoText.chapterProgress(pageIndex: displayPageIndex, totalPages: max(displayTotalPages, 1))
     }
 
     private var bookProgressText: String {
@@ -1191,7 +1231,10 @@ private struct MTSKPreviewPageCanvasView: View {
                 textColor: theme.subTextColor,
                 viewportLayout: output.viewportLayout,
                 ignoresSafeArea: false,
-                showsAccessibilityIdentifiers: false
+                showsAccessibilityIdentifiers: false,
+                chapterProgressText: chapterProgressText,
+                bookTitle: bookTitle,
+                isChapterFirstPage: displayPageIndex == 0
             )
             .frame(width: referenceSize.width, height: referenceSize.height)
 

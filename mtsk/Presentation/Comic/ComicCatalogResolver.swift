@@ -136,16 +136,6 @@ struct ComicCatalogResolver {
     ) -> [ComicChapterDescriptor] {
         items
             .filter { !$0.isVolume }
-            .map {
-                ComicChapterDescriptor(
-                    index: $0.index,
-                    id: $0.id,
-                    url: $0.url,
-                    title: $0.title,
-                    bookURL: $0.bookUrl ?? context.bookURL,
-                    tocURL: $0.baseUrl ?? $0.detailUrl ?? tocURL,
-                    ruleVariables: $0.ruleVariables
-                )
-            }
+            .map { ComicChapterDescriptor(chapter: $0, bookURL: context.bookURL, tocURL: tocURL) }
     }
 }

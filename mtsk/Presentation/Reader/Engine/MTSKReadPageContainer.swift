@@ -169,6 +169,14 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         }
     }
 
+    /// 书名：供「书名（每章首页）」页眉/页脚模块使用，只分发给已知页。
+    public var bookTitle: String = "" {
+        didSet {
+            guard oldValue != bookTitle else { return }
+            forEachKnownPageVC { $0.bookTitle = bookTitle }
+        }
+    }
+
     /// 时钟与电量。由 SwiftUI 表层下发，容器只负责分发给页。
     public var pageInfoSnapshot = ReaderPageInfoSnapshot(clockText: "", batteryLevel: nil) {
         didSet {
@@ -1478,6 +1486,7 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
         vc.widgetInsets = widgetInsets
         vc.pageInfoSnapshot = pageInfoSnapshot
         vc.totalChapterCount = totalChapterCount
+        vc.bookTitle = bookTitle
         vc.isDoubleColumn = model.isDoubleColumnSpread
         vc.pageModel = model
         #if DEBUG

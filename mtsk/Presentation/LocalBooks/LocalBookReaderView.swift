@@ -284,7 +284,6 @@ struct LocalBookReaderView: View {
     @State private var originalPresented = false
     @State private var tutorialPresented = false
     @State private var showsTapZoneEditor = false
-    @AppStorage(ReaderLongPressSelectionPreference.storageKey) private var longPressSelectText = true
     @State private var showsSelectionMenuEditor = false
     @ObservedObject private var speechSession = ReadAloudSessionStore.shared
     @ObservedObject private var audioBookSession = AudioBookSessionStore.shared
@@ -306,7 +305,6 @@ struct LocalBookReaderView: View {
     @ObservedObject private var appearance = ReaderAppearanceLibrary.shared
     @State private var allowsDialogueHighlight = PremiumGate.current?.allows(.dialogueHighlight) ?? true
     @State private var appearanceManagerMode: ReaderAppearanceManagerMode?
-    @State private var bookAppearanceDraft: ReaderBookAppearanceDraft?
     @State private var wallpaperPaywallFeature: PremiumFeature?
     @State private var wallpaperActionTask: Task<Void, Never>?
     @State private var showsChapterEditor = false
@@ -542,10 +540,11 @@ struct LocalBookReaderView: View {
             let safeTop = geometry.safeAreaInsets.top
             let safeBottom = geometry.safeAreaInsets.bottom
             let chromeVisible = barsVisible && renderedPanel != .contents
-            let floatingVisible = chromeVisible && panel == nil
+            let floatingVisible = barsVisible && panel == nil
             let topBarHeight = safeTop + ReadingChromeStyle.topBarHeight
-            let bottomLayout = panelState.bottomBarLayout
+            let bottomLayout = ReaderBottomBarLayout()
             let bottomBarHeight = safeBottom + bottomLayout.height
+            let showsProgress = !panelState.retractsProgressRow
             ZStack {
                 theme.fallbackBackgroundColor.ignoresSafeArea()
                 ReaderThemeTextureView(theme: theme).ignoresSafeArea()
@@ -579,7 +578,13 @@ struct LocalBookReaderView: View {
                                 right: viewportSafeAreaInsets.trailing
                             ),
                             fontSize: CGFloat(preferences.fontSize),
-                            textColor: theme.subTextColor
+                            textColor: theme.subTextColor,
+                            chapterProgressText: ReaderPageInfoText.chapterProgress(
+                                pageIndex: usesPageControls ? chapter : visiblePage,
+                                totalPages: max(usesPageControls ? chapterCount : visiblePageCount, 1)
+                            ),
+                            bookTitle: book.title,
+                            isChapterFirstPage: (usesPageControls ? chapter : visiblePage) == 0
                         )
                     }
                 }
@@ -603,11 +608,17 @@ struct LocalBookReaderView: View {
                         .opacity(chromeVisible ? 1 : 0)
                         .animation(AppMotion.panel(reduceMotion: reduceMotion), value: chromeVisible)
                     Spacer()
-                    ReaderBottomControls(layout: bottomLayout, stepper: readerChapterStepper,
-                                         items: bottomBarItems, animation: AppMotion.panel(reduceMotion: reduceMotion))
+                    ReaderBottomControls(
+                        layout: bottomLayout,
+                        stepper: readerChapterStepper,
+                        items: bottomBarItems,
+                        animation: AppMotion.panel(reduceMotion: reduceMotion),
+                        showsProgress: showsProgress
+                    )
                     .padding(.leading, geometry.safeAreaInsets.leading)
                     .padding(.trailing, geometry.safeAreaInsets.trailing)
-                    .padding(.bottom, safeBottom).background(bottomLayout.background)
+                    .padding(.bottom, safeBottom)
+                    .readerBottomBarBackground(bottomLayout, safeBottomInset: safeBottom)
                     .offset(y: chromeVisible || reduceMotion ? 0 : bottomBarHeight)
                     .opacity(chromeVisible ? 1 : 0)
                     .animation(AppMotion.panel(reduceMotion: reduceMotion), value: chromeVisible)
@@ -620,7 +631,7 @@ struct LocalBookReaderView: View {
                     HStack {
                         Spacer()
                         VStack(spacing: AppSpacing.large) {
-                            if !usesOriginalEPUB {
+                            if capabilities.showsReadAloud {
                                 ReaderFloatingCircleButton(systemImage: "headphones",
                                     accessibilityLabel: speechSession.readAloudBookID == LocalBookReadAloudSource.bookID(for: book) && speechSession.isPlaying ? "听书中" : "听书",
                                     action: {
@@ -637,12 +648,9 @@ struct LocalBookReaderView: View {
                         }
                     }
                 }.padding(.trailing, AppSpacing.compact).padding(.bottom, bottomLayout.height + 18)
-                .offset(x: floatingVisible || reduceMotion ? 0 : 60)
-                .opacity(floatingVisible ? 1 : 0)
-                .animation(AppMotion.panel(reduceMotion: reduceMotion), value: floatingVisible)
-                .allowsHitTesting(floatingVisible)
-                .accessibilityHidden(!floatingVisible)
-                if speechSession.isMiniPillVisible, panel == nil, !usesOriginalEPUB,
+                .readerFloatingColumnTransition(isVisible: floatingVisible, reduceMotion: reduceMotion)
+                .zIndex(9)
+                if speechSession.isMiniPillVisible, panel == nil, capabilities.showsReadAloud,
                    speechSession.readAloudBookID == annotationBookID {
                     GeometryReader { proxy in
                         // 与在线阅读器同一行：页脚（时间/电量 ↔ 进度）正中。
@@ -734,8 +742,10 @@ struct LocalBookReaderView: View {
                             .allowsHitTesting(isPanelVisible)
                             .accessibilityHidden(!isPanelVisible)
                             .animation(AppMotion.panel(reduceMotion: reduceMotion), value: isPanelVisible)
+                            .zIndex(7)
                         settingsPanelShell(renderedPanel, geometry: geometry)
                             .environment(\.colorScheme, theme.isDark ? .dark : .light)
+                            .zIndex(8)
                     }
                 }
                 ReaderSwipeGestureHintOverlay(
@@ -882,10 +892,6 @@ struct LocalBookReaderView: View {
         .sheet(item: $appearanceManagerMode) { mode in
             ReaderAppearanceManager(fontName: $preferences.fontName, themeIndex: $preferences.themeIndex,
                                     mode: mode)
-                .preferredColorScheme(theme.isDark ? .dark : .light)
-        }
-        .sheet(item: $bookAppearanceDraft) { draft in
-            ReaderBookAppearanceEditor(draft: draft, preferences: preferences, appearance: appearance)
                 .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showsChapterEditor) {
@@ -1169,7 +1175,7 @@ struct LocalBookReaderView: View {
         }
         .background(
             Color.clear
-                .fullScreenCover(item: $typographyEditorSession) { editor in
+                .sheet(item: $typographyEditorSession) { editor in
                     ReaderUnifiedTypographyEditorView(
                         preferences: preferences,
                         presetStore: .shared,
@@ -1587,38 +1593,33 @@ struct LocalBookReaderView: View {
         )
         let anchorChapter = chapter
         let anchorOffset = textOffset ?? initialTextOffset
-        let context: ReaderLivePreviewContext
-        if let content = paging.chapters[chapter],
-           !content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let liveContent: (body: String, mediaHTML: String, offset: Int)? = {
+            guard let content = paging.chapters[chapter],
+                  !content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             let projection = filteredLocalContent(for: content, chapterIndex: chapter)
-            context = ReaderLivePreviewContext(
-                chapterTitle: title,
-                contentTitle: nil,
-                bodyText: projection.text,
+            return (
+                body: projection.text,
                 mediaHTML: content.mediaHTML,
-                textOffset: projection.displayOffset(forSourceOffset: anchorOffset ?? 0),
-                isSampleContent: false,
-                referenceViewportSize: viewportSize,
-                referenceSafeAreaInsets: safeInsets,
-                theme: theme,
-                dialogueHighlight: dialogueHighlight,
-                allowsDoubleColumn: preferences.iPadDoubleCol,
-                turnPageType: preferences.turnPageType,
-                currentPageNumber: visiblePage + 1,
-                totalPageCount: max(visiblePageCount, 1),
-                bookProgress: bookProgress
+                offset: projection.displayOffset(forSourceOffset: anchorOffset ?? 0)
             )
-        } else {
-            var sample = ReaderLivePreviewContext.sample(
-                referenceViewportSize: viewportSize,
-                referenceSafeAreaInsets: safeInsets,
-                theme: theme,
-                allowsDoubleColumn: preferences.iPadDoubleCol,
-                turnPageType: preferences.turnPageType
-            )
-            sample.dialogueHighlight = dialogueHighlight
-            context = sample
-        }
+        }()
+        let context = ReaderLivePreviewContextFactory.liveOrSample(
+            chapterTitle: title,
+            contentTitle: nil,
+            bodyText: liveContent?.body,
+            mediaHTML: liveContent?.mediaHTML,
+            textOffset: liveContent?.offset ?? 0,
+            viewportSize: viewportSize,
+            safeAreaInsets: safeInsets,
+            theme: theme,
+            dialogueHighlight: dialogueHighlight,
+            allowsDoubleColumn: preferences.iPadDoubleCol,
+            turnPageType: preferences.turnPageType,
+            currentPageNumber: visiblePage + 1,
+            totalPageCount: max(visiblePageCount, 1),
+            bookProgress: bookProgress,
+            bookTitle: book.title
+        )
         typographyEditorSession = LocalTypographyEditorSession(
             context: context,
             anchorChapter: anchorChapter,
@@ -1647,7 +1648,6 @@ struct LocalBookReaderView: View {
             || showsSelectionMenuEditor
             || typographyEditorSession != nil
             || appearanceManagerMode != nil
-            || bookAppearanceDraft != nil
             || wallpaperPaywallFeature != nil
             || appearanceMessage != nil
             || listeningRequest != nil
@@ -1684,9 +1684,14 @@ struct LocalBookReaderView: View {
         panelContentDirection = panelNavigation.open(
             target, asDetail: returningToParent || (target.isSettingsDetail && panel != nil))
         let animation = panelState.openingAnimation(reduceMotion: reduceMotion, isFullScreen: false)
+        // 面板状态先落位，再按 chrome 自身曲线显现顶底栏：从沉浸态直接开面板时悬浮按钮不会中途闪出。
         withAnimation(animation) {
             panelState.applyOpen(target)
-            barsVisible = true
+        }
+        if !barsVisible {
+            withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) {
+                barsVisible = true
+            }
         }
         if target == .speech {
             Task { await refreshSpeechResumeProgress() }
@@ -2336,7 +2341,8 @@ struct LocalBookReaderView: View {
     /// 设置类面板走与在线阅读器相同的共用外壳（`ReaderPanelShell`）：高度预算、标题栏和进出场滑移一致。
     /// 返回回导航栈的上一层（通常是「设置」），切换带方向动画，与在线一致。
     private func settingsPanelShell(_ target: Panel, geometry: GeometryProxy) -> some View {
-        ReaderPanelShell(
+        let layout = ReaderBottomBarLayout()
+        return ReaderPanelShell(
             title: panelTitle(target),
             backTitle: panelNavigation.parent.map { panelTitle($0) },
             onBack: panelNavigation.parent.map { parent in { open(parent, returningToParent: true) } },
@@ -2348,14 +2354,14 @@ struct LocalBookReaderView: View {
                 })
                 : nil,
             idealContentHeight: panelIdealContentHeight(for: target),
+            fitsContentHeight: target == .settings,
             isVisible: isPanelVisible,
             reduceMotion: reduceMotion,
             horizontalInsets: EdgeInsets(top: 0, leading: geometry.safeAreaInsets.leading,
                                           bottom: geometry.safeAreaInsets.bottom, trailing: geometry.safeAreaInsets.trailing),
             safeBottomInset: geometry.safeAreaInsets.bottom,
-            toolbarHeight: panelState.bottomBarLayout.height,
-            bottomOffset: panelState.bottomBarLayout.height + geometry.safeAreaInsets.bottom,
-            animation: AppMotion.panel(reduceMotion: reduceMotion),
+            toolbarHeight: layout.panelAnchorHeight,
+            bottomOffset: layout.panelAnchorHeight + geometry.safeAreaInsets.bottom,
             cardAccessibilityIdentifier: "local.reader.panel",
             contentAccessibilityIdentifier: nil
         ) {
@@ -2409,6 +2415,8 @@ struct LocalBookReaderView: View {
         ReaderQuickSettingsPanel(fontSize: $preferences.fontSize, fontWeight: $preferences.fontWeight,
             horizontalPadding: Binding(get: { preferences.horizontalPadding }, set: { preferences.horizontalPadding = $0 }),
             lineSpacing: Binding(get: { preferences.lineSpacing }, set: { preferences.lineSpacing = $0 }),
+            wordSpacing: Binding(get: { preferences.wordSpacing }, set: { preferences.wordSpacing = $0 }),
+            paragraphSpacing: Binding(get: { preferences.paragraphSpacing }, set: { preferences.paragraphSpacing = $0 }),
             brightness: brightnessController.displayedBrightness,
             followsSystemBrightness: brightnessController.followsSystemBrightness,
             selectedTheme: theme, themeChoices: quickThemes,
@@ -2420,9 +2428,7 @@ struct LocalBookReaderView: View {
             onBrightnessChange: { brightnessController.setManualBrightness($0) },
             onFollowsSystemBrightnessChange: { brightnessController.setFollowsSystemBrightness($0) },
             isBookAppearanceEnabled: preferences.isBookAppearanceEnabled,
-            bookAppearanceStatus: preferences.appearanceSchemeSummary,
-            editingScopeNotice: preferences.activeEditingScopeNotice,
-            onOpenBookAppearance: preferences.isBookAppearanceAvailable ? { openBookAppearanceEditor() } : nil)
+            editingScopeNotice: preferences.activeEditingScopeNotice)
     }
 
     @ViewBuilder private func panelContent(_ target: Panel) -> some View {
@@ -2569,19 +2575,19 @@ struct LocalBookReaderView: View {
             if usesPDFImageLayout {
                 ReaderSettingsDivider()
                 HStack(spacing: 0) {
-                    ReaderToolbarTextButton(title: "章名", isSelected: preferences.showChapterTitle) { preferences.showChapterTitle.toggle() }
+                    ReaderToolbarTextButton(title: "章名", isSelected: preferences.showChapterTitle) { preferences.setPageInfoModuleEnabled(.chapterTitle, !preferences.showChapterTitle) }
                     ReaderSettingsVerticalDivider()
-                    ReaderToolbarTextButton(title: "进度", isSelected: preferences.showChapterProgress) { preferences.showChapterProgress.toggle() }
+                    ReaderToolbarTextButton(title: "进度", isSelected: preferences.showChapterProgress) { preferences.setPageInfoModuleEnabled(.chapterPage, !preferences.showChapterProgress) }
                     ReaderSettingsVerticalDivider()
-                    ReaderToolbarTextButton(title: "百分比", isSelected: preferences.showBookProgress) { preferences.showBookProgress.toggle() }
+                    ReaderToolbarTextButton(title: "百分比", isSelected: preferences.showBookProgress) { preferences.setPageInfoModuleEnabled(.bookProgress, !preferences.showBookProgress) }
                 }.padding(.horizontal, 18).padding(.vertical, 10)
                 ReaderSettingsDivider()
                 HStack(spacing: 0) {
-                    ReaderToolbarTextButton(title: "时间", isSelected: preferences.showTime) { preferences.showTime.toggle() }
+                    ReaderToolbarTextButton(title: "时间", isSelected: preferences.showTime) { preferences.setPageInfoModuleEnabled(.time, !preferences.showTime) }
                     ReaderSettingsVerticalDivider()
-                    ReaderToolbarTextButton(title: "电池", isSelected: preferences.showBatteryView) { preferences.showBatteryView.toggle() }
+                    ReaderToolbarTextButton(title: "电池", isSelected: preferences.showBatteryView) { preferences.setPageInfoModuleEnabled(.batteryIcon, !preferences.showBatteryView) }
                     ReaderSettingsVerticalDivider()
-                    ReaderToolbarTextButton(title: "电量", isSelected: preferences.showBatteryLabel) { preferences.showBatteryLabel.toggle() }
+                    ReaderToolbarTextButton(title: "电量", isSelected: preferences.showBatteryLabel) { preferences.setPageInfoModuleEnabled(.batteryLevel, !preferences.showBatteryLabel) }
                 }.padding(.horizontal, 18).padding(.vertical, 10)
             }
         }.background(ReaderSettingsStyle.panelBackground)
@@ -2604,19 +2610,6 @@ struct LocalBookReaderView: View {
             onOpenTypography: { openTypographyEditor() },
             onOpenMore: { open(.more) }
         )
-    }
-    private func openBookAppearanceEditor() {
-        wallpaperActionTask?.cancel()
-        wallpaperActionTask = Task {
-            do {
-                bookAppearanceDraft = try await preferences.editBookAppearance(using: appearance)
-            } catch is CancellationError {
-            } catch let required as PremiumRequiredError {
-                wallpaperPaywallFeature = required.feature
-            } catch {
-                appearanceMessage = error.localizedDescription
-            }
-        }
     }
     private func settingsAction(_ title: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {

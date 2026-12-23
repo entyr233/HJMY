@@ -105,19 +105,3 @@ struct AppSecondaryButtonStyle: ButtonStyle {
         }
     }
 }
-
-/// 1:1 香色经典标准操作按键（反汇编自 ReadErrorView/LCRmdButton: 5pt 圆角，RGB(252, 148, 38)）。
-struct AppOrangeButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .appFont(size: 15, weight: .medium)
-            .foregroundStyle(.white)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: AppRadius.button, style: .continuous)
-                    .fill(XiangseStyle.buttonOrange)
-            )
-            .opacity(configuration.isPressed ? 0.35 : 1)
-    }
-}

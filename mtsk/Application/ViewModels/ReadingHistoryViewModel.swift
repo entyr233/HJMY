@@ -74,8 +74,8 @@ struct ReadingHistorySection: Identifiable, Hashable, Sendable {
     var title: String { bucket.title }
 }
 
-struct ReadingHistoryItem: Identifiable, Hashable, Sendable {
-    enum Origin: Hashable, Sendable {
+struct ReadingHistoryItem: Identifiable, Hashable, Sendable, Codable {
+    enum Origin: Hashable, Sendable, Codable {
         case online(
             bookID: String,
             sourceID: String,
@@ -402,12 +402,13 @@ final class ReadingHistoryViewModel: ObservableObject {
         let resolvedSourceName = (sourceName?.isEmpty == false ? sourceName : nil)
             ?? (sourceID.isEmpty ? String(localized: "在线书源") : sourceID)
 
-        let runtimeKind = BookRuntimeKindStore.shared.sourceType(
+        let runtimeKind = BookRuntimeKindStore.shared.resolvedSourceType(
             sourceID: sourceID,
             bookID: entry.bookID,
-            urls: [detailURL]
+            urls: [detailURL, entry.chapterURL],
+            fallbackSourceType: storedSource?.sourceType
         )
-        let resolvedSourceType = runtimeKind ?? storedSource?.sourceType
+        let resolvedSourceType = runtimeKind
         let customCoverPath: String? = {
             guard let name = snapshot.customCover,
                   let url = BookCustomCoverFiles.url(for: name),

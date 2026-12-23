@@ -55,22 +55,19 @@ struct BookshelfStandardHeaderIconLabel: View {
 
 // MARK: - 灯下刊头（dengxia）
 
-struct BookshelfDengxiaHeaderBar<Leading: View, ImportMenu: View, Sort: View, Selection: View, Display: View>: View {
+struct BookshelfDengxiaHeaderBar<Leading: View, Sort: View, Selection: View, Display: View>: View {
     private let leading: Leading
-    private let importMenu: ImportMenu
     private let sort: Sort
     private let selection: Selection
     private let display: Display
 
     init(
         @ViewBuilder leading: () -> Leading,
-        @ViewBuilder importMenu: () -> ImportMenu,
         @ViewBuilder sort: () -> Sort,
         @ViewBuilder selection: () -> Selection,
         @ViewBuilder display: () -> Display
     ) {
         self.leading = leading()
-        self.importMenu = importMenu()
         self.sort = sort()
         self.selection = selection()
         self.display = display()
@@ -80,7 +77,6 @@ struct BookshelfDengxiaHeaderBar<Leading: View, ImportMenu: View, Sort: View, Se
         HStack(spacing: 4) {
             leading
             Spacer(minLength: 8)
-            importMenu
             sort
             selection
             display

@@ -508,6 +508,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         host.widgetInsets = widgetInsets
         host.pageInfoSnapshot = pageInfoSnapshot
         host.totalChapterCount = totalChapterCount
+        host.bookTitle = bookTitle
         host.speakingColor = UIColor.systemOrange.withAlphaComponent(0.18)
         host.bookAnnotations = annotations
     }

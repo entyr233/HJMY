@@ -204,7 +204,6 @@ private struct ReaderScreen: View {
     @ObservedObject private var appearance = ReaderAppearanceLibrary.shared
     @State private var allowsDialogueHighlight = PremiumGate.current?.allows(.dialogueHighlight) ?? true
     @State private var appearanceManagerMode: ReaderAppearanceManagerMode?
-    @State private var bookAppearanceDraft: ReaderBookAppearanceDraft?
     @State private var wallpaperPaywallFeature: PremiumFeature?
     @State private var wallpaperActionTask: Task<Void, Never>?
     @State private var showsContentFilter = false
@@ -220,7 +219,6 @@ private struct ReaderScreen: View {
     @State private var showsSelectionMenuEditor = false
     @State private var swipeGestureFeedback = ReaderSwipeGestureFeedbackState()
     @State private var showsBookFanjianDialog = false
-    @AppStorage(ReaderLongPressSelectionPreference.storageKey) private var longPressSelectText = true
     /// 听书进度与当前阅读位置不在同一章时，让用户选从哪里听（参照 Kindle/Audible 的 Whispersync 做法）。
     @State private var readAloudPositionChoice: ReadAloudPositionChoice?
     /// 最近一次请求开始听书的时间，只用来记录“点击到第一句朗读”的耗时。
@@ -594,7 +592,7 @@ private struct ReaderScreen: View {
             .premiumPaywallSheet(feature: $wallpaperPaywallFeature)
             .background(
                 Color.clear
-                    .fullScreenCover(item: $typographyEditorSession) { editor in
+                    .sheet(item: $typographyEditorSession) { editor in
                         ReaderUnifiedTypographyEditorView(
                             preferences: readerPreferences,
                             presetStore: .shared,
@@ -900,10 +898,6 @@ private struct ReaderScreen: View {
         .sheet(item: $appearanceManagerMode) { mode in
             ReaderAppearanceManager(fontName: preferenceBinding(\.fontName), themeIndex: preferenceBinding(\.themeIndex),
                                     mode: mode)
-                .preferredColorScheme(readerPreferredColorScheme)
-        }
-        .sheet(item: $bookAppearanceDraft) { draft in
-            ReaderBookAppearanceEditor(draft: draft, preferences: readerPreferences, appearance: appearance)
                 .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(isPresented: $showsReviewSources) {
@@ -1506,7 +1500,7 @@ private struct ReaderScreen: View {
 
     private var readerChrome: some View {
         let topHeight = readerSafeAreaTopInset + ReadingChromeStyle.topBarHeight
-        let bottomHeight = readerSafeAreaBottomInset + readerBottomChromeHeight
+        let bottomHeight = readerSafeAreaBottomInset + readerBottomBarLayout.height
         let showsFloatingActions = !barsHidden && activePanel == nil && catalogJumpPhase == nil
         let barsYield = barsHidden || activePanel == .catalog || renderedPanel == .catalog || catalogJumpPhase != nil
         // Before the renderer is ready there is no center-tap handler to reveal
@@ -1543,7 +1537,7 @@ private struct ReaderScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
 
-            // 左上「?」看翻页区域，右侧悬浮听书/夜间；随工具栏淡入并从屏边滑入。
+            // 左上「?」看翻页区域；随工具栏淡入并从屏边滑入。
             if !readerTutorialNeverShow {
                 ReaderFloatingCircleButton(
                     systemImage: "questionmark",
@@ -1571,14 +1565,11 @@ private struct ReaderScreen: View {
                 .accessibilityHidden(barsYield)
         }
         .overlay(alignment: .bottomTrailing) {
+            // 右下听书/夜间只在阅读菜单可见且没有卡片面板时出现；锚点使用完整底栏常量。
             ReaderFloatingActionColumn(items: readerFloatingActions)
                 .padding(.trailing, viewportSafeAreaInsets.trailing + AppSpacing.small)
                 .padding(.bottom, bottomHeight + 20)
-                .offset(x: showsFloatingActions || reduceMotion ? 0 : 60)
-                .opacity(showsFloatingActions ? 1 : 0)
-                .animation(readerChromeAnimation, value: showsFloatingActions)
-                .allowsHitTesting(showsFloatingActions)
-                .accessibilityHidden(!showsFloatingActions)
+                .readerFloatingColumnTransition(isVisible: showsFloatingActions, reduceMotion: reduceMotion)
         }
         .ignoresSafeArea()
         // Controls declare their accessibility visibility individually so the
@@ -1627,7 +1618,7 @@ private struct ReaderScreen: View {
             bookTitle: ChineseConverter.convert(viewModel.bookTitle, mode: effectiveFanjianMode),
             chapterTitle: ChineseConverter.convert(visibleChapterTitle, mode: effectiveFanjianMode),
             isBookmarked: isCurrentPageBookmarked,
-            showsBookmark: ReaderCapabilities.online.showsBookmarks,
+            showsBookmark: capabilities.showsBookmarks,
             chapterAccessibilityValue: visibleChapterTitle,
             horizontalInsets: viewportSafeAreaInsets,
             onBack: { exitReader(reason: "backButton") },
@@ -1792,17 +1783,25 @@ private struct ReaderScreen: View {
     }
 
     private var bottomOverlay: some View {
-        ReaderBottomControls(layout: panelState.bottomBarLayout, stepper: readerChapterStepper,
-                             items: bottomBarItems, animation: readerChromeAnimation)
-            .padding(.leading, viewportSafeAreaInsets.leading)
-            .padding(.trailing, viewportSafeAreaInsets.trailing)
-            .padding(.bottom, readerSafeAreaBottomInset)
-            .background(panelState.bottomBarLayout.background.ignoresSafeArea(edges: .bottom))
+        let layout = readerBottomBarLayout
+        return ReaderBottomControls(
+            layout: layout,
+            stepper: readerChapterStepper,
+            items: bottomBarItems,
+            animation: readerChromeAnimation,
+            showsProgress: !panelState.retractsProgressRow
+        )
+        .padding(.leading, viewportSafeAreaInsets.leading)
+        .padding(.trailing, viewportSafeAreaInsets.trailing)
+        .padding(.bottom, readerSafeAreaBottomInset)
+        .readerBottomBarBackground(layout, safeBottomInset: readerSafeAreaBottomInset)
     }
+
+    private var capabilities: ReaderCapabilities { .online }
 
     private var bottomBarItems: [ReaderBottomBar.Item] {
         ReaderBottomBar.makeItems(
-            capabilities: ReaderCapabilities.online,
+            capabilities: capabilities,
             isSelected: { id in
                 switch id {
                 case "catalog": return activePanel == .catalog
@@ -1856,7 +1855,7 @@ private struct ReaderScreen: View {
     }
 
     private var readerToolbarPanelBottomOffset: CGFloat {
-        readerBottomChromeHeight + readerSafeAreaBottomInset
+        readerPanelAnchorHeight + readerSafeAreaBottomInset
     }
 
     private var isReaderChromeVisible: Bool {
@@ -1887,7 +1886,8 @@ private struct ReaderScreen: View {
             snapshot: pageInfoSnapshot,
             safeAreaInsets: activeWindowSafeAreaInsets,
             fontSize: CGFloat(fontSize),
-            textColor: readerSubTextColor.opacity(0.62)
+            textColor: readerSubTextColor.opacity(0.62),
+            bookTitle: ChineseConverter.convert(viewModel.bookTitle, mode: effectiveFanjianMode)
         )
         .transition(.opacity)
     }
@@ -2043,7 +2043,6 @@ private struct ReaderScreen: View {
             || bookshelfSaveError != nil
             || typographyEditorSession != nil
             || appearanceManagerMode != nil
-            || bookAppearanceDraft != nil
             || wallpaperPaywallFeature != nil
             || isShowingTTSConfigSheet
             || listeningRequest != nil
@@ -2110,7 +2109,7 @@ private struct ReaderScreen: View {
                 idealContentHeight: 340,
                 containerHeight: proxy.size.height,
                 safeBottom: readerSafeAreaBottomInset,
-                toolbarHeight: readerBottomChromeHeight
+                toolbarHeight: readerPanelAnchorHeight
             )
             bottomMovingPanel(height: allocation.outerHeight) {
                 ScrollView(.vertical, showsIndicators: true) {
@@ -2194,13 +2193,13 @@ private struct ReaderScreen: View {
                 ? AnyView(ReaderInteractionHelpMenu(chromeStyle: .readerChrome) { openTutorialPanel() })
                 : nil,
             idealContentHeight: toolbarExtensionIdealHeight(for: panel),
+            fitsContentHeight: panel == .settings,
             isVisible: isRenderedPanelVisible,
             reduceMotion: reduceMotion,
             horizontalInsets: viewportSafeAreaInsets,
             safeBottomInset: readerSafeAreaBottomInset,
-            toolbarHeight: hidesGhostToolbar ? 0 : readerBottomChromeHeight,
-            bottomOffset: hidesGhostToolbar ? readerSafeAreaBottomInset : readerToolbarPanelBottomOffset,
-            animation: readerChromeAnimation
+            toolbarHeight: hidesGhostToolbar ? 0 : readerPanelAnchorHeight,
+            bottomOffset: hidesGhostToolbar ? readerSafeAreaBottomInset : readerToolbarPanelBottomOffset
         ) {
             toolbarExtensionPanelContent(for: panel)
                 .id(panel.id)
@@ -2221,8 +2220,11 @@ private struct ReaderScreen: View {
         }
     }
 
-    private var readerBottomChromeHeight: CGFloat {
-        panelState.bottomBarLayout.height
+    private var readerBottomBarLayout: ReaderBottomBarLayout { ReaderBottomBarLayout() }
+
+    /// 面板贴靠高度：工具栏顶部，不包含进度行。
+    private var readerPanelAnchorHeight: CGFloat {
+        readerBottomBarLayout.panelAnchorHeight
     }
 
     private func bottomMovingPanel<Content: View>(height: CGFloat, @ViewBuilder content: () -> Content) -> some View {
@@ -2312,6 +2314,8 @@ private struct ReaderScreen: View {
             fontWeight: preferenceBinding(\.fontWeight),
             horizontalPadding: preferenceBinding(\.horizontalPadding),
             lineSpacing: preferenceBinding(\.lineSpacing),
+            wordSpacing: preferenceBinding(\.wordSpacing),
+            paragraphSpacing: preferenceBinding(\.paragraphSpacing),
             brightness: brightnessController.displayedBrightness,
             followsSystemBrightness: brightnessController.followsSystemBrightness,
             selectedTheme: readerTheme,
@@ -2338,11 +2342,7 @@ private struct ReaderScreen: View {
             onBrightnessChange: { brightnessController.setManualBrightness($0) },
             onFollowsSystemBrightnessChange: { brightnessController.setFollowsSystemBrightness($0) },
             isBookAppearanceEnabled: readerPreferences.isBookAppearanceEnabled,
-            bookAppearanceStatus: readerPreferences.appearanceSchemeSummary,
-            editingScopeNotice: readerPreferences.activeEditingScopeNotice,
-            onOpenBookAppearance: readerPreferences.isBookAppearanceAvailable ? {
-                openBookAppearanceEditor()
-            } : nil
+            editingScopeNotice: readerPreferences.activeEditingScopeNotice
         )
     }
 
@@ -2774,7 +2774,7 @@ private struct ReaderScreen: View {
             currentChapterID: frozenCatalogChapterID ?? currentCatalogChapterID,
             cachedChapterIDs: cachedChapterIDs,
             bookmarks: bookmarks,
-            showsBookmarks: true,
+            showsBookmarks: capabilities.showsBookmarks,
             isLoading: viewModel.isRefreshingCatalog || (viewModel.isLoading && viewModel.chapters.isEmpty),
             errorMessage: viewModel.chapters.isEmpty ? viewModel.errorMessage : nil,
             continuationTitle: nil,
@@ -2800,10 +2800,10 @@ private struct ReaderScreen: View {
             },
             onSwitchSource: nil,
             catalogSnapshot: displayCatalog ?? original,
-            showsRefreshButton: true,
+            showsRefreshButton: capabilities.showsCatalogRefresh,
             conversionMode: effectiveFanjianMode,
             annotations: annotationController.annotations,
-            showsAnnotations: true,
+            showsAnnotations: capabilities.showsAnnotations,
             onSelectAnnotation: { entry in
                 jumpToAnnotation(entry)
             },
@@ -3803,12 +3803,6 @@ private struct ReaderScreen: View {
         ]
     }
 
-    private func openBookAppearanceEditor() {
-        performWallpaperAction {
-            bookAppearanceDraft = try await readerPreferences.editBookAppearance(using: appearance)
-        }
-    }
-
     private func selectReaderFont(_ option: ReaderFontOption) {
         guard option.isAvailable else {
             Task { await showToast("当前设备未安装这个字体，请通过导入与管理添加字体文件。") }
@@ -4420,59 +4414,6 @@ private struct ReaderScreen: View {
         recapTask?.cancel()
         recapTask = nil
         recapState = nil
-    }
-
-    private func requestRecap() {
-        guard OnDeviceReadingAIService.isAvailable else { return }
-        recapTask?.cancel()
-        recapState = .loading
-        let currentIndex = visibleChapterIndex
-        let chapters = viewModel.chapters
-        let range = ReadingAIContextBuilder.recapChapterIndexRange(currentChapterIndex: currentIndex, lookbackChapters: 2)
-        let bookTitle = viewModel.bookTitle
-        let chapterID = visibleChapterID
-        let currentExcerpt: String
-        if currentPageLocationChapterID == chapterID, viewModel.currentChapter.id == chapterID,
-           let content = viewModel.content {
-            currentExcerpt = ReadingAIContextBuilder.boundedChapterExcerpt(
-                displayedContent(from: content), readThroughUTF16Offset: currentPageLocation.textOffset
-            )
-        } else {
-            currentExcerpt = ""
-        }
-        let bookURL = viewModel.catalogCacheBookURL
-        let cacheRepository = container.cacheRepository
-        recapTask = Task {
-            var excerpts: [(title: String, text: String)] = []
-            for index in range {
-                guard chapters.indices.contains(index) else { continue }
-                let chapter = chapters[index]
-                guard !chapter.isVolume else { continue }
-                let excerpt: String
-                if index == currentIndex {
-                    excerpt = chapter.id == chapterID ? currentExcerpt : ""
-                } else {
-                    let cached = try? await cacheRepository.fetch(
-                        sourceID: chapter.sourceID, chapterURL: chapter.url, bookURL: chapter.contentCacheBookURL(fallback: bookURL)
-                    )
-                    excerpt = ReadingAIContextBuilder.boundedChapterExcerpt(cached?.cleanContent ?? "")
-                }
-                guard !Task.isCancelled else { return }
-                if !excerpt.isEmpty { excerpts.append((title: chapter.title, text: excerpt)) }
-            }
-            guard !excerpts.isEmpty else {
-                recapState = .failed(String(localized: "附近的章节还没有缓存正文，暂时无法生成前情回顾。"))
-                return
-            }
-            do {
-                let recap = try await OnDeviceReadingAIService.recap(bookTitle: bookTitle, chapterExcerpts: excerpts)
-                guard !Task.isCancelled else { return }
-                recapState = .result(recap)
-            } catch {
-                guard !Task.isCancelled else { return }
-                recapState = .failed(error.localizedDescription)
-            }
-        }
     }
 
     private func loadExportCover(urlString: String?) async -> (data: Data, mediaType: String)? {
@@ -5587,9 +5528,16 @@ private struct ReaderScreen: View {
         panelContentDirection = panelNavigation.open(panel, asDetail: returningToParent || (panel.isSettingsDetail && activePanel != nil))
         let animation = panelState.openingAnimation(reduceMotion: reduceMotion, isFullScreen: false)
         ReaderPerformance.event("PanelOpen")
+        // 面板状态先落位，再按 chrome 自身曲线切换顶底栏：
+        // 从沉浸态直接开面板时悬浮按钮不会中途闪出，顶底栏也不跟着面板弹簧抖动。
+        if preservesJumpBackdrop, !barsHidden {
+            withAnimation(readerChromeAnimation) { barsHidden = true }
+        }
         withAnimation(animation) {
             panelState.applyOpen(panel)
-            barsHidden = preservesJumpBackdrop
+        }
+        if !preservesJumpBackdrop, barsHidden {
+            withAnimation(readerChromeAnimation) { barsHidden = false }
         }
     }
 
@@ -5643,39 +5591,27 @@ private struct ReaderScreen: View {
         let anchorChapterID = viewModel.currentChapter.id
         let anchorOffset = currentPageLocation.textOffset
         let liveContent = viewModel.content.map { (content: $0, body: displayedContent(from: $0)) }
-        let context: ReaderLivePreviewContext
-        if let liveContent,
-           !liveContent.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let convertedTitle = ChineseConverter.convert(viewModel.currentChapter.title, mode: effectiveFanjianMode)
-            let convertedContentTitle = ChineseConverter.convert(liveContent.content.title ?? "", mode: effectiveFanjianMode)
-            context = ReaderLivePreviewContext(
-                chapterTitle: convertedTitle,
-                contentTitle: convertedContentTitle.isEmpty ? nil : convertedContentTitle,
-                bodyText: liveContent.body,
-                mediaHTML: liveContent.content.cleanContent,
-                textOffset: anchorOffset,
-                isSampleContent: false,
-                referenceViewportSize: viewportSize,
-                referenceSafeAreaInsets: safeInsets,
-                theme: readerTheme,
-                dialogueHighlight: dialogueHighlight,
-                allowsDoubleColumn: readerPreferences.iPadDoubleCol,
-                turnPageType: readerPreferences.turnPageType,
-                currentPageNumber: currentPage + 1,
-                totalPageCount: max(totalPages, 1),
-                bookProgress: currentToolbarProgress
-            )
-        } else {
-            var sample = ReaderLivePreviewContext.sample(
-                referenceViewportSize: viewportSize,
-                referenceSafeAreaInsets: safeInsets,
-                theme: readerTheme,
-                allowsDoubleColumn: readerPreferences.iPadDoubleCol,
-                turnPageType: readerPreferences.turnPageType
-            )
-            sample.dialogueHighlight = dialogueHighlight
-            context = sample
+        let convertedTitle = ChineseConverter.convert(viewModel.currentChapter.title, mode: effectiveFanjianMode)
+        let convertedContentTitle = liveContent.map {
+            ChineseConverter.convert($0.content.title ?? "", mode: effectiveFanjianMode)
         }
+        let context = ReaderLivePreviewContextFactory.liveOrSample(
+            chapterTitle: convertedTitle,
+            contentTitle: convertedContentTitle.flatMap { $0.isEmpty ? nil : $0 },
+            bodyText: liveContent?.body,
+            mediaHTML: liveContent?.content.cleanContent,
+            textOffset: anchorOffset,
+            viewportSize: viewportSize,
+            safeAreaInsets: safeInsets,
+            theme: readerTheme,
+            dialogueHighlight: dialogueHighlight,
+            allowsDoubleColumn: readerPreferences.iPadDoubleCol,
+            turnPageType: readerPreferences.turnPageType,
+            currentPageNumber: currentPage + 1,
+            totalPageCount: max(totalPages, 1),
+            bookProgress: currentToolbarProgress,
+            bookTitle: ChineseConverter.convert(viewModel.bookTitle, mode: effectiveFanjianMode)
+        )
         typographyEditorSession = TypographyEditorSession(
             context: context,
             anchorChapterID: anchorChapterID,

@@ -382,6 +382,9 @@ final class SourceBrowserViewController: UIViewController {
             WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         )
         webView = WKWebView(frame: .zero, configuration: config)
+        if let userAgent = presentationOptions.userAgent {
+            webView.customUserAgent = userAgent
+        }
         // 页面加载前不要露出 WebKit 默认的白底。
         webView.isOpaque = false
         webView.backgroundColor = .systemBackground

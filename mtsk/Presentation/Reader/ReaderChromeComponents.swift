@@ -19,9 +19,8 @@ extension View {
     }
 }
 
+/// 经典皮肤底栏按钮（纸墨皮肤由 `ReaderBottomBar` 的 `InkReaderBarIcon` 分支负责，皮肤判定统一走 `readerBars.isInk`）。
 struct ReaderBottomToolbarButton: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     let title: String
     let assetName: String
     let selectedAssetName: String
@@ -32,53 +31,7 @@ struct ReaderBottomToolbarButton: View {
     /// 可选测试标识（文字阅读器传 nil；漫画透传 comic.tab.*）。
     var accessibilityID: String? = nil
 
-    @ViewBuilder
     var body: some View {
-        if AppSkinLayout.active.readerChrome.isInk {
-            inkBody
-        } else {
-            classicBody
-        }
-    }
-
-    /// 新版：线性 SF 图标 + 小字；选中时图标落在一枚朱砂浅底胶囊里。
-    private var inkBody: some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                Group {
-                    if let symbol = InkReader.symbol(forAsset: assetName) {
-                        Image(systemName: symbol)
-                            .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
-                    } else {
-                        Image(isSelected ? selectedAssetName : assetName)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 24, height: 24)
-                    }
-                }
-                .frame(width: 48, height: 28)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(InkReader.accentSoft)
-                        .opacity(isSelected ? 1 : 0)
-                        .scaleEffect(isSelected ? 1 : 0.6)
-                )
-                Text(title)
-                    .appChromeFont(size: 11, weight: isSelected ? .semibold : .regular)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .foregroundStyle(isSelected ? InkReader.accent : InkReader.secondary)
-            .animation(reduceMotion ? nil : InkReader.selectSpring, value: isSelected)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(InkReaderPressStyle())
-        .frame(maxWidth: .infinity, minHeight: ReadingChromeStyle.toolbarHeight)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .optionalAccessibilityIdentifier(accessibilityID)
-    }
-
-    private var classicBody: some View {
         Button(action: action) {
             VStack(spacing: 2) {
                 Image(isSelected ? selectedAssetName : assetName)
@@ -155,7 +108,8 @@ struct ReaderBottomChapterStepper: View {
 
     @ViewBuilder
     var body: some View {
-        if AppSkinLayout.active.readerChrome.isInk {
+        // 底栏部件统一按 `readerBars` 判定皮肤，避免与 `ReaderBottomBar` 各自读不同字段。
+        if AppSkinLayout.active.readerBars.isInk {
             inkBody
         } else {
             classicBody
@@ -192,7 +146,11 @@ struct ReaderBottomChapterStepper: View {
             .foregroundStyle(isEnabled ? InkReader.text.opacity(0.86) : InkReader.tertiary)
             .padding(.horizontal, 10)
             .frame(height: 30)
-            .background(Capsule(style: .continuous).fill(InkReader.fill).opacity(isEnabled ? 1 : 0.5))
+            .background(
+                Capsule(style: .continuous)
+                    .fill(InkChrome.paperBar)
+                    .overlay(Capsule(style: .continuous).strokeBorder(ReadingChromeStyle.hairline, lineWidth: 0.5))
+            )
             .frame(height: ReadingChromeStyle.stepperHeight)
             .contentShape(Rectangle())
         }
@@ -204,7 +162,6 @@ struct ReaderBottomChapterStepper: View {
     private var classicBody: some View {
         HStack(spacing: 0) {
             stepButton(previousTitle, isEnabled: canGoPrevious, action: onPrevious)
-            ReaderStepperDivider()
             ReaderToolbarProgressSlider(
                 progress: progress,
                 isEnabled: totalPages > 1,
@@ -213,7 +170,6 @@ struct ReaderBottomChapterStepper: View {
                 onChange: onScrub
             )
             .padding(.horizontal, 14)
-            ReaderStepperDivider()
             stepButton(nextTitle, isEnabled: canGoNext, action: onNext)
         }
     }
@@ -223,10 +179,19 @@ struct ReaderBottomChapterStepper: View {
             Text(title)
                 .appChromeFont(size: 15)
                 .foregroundStyle(isEnabled ? ReadingChromeStyle.iconTint : .white.opacity(0.25))
+                .frame(width: 66, height: 36)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(ReadingChromeStyle.controlBackground)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(ReadingChromeStyle.hairline, lineWidth: 0.5)
+                        )
+                )
                 .frame(width: 66, height: ReadingChromeStyle.stepperHeight)
+                .contentShape(Rectangle())
         }
         .disabled(!isEnabled)
-        .contentShape(Rectangle())
         .accessibilityLabel(title)
     }
 }
@@ -305,207 +270,214 @@ struct ReaderToolbarProgressSlider: View {
     let totalPages: Int
     let onChange: (Double) -> Void
     @State private var isDragging: Bool = false
+    /// 拖动进度条时按分段触发选择触感，避免每个像素都震动。
+    @State private var lastHapticBucket: Int?
 
-    var body: some View {
-        sliderBody
-            .frame(height: 36)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("阅读进度")
-            .accessibilityValue("\(Int((min(max(progress, 0), 1) * 100).rounded()))%")
-            .accessibilityHint(isEnabled ? "上下轻扫调整阅读进度" : "当前章节尚未加载完成")
-            .accessibilityAdjustableAction { direction in
-                guard isEnabled else { return }
-                let step = 0.05
-                switch direction {
-                case .increment:
-                    onChange(min(1, progress + step))
-                case .decrement:
-                    onChange(max(0, progress - step))
-                @unknown default:
-                    break
-                }
-            }
+    private func updateDragFeedback(isStarting: Bool, progress: Double) {
+        let clamped = min(max(progress, 0), 1)
+        let steps = totalPages > 1 ? min(totalPages, 24) : 12
+        let bucket = Int((clamped * Double(steps)).rounded())
+        if isStarting {
+            lastHapticBucket = bucket
+            AppHaptics.selection()
+        } else if bucket != lastHapticBucket {
+            lastHapticBucket = bucket
+            AppHaptics.selection()
+        }
     }
 
-    @ViewBuilder
-    private var sliderBody: some View {
-        if AppSkinLayout.active.readerChrome.isInk {
-            inkSlider
-        } else {
-            classicSlider
+    private var isInk: Bool { AppSkinLayout.active.readerBars.isInk }
+    /// 纸墨、经典共用同一套拖动状态过渡与触感。
+    private var dragAnimation: Animation? { reduceMotion ? nil : InkReader.selectSpring }
+
+    private func handleDragChanged(locationX: CGFloat, thumbSize: CGFloat, trackWidth: CGFloat) {
+        guard isEnabled else { return }
+        let isStarting = !isDragging
+        if isStarting {
+            withAnimation(dragAnimation) { isDragging = true }
+        }
+        let adjustedX = min(max(locationX - thumbSize / 2, 0), trackWidth)
+        let newProgress = adjustedX / trackWidth
+        updateDragFeedback(isStarting: isStarting, progress: newProgress)
+        onChange(newProgress)
+    }
+
+    private func handleDragEnded() {
+        lastHapticBucket = nil
+        withAnimation(dragAnimation) { isDragging = false }
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let thumbSize: CGFloat = isInk ? 20 : 26
+            let trackWidth = max(proxy.size.width - thumbSize, 1)
+            let clampedProgress = min(max(progress, 0), 1)
+            let thumbX = thumbSize / 2 + trackWidth * clampedProgress
+            ZStack(alignment: .leading) {
+                if isInk {
+                    inkSliderContent(
+                        proxyWidth: proxy.size.width,
+                        height: proxy.size.height,
+                        thumbSize: thumbSize,
+                        trackWidth: trackWidth,
+                        clampedProgress: clampedProgress,
+                        thumbX: thumbX
+                    )
+                } else {
+                    classicSliderContent(
+                        proxyWidth: proxy.size.width,
+                        height: proxy.size.height,
+                        thumbSize: thumbSize,
+                        trackWidth: trackWidth,
+                        clampedProgress: clampedProgress,
+                        thumbX: thumbX
+                    )
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        handleDragChanged(locationX: value.location.x, thumbSize: thumbSize, trackWidth: trackWidth)
+                    }
+                    .onEnded { _ in
+                        handleDragEnded()
+                    }
+            )
+            .opacity(isEnabled ? 1 : 0.45)
+        }
+        .frame(height: 36)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("阅读进度")
+        .accessibilityValue("\(Int((min(max(progress, 0), 1) * 100).rounded()))%")
+        .accessibilityHint(isEnabled ? "上下轻扫调整阅读进度" : "当前章节尚未加载完成")
+        .accessibilityAdjustableAction { direction in
+            guard isEnabled else { return }
+            let step = 0.05
+            switch direction {
+            case .increment:
+                onChange(min(1, progress + step))
+            case .decrement:
+                onChange(max(0, progress - step))
+            @unknown default:
+                break
+            }
         }
     }
 
     /// 新版：4pt 细轨道 + 朱砂进度 + 白色圆钮；拖动时圆钮放大，上方浮出墨玻璃页码气泡。
-    private var inkSlider: some View {
-        GeometryReader { proxy in
-            let thumbSize: CGFloat = 20
-            let trackWidth = max(proxy.size.width - thumbSize, 1)
-            let clampedProgress = min(max(progress, 0), 1)
-            let thumbX = thumbSize / 2 + trackWidth * clampedProgress
-            ZStack(alignment: .leading) {
-                if isDragging && totalPages > 0 {
-                    let pageNum = min(currentPage + 1, max(totalPages, 1))
-                    let percent = Int((clampedProgress * 100).rounded())
-                    HStack(spacing: 6) {
-                        Text("\(pageNum) / \(max(totalPages, 1))")
-                            .appChromeFont(size: 13, weight: .semibold)
-                            .monospacedDigit()
-                            .foregroundStyle(InkReader.text)
-                        Text("\(percent)%")
-                            .appChromeFont(size: 12, weight: .medium)
-                            .monospacedDigit()
-                            .foregroundStyle(InkReader.accent)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .inkGlass(Capsule(style: .continuous))
-                    .position(x: min(max(thumbX, 60), proxy.size.width - 60), y: -26)
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
-                }
-
-                Capsule()
-                    .fill(InkReader.fillStrong)
-                    .frame(height: 4)
-                    .padding(.horizontal, thumbSize / 2)
-
-                Capsule()
-                    .fill(LinearGradient(colors: [InkReader.accent.opacity(0.85), InkReader.accent],
-                                         startPoint: .leading, endPoint: .trailing))
-                    .frame(width: max(trackWidth * clampedProgress, 0), height: 4)
-                    .padding(.leading, thumbSize / 2)
-
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: thumbSize, height: thumbSize)
-                    .shadow(color: .black.opacity(0.35), radius: 4, x: 0, y: 2)
-                    .overlay(Circle().fill(InkReader.accent).frame(width: 6, height: 6).opacity(isDragging ? 1 : 0))
-                    .scaleEffect(isDragging && !reduceMotion ? 1.25 : 1)
-                    .position(x: thumbX, y: proxy.size.height / 2)
-            }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard isEnabled else { return }
-                        if !isDragging {
-                            AppHaptics.selection()
-                            withAnimation(reduceMotion ? nil : InkReader.selectSpring) { isDragging = true }
-                        }
-                        let adjustedX = min(max(value.location.x - thumbSize / 2, 0), trackWidth)
-                        onChange(adjustedX / trackWidth)
-                    }
-                    .onEnded { _ in
-                        withAnimation(reduceMotion ? nil : InkReader.selectSpring) { isDragging = false }
-                    }
-            )
-            .opacity(isEnabled ? 1 : 0.45)
-        }
-    }
-
-    private var classicSlider: some View {
-        GeometryReader { proxy in
-            let thumbSize: CGFloat = 26
-            let trackWidth = max(proxy.size.width - thumbSize, 1)
-            let clampedProgress = min(max(progress, 0), 1)
-            let thumbX = thumbSize / 2 + trackWidth * clampedProgress
-            ZStack(alignment: .leading) {
-                // 拖拽浮动气泡提示 (香色闺阁 1:1 resetPageSliderTip 动效)
-                if isDragging && totalPages > 0 {
-                    let pageNum = min(currentPage + 1, max(totalPages, 1))
-                    let percent = Int((clampedProgress * 100).rounded())
-                    Text("第 \(pageNum)/\(max(totalPages, 1)) 页  (\(percent)%)")
+    private func inkSliderContent(proxyWidth: CGFloat, height: CGFloat, thumbSize: CGFloat, trackWidth: CGFloat, clampedProgress: Double, thumbX: CGFloat) -> some View {
+        ZStack(alignment: .leading) {
+            if isDragging && totalPages > 0 {
+                let pageNum = min(currentPage + 1, max(totalPages, 1))
+                let percent = Int((clampedProgress * 100).rounded())
+                HStack(spacing: 6) {
+                    Text("\(pageNum) / \(max(totalPages, 1))")
                         .appChromeFont(size: 13, weight: .semibold)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.black.opacity(0.88))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
-                                )
-                                .shadow(color: Color.black.opacity(0.55), radius: 5, x: 0, y: 2)
-                        )
-                        .position(x: min(max(thumbX, 55), proxy.size.width - 55), y: -22)
-                        .transition(.opacity)
+                        .monospacedDigit()
+                        .foregroundStyle(InkReader.text)
+                    Text("\(percent)%")
+                        .appChromeFont(size: 12, weight: .medium)
+                        .monospacedDigit()
+                        .foregroundStyle(InkReader.accent)
                 }
-
-                Capsule()
-                    .fill(Color.black.opacity(0.36))
-                    .frame(height: 8)
-                    .overlay(
-                        Capsule()
-                            .stroke(ReadingChromeStyle.hairline, lineWidth: 1)
-                    )
-                    .shadow(color: ReadingChromeStyle.hairline, radius: 0, y: -1)
-                    .shadow(color: Color.black.opacity(0.46), radius: 0, y: 1)
-                    .padding(.horizontal, thumbSize / 2)
-
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.76, green: 0.22, blue: 0.15),
-                                Color(red: 0.57, green: 0.13, blue: 0.10)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(width: max(trackWidth * clampedProgress, 0), height: 6)
-                    .padding(.leading, thumbSize / 2)
-
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.38, green: 0.38, blue: 0.38),
-                                Color(red: 0.22, green: 0.22, blue: 0.22)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(width: thumbSize, height: thumbSize)
-                    .overlay(
-                        Circle()
-                            .stroke(Color.white.opacity(0.13), lineWidth: 1)
-                    )
-                    .shadow(color: Color.black.opacity(0.58), radius: 3, x: 0, y: 2)
-                    .position(x: thumbX, y: proxy.size.height / 2)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .inkGlass(Capsule(style: .continuous))
+                .position(x: min(max(thumbX, 60), proxyWidth - 60), y: -26)
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
             }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard isEnabled else { return }
-                        if !isDragging {
-                            withAnimation(AppMotion.fast) { isDragging = true }
-                        }
-                        let adjustedX = min(max(value.location.x - thumbSize / 2, 0), trackWidth)
-                        onChange(adjustedX / trackWidth)
-                    }
-                    .onEnded { _ in
-                        withAnimation(AppMotion.standard) { isDragging = false }
-                    }
-            )
-            .opacity(isEnabled ? 1 : 0.45)
+
+            Capsule()
+                .fill(InkReader.fillStrong)
+                .frame(height: 4)
+                .padding(.horizontal, thumbSize / 2)
+
+            Capsule()
+                .fill(LinearGradient(colors: [InkReader.accent.opacity(0.85), InkReader.accent],
+                                     startPoint: .leading, endPoint: .trailing))
+                .frame(width: max(trackWidth * clampedProgress, 0), height: 4)
+                .padding(.leading, thumbSize / 2)
+
+            Circle()
+                .fill(Color.white)
+                .frame(width: thumbSize, height: thumbSize)
+                .shadow(color: .black.opacity(0.35), radius: 4, x: 0, y: 2)
+                .overlay(Circle().fill(InkReader.accent).frame(width: 6, height: 6).opacity(isDragging ? 1 : 0))
+                .scaleEffect(isDragging && !reduceMotion ? 1.25 : 1)
+                .position(x: thumbX, y: height / 2)
         }
     }
-}
 
+    private func classicSliderContent(proxyWidth: CGFloat, height: CGFloat, thumbSize: CGFloat, trackWidth: CGFloat, clampedProgress: Double, thumbX: CGFloat) -> some View {
+        ZStack(alignment: .leading) {
+            // 拖拽浮动气泡提示 (香色闺阁 1:1 resetPageSliderTip 动效)
+            if isDragging && totalPages > 0 {
+                let pageNum = min(currentPage + 1, max(totalPages, 1))
+                let percent = Int((clampedProgress * 100).rounded())
+                Text("第 \(pageNum)/\(max(totalPages, 1)) 页  (\(percent)%)")
+                    .appChromeFont(size: 13, weight: .semibold)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.black.opacity(0.88))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
+                            )
+                            .shadow(color: Color.black.opacity(0.55), radius: 5, x: 0, y: 2)
+                    )
+                    .position(x: min(max(thumbX, 55), proxyWidth - 55), y: -22)
+                    .transition(.opacity)
+            }
 
-/// 步进行里的竖向分隔：暗线 + 一像素高光（香色底栏的凹槽感）。
-struct ReaderStepperDivider: View {
-    var body: some View {
-        HStack(spacing: 0) {
-            Rectangle().fill(Color.black.opacity(0.45)).frame(width: 1)
-            Rectangle().fill(ReadingChromeStyle.hairline).frame(width: 0.5)
+            Capsule()
+                .fill(Color.black.opacity(0.36))
+                .frame(height: 8)
+                .overlay(
+                    Capsule()
+                        .stroke(ReadingChromeStyle.hairline, lineWidth: 1)
+                )
+                .shadow(color: ReadingChromeStyle.hairline, radius: 0, y: -1)
+                .shadow(color: Color.black.opacity(0.46), radius: 0, y: 1)
+                .padding(.horizontal, thumbSize / 2)
+
+            Capsule()
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.76, green: 0.22, blue: 0.15),
+                            Color(red: 0.57, green: 0.13, blue: 0.10)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(width: max(trackWidth * clampedProgress, 0), height: 6)
+                .padding(.leading, thumbSize / 2)
+
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.38, green: 0.38, blue: 0.38),
+                            Color(red: 0.22, green: 0.22, blue: 0.22)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(width: thumbSize, height: thumbSize)
+                .overlay(
+                    Circle()
+                        .stroke(Color.white.opacity(0.13), lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.58), radius: 3, x: 0, y: 2)
+                .position(x: thumbX, y: height / 2)
         }
-        .frame(height: ReadingChromeStyle.stepperHeight)
-        .accessibilityHidden(true)
     }
 }
 
@@ -531,6 +503,24 @@ struct ReaderFloatingActionColumn: View {
                 .accessibilityIdentifier("reader.floating.\(item.id)")
             }
         }
+    }
+}
+
+extension View {
+    /// 阅读器右下悬浮列：只在阅读菜单出现时从右侧弹入，卡片升起时向右灵动摇走并隐藏交互。
+    func readerFloatingColumnTransition(isVisible: Bool, reduceMotion: Bool) -> some View {
+        self
+            .offset(x: isVisible || reduceMotion ? 0 : ReaderPanelMotion.floatingSlideDistance)
+            .opacity(isVisible ? 1 : 0)
+            .scaleEffect(isVisible || reduceMotion ? 1 : ReaderPanelMotion.floatingHiddenScale, anchor: .trailing)
+            .animation(
+                isVisible
+                    ? ReaderPanelMotion.floatingShow(reduceMotion: reduceMotion)
+                    : ReaderPanelMotion.floatingHide(reduceMotion: reduceMotion),
+                value: isVisible
+            )
+            .allowsHitTesting(isVisible)
+            .accessibilityHidden(!isVisible)
     }
 }
 

@@ -15,32 +15,38 @@ struct ReaderPanelTransitionState<Panel: Equatable> {
     private(set) var isVisible = false
     private(set) var transitionID = 0
 
+    /// 底栏进度行是否收起：只看逻辑上的面板开合，不等 `rendered` 卸载。
+    /// 关闭时 `applyClose()` 一执行就恢复展开，避免进度行等退场清理才延迟出现。
+    var retractsProgressRow: Bool { active != nil }
+
     /// 退场后保留多久再卸载 `rendered`：与面板/全屏目录退场动画时长对齐，减弱动态效果时更短。
-    /// 全屏目录退场走 `AppMotion.drawer`（内置主题缓入缓出 0.25s / 减弱 0.12s）。
+    /// 普通面板与 `ReaderPanelMotion.close` 弹簧尾部对齐；全屏目录走 `AppMotion.drawer`（内置主题缓入缓出 0.25s / 减弱 0.12s）。
     static func cleanupDelayNanoseconds(reduceMotion: Bool, isFullScreen: Bool = false) -> UInt64 {
         if isFullScreen {
             return reduceMotion ? 150_000_000 : 300_000_000
         }
-        return reduceMotion ? 120_000_000 : 320_000_000
+        return reduceMotion
+            ? ReaderPanelMotion.reducedRetirementDelayNanoseconds
+            : ReaderPanelMotion.retirementDelayNanoseconds
     }
 
-    /// 打开动画：全屏目录统一走 `AppMotion.navigation`；其他面板已有面板在屏时切换用更短的 overlay 动画，否则用 chrome 面板动画。
+    /// 打开动画：全屏目录统一走 `AppMotion.navigation`；面板互切保留短 overlay，其余用 `ReaderPanelMotion.open` 弹簧。
     func openingAnimation(reduceMotion: Bool, isFullScreen: Bool = false) -> Animation {
         if isFullScreen {
             return AppMotion.navigation(reduceMotion: reduceMotion)
         }
         return rendered != nil && isVisible
             ? AppMotion.overlay(reduceMotion: reduceMotion)
-            : AppMotion.panel(reduceMotion: reduceMotion)
+            : ReaderPanelMotion.open(reduceMotion: reduceMotion)
     }
 
     /// 关闭动画：全屏目录走缓入缓出的 `AppMotion.drawer`，一路离开不拖尾
-    /// （强缓出曲线用于退场时，最后一小段会贴着屏边慢慢挪出，看起来像停住）；其他面板走 chrome 面板动画。
+    /// （强缓出曲线用于退场时，最后一小段会贴着屏边慢慢挪出，看起来像停住）；其他面板走 `ReaderPanelMotion.close` 弹簧。
     func closingAnimation(reduceMotion: Bool, isFullScreen: Bool = false) -> Animation {
         if isFullScreen {
             return AppMotion.drawer(reduceMotion: reduceMotion)
         }
-        return AppMotion.panel(reduceMotion: reduceMotion)
+        return ReaderPanelMotion.close(reduceMotion: reduceMotion)
     }
 
     mutating func applyOpen(_ target: Panel) {

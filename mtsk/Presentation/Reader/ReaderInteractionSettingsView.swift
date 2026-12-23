@@ -364,17 +364,12 @@ struct ReaderInteractionPanelView: View {
 
         Menu {
             ForEach(availableActions) { action in
-                Button {
-                    if binding.wrappedValue != action.rawValue {
-                        AppHaptics.light()
-                        binding.wrappedValue = action.rawValue
-                    }
-                } label: {
-                    if !isUnsupportedInCurrentContext && selected == action {
-                        Label(action.shortTitle, systemImage: "checkmark")
-                    } else {
-                        Text(action.shortTitle)
-                    }
+                Toggle(isOn: .radio(isOn: !isUnsupportedInCurrentContext && selected == action) {
+                    guard binding.wrappedValue != action.rawValue else { return }
+                    AppHaptics.light()
+                    binding.wrappedValue = action.rawValue
+                }) {
+                    Text(action.shortTitle)
                 }
             }
         } label: {

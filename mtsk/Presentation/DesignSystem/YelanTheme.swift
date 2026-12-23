@@ -100,7 +100,7 @@ extension AppSkinLayout {
         listSurface: .ink, hairlineSeparator: .ink, drawerPush: .ink,
         rootDrawer: .ink, homeHeader: .ink, drawerSidebar: .yelan, shelfList: .ink,
         shelfCover: .yelan, shelfPlaceholder: .ink, localShelf: .ink, discoverTabs: .yelan,
-        discoverCategory: .ink, searchScope: .ink, searchFooter: .ink, bookDetail: .yelan,
+        searchScope: .ink, searchFooter: .ink, bookDetail: .yelan,
         catalog: .ink, sourceSwitchPage: .ink, siteManager: .ink,
         readerBars: .ink, readerTutorial: .ink, readerFontDrawer: .ink, readerSettings: .ink,
         readerChrome: .yelan
@@ -110,8 +110,8 @@ extension AppSkinLayout {
 extension AppSkinBehavior {
     static let yelan: AppSkinBehavior = {
         var behavior = refined
-        // 从书里回来时书架要立刻可读，不逐个浮入。
-        behavior.staggeredShelfAppear = false
+        // 书架首次出现时与纸墨、灯下一样逐行浮入；从书里回来时 hasRevealedRows 已置位，不再重播。
+        behavior.staggeredShelfAppear = true
         return behavior
     }()
 }
@@ -211,8 +211,14 @@ struct YelanDiscoverHeroCard: View {
                 Text(title)
                     .appFont(size: 24, weight: .heavy)
                     .foregroundStyle(.white)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.75)
+                    .modifier(AppTitleSafeRange(
+                        text: title,
+                        designSize: 24,
+                        weight: .heavy,
+                        preferredLines: 2,
+                        scaleFloor: 0.75,
+                        maxLines: 3
+                    ))
                     .padding(.top, 6)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)

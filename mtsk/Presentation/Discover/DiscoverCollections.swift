@@ -103,6 +103,8 @@ struct DiscoverCollections<TrailingActions: View>: View {
     let onSelectBook: (SearchBookItem) -> Void
     /// 外部要求重新取数（下拉刷新、登录完成）时变化。
     var reloadKey = 0
+    /// iOS 16.x（path 驱动根栈）：进入某个入口的完整列表页改走根路由值注册。
+    var onOpenCollectionList: ((DiscoverFilterEntry) -> Void)? = nil
     private let trailingActions: TrailingActions
 
     init(
@@ -110,12 +112,14 @@ struct DiscoverCollections<TrailingActions: View>: View {
         sourceName: String,
         onSelectBook: @escaping (SearchBookItem) -> Void,
         reloadKey: Int = 0,
+        onOpenCollectionList: ((DiscoverFilterEntry) -> Void)? = nil,
         @ViewBuilder trailingActions: () -> TrailingActions
     ) {
         self.viewModel = viewModel
         self.sourceName = sourceName
         self.onSelectBook = onSelectBook
         self.reloadKey = reloadKey
+        self.onOpenCollectionList = onOpenCollectionList
         self.trailingActions = trailingActions()
     }
 
@@ -152,7 +156,7 @@ struct DiscoverCollections<TrailingActions: View>: View {
     }
 
     /// 夜阑的精选大卡用铺开的封面，不立书。
-    private var usesSpreadHeroCard: Bool { DiscoverAppearanceKind.active == .yelan }
+    private var usesSpreadHeroCard: Bool { DiscoverAppearanceKind.active.usesSpreadHeroCard }
     private var heroVerticalPadding: CGFloat { 24 }
 
     var body: some View {
@@ -170,12 +174,22 @@ struct DiscoverCollections<TrailingActions: View>: View {
             }
         }
         .padding(.bottom, 32)
-        .compatibleNavigationDestination(item: $pushedEntry) { entry in
+        .compatibleNestedNavigationDestination(item: $pushedEntry) { entry in
             DiscoverCollectionListPage(entry: entry, sourceName: sourceName, viewModel: viewModel,
                                  onSelectBook: onSelectBook)
         }
         .onAppear { store.reset(scope: scope) }
         .onChangeCompat(of: scope) { store.reset(scope: $0) }
+    }
+
+    /// 进入入口完整列表页：iOS 16.x（path 驱动根栈）经根路由值注册推入，
+    /// 其余系统沿用页面内 `compatibleNestedNavigationDestination` 的 item 绑定。
+    private func openEntry(_ entry: DiscoverFilterEntry) {
+        if RootNavigationMechanism.usesPathDrivenStack, let onOpenCollectionList {
+            onOpenCollectionList(entry)
+        } else {
+            pushedEntry = entry
+        }
     }
 
     private var tabBar: some View {
@@ -343,7 +357,7 @@ struct DiscoverCollections<TrailingActions: View>: View {
                 EmptyView()
             } else {
                 VStack(alignment: .leading, spacing: 12) {
-                    Button { pushedEntry = entry } label: {
+                    Button { openEntry(entry) } label: {
                         HStack {
                             DengxiaHeading(title: entry.label, chevron: true)
                             Spacer(minLength: 8)
@@ -405,7 +419,7 @@ struct DiscoverCollections<TrailingActions: View>: View {
     private var categories: some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
             ForEach(categoryEntries) { entry in
-                Button { pushedEntry = entry } label: {
+                Button { openEntry(entry) } label: {
                     categoryTile(entry)
                 }
                 .buttonStyle(AppPressableButtonStyle())
@@ -590,6 +604,8 @@ struct DiscoverCollectionListPage: View {
     @ObservedObject var viewModel: DiscoverViewModel
     let onSelectBook: (SearchBookItem) -> Void
 
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var swipeBackGuard = SwipeBackGuard()
     @State private var items: [SearchBookItem] = []
     @State private var page = 0
     @State private var canLoadMore = true
@@ -616,18 +632,44 @@ struct DiscoverCollectionListPage: View {
             }
             .padding(.top, 8)
         }
-        .background(DengxiaBackdrop())
-        .navigationTitle(entry.label)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button { showsGrid.toggle() } label: {
-                    Image(systemName: showsGrid ? "list.bullet" : "square.grid.3x3")
-                }
-                .accessibilityLabel(showsGrid ? String(localized: "切换为列表") : String(localized: "切换为三列封面"))
+        // 顶栏悬浮在滚动内容上方，不铺底色：整页背景一直透到状态栏，不再出现系统导航栏的整行色块。
+        .safeAreaInset(edge: .top, spacing: 0) { topBar }
+        .background {
+            // 整页底与发现页当前表面一致：发现页透明（灯下）且首页铺山水宣纸底时用宣纸，其余主题（含混搭导入主题）铺各自页面画布。
+            if DiscoverAppearanceKind.active.hasTransparentPageBackground,
+               HomeHeaderAppearanceKind.active.usesPaperBackdrop {
+                DengxiaBackdrop()
+            } else {
+                InkPaper.pageCanvas.ignoresSafeArea()
             }
         }
+        .disableMisTouchDuringSwipeBack(swipeBackGuard)
+        .hidesNavigationBarCompat(
+            true,
+            fullScreenBack: FullScreenBackAction(guardState: swipeBackGuard, fallback: { dismiss() })
+        )
         .task { if items.isEmpty { await loadNextPage() } }
+    }
+
+    /// 沉浸式悬浮顶栏：返回、标题、列表/封面切换，样式随当前主题的发现页组件族取色。
+    private var topBar: some View {
+        let circular = DiscoverAppearanceKind.active.usesCircularCollectionTopBarButtons
+        let tint: Color? = circular ? nil : InkPaper.accent
+        return AppTopBar(
+            showsBottomDivider: false,
+            background: .clear,
+            leading: {
+                UnifiedBackButton(title: circular ? nil : "返回", style: circular ? .glassmorphic : .standard, tint: tint, action: { dismiss() })
+                    .accessibilityIdentifier("discover.collection.back")
+            },
+            center: { AppTopBarTitleView(title: entry.label) },
+            trailing: {
+                UnifiedToolButton(icon: showsGrid ? "list.bullet" : "square.grid.3x3", style: circular ? .glassmorphic : .standard,
+                                  tint: tint, action: { showsGrid.toggle() })
+                    .accessibilityLabel(showsGrid ? String(localized: "切换为列表") : String(localized: "切换为三列封面"))
+                    .accessibilityIdentifier("discover.collection.layoutToggle")
+            }
+        )
     }
 
     private var grid: some View {
@@ -732,13 +774,15 @@ extension DiscoverCollections where TrailingActions == EmptyView {
         viewModel: DiscoverViewModel,
         sourceName: String,
         onSelectBook: @escaping (SearchBookItem) -> Void,
-        reloadKey: Int = 0
+        reloadKey: Int = 0,
+        onOpenCollectionList: ((DiscoverFilterEntry) -> Void)? = nil
     ) {
         self.init(
             viewModel: viewModel,
             sourceName: sourceName,
             onSelectBook: onSelectBook,
             reloadKey: reloadKey,
+            onOpenCollectionList: onOpenCollectionList,
             trailingActions: { EmptyView() }
         )
     }

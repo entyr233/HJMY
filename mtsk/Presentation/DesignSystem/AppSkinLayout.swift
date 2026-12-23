@@ -54,8 +54,6 @@ struct AppSkinLayout: Equatable, Sendable {
     var localShelf: AppSkinVariant
     /// 发现页顶部分类标签。
     var discoverTabs: AppSkinVariant
-    /// 发现页分类流（选中态字重与胶囊）。
-    var discoverCategory: AppSkinVariant
     /// 搜索范围 / 结果筛选芯片。
     var searchScope: AppSkinVariant
     /// 搜索分页页脚。
@@ -87,7 +85,7 @@ struct AppSkinLayout: Equatable, Sendable {
         listSurface: .classic, hairlineSeparator: .classic, drawerPush: .classic,
         rootDrawer: .classic, homeHeader: .classic, drawerSidebar: .classic, shelfList: .classic,
         shelfCover: .classic, shelfPlaceholder: .classic, localShelf: .classic, discoverTabs: .classic,
-        discoverCategory: .classic, searchScope: .classic, searchFooter: .classic, bookDetail: .classic,
+        searchScope: .classic, searchFooter: .classic, bookDetail: .classic,
         catalog: .classic, sourceSwitchPage: .classic, siteManager: .classic,
         readerBars: .classic, readerTutorial: .classic, readerFontDrawer: .classic, readerSettings: .classic, readerChrome: .classic
     )
@@ -98,7 +96,7 @@ struct AppSkinLayout: Equatable, Sendable {
         listSurface: .ink, hairlineSeparator: .ink, drawerPush: .ink,
         rootDrawer: .ink, homeHeader: .ink, drawerSidebar: .ink, shelfList: .ink,
         shelfCover: .ink, shelfPlaceholder: .ink, localShelf: .ink, discoverTabs: .ink,
-        discoverCategory: .ink, searchScope: .ink, searchFooter: .ink, bookDetail: .ink,
+        searchScope: .ink, searchFooter: .ink, bookDetail: .ink,
         catalog: .ink, sourceSwitchPage: .ink, siteManager: .ink,
         readerBars: .ink, readerTutorial: .ink, readerFontDrawer: .ink, readerSettings: .ink, readerChrome: .ink
     )
@@ -125,7 +123,6 @@ struct AppSkinLayout: Equatable, Sendable {
         "shelfPlaceholder": \.shelfPlaceholder,
         "localShelf": \.localShelf,
         "discoverTabs": \.discoverTabs,
-        "discoverCategory": \.discoverCategory,
         "searchScope": \.searchScope,
         "searchFooter": \.searchFooter,
         "bookDetail": \.bookDetail,

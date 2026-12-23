@@ -11,18 +11,27 @@ struct SourceDetailView: View {
     @EnvironmentObject private var container: DependencyContainer
     @EnvironmentObject private var authCoordinator: SourceAuthenticationCoordinator
     @StateObject var viewModel: SourceDetailViewModel
+    /// 列表状态所有者：分组编辑的写库走它，详情页自己只做展示。
+    @ObservedObject var library: SourceLibraryViewModel
     @State private var sharingSource: XBSSource?
     @State private var sharesScriptCache = false
     @State private var sharesReadingPreferences = false
     @State private var sharesCopyCache = false
     @State private var selectedBook: SearchBookItem?
+    @State private var isGroupEditorPresented = false
+    /// 每次打开分组弹层换一个标识，保证弹层状态不沿用上一次。
+    @State private var groupEditorSessionID = UUID()
+    /// 保存后的乐观展示：详情页持有的是打开时的书源快照，不随写库刷新。
+    @State private var appliedGroups: [String]?
+    @State private var groupEditMessage: String?
 
     private var discoverEntries: [DiscoverKeywordItem] {
         viewModel.activeEntries.map(DiscoverKeywordItem.init(entry:))
     }
 
-    init(viewModel: SourceDetailViewModel) {
+    init(viewModel: SourceDetailViewModel, library: SourceLibraryViewModel) {
         _viewModel = StateObject(wrappedValue: viewModel)
+        self.library = library
     }
 
     var body: some View {
@@ -83,7 +92,7 @@ struct SourceDetailView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 NavigationLink {
-                    SourceDebuggerSettingsPage(container: container, sourceAlias: viewModel.source.alias)
+                    SourceDebuggerSettingsPage(container: container, library: library, sourceAlias: viewModel.source.alias)
                 } label: {
                     Image(systemName: "ladybug")
                 }
@@ -105,6 +114,29 @@ struct SourceDetailView: View {
         }
         .sheet(item: $selectedBook) { item in
             bookDetailSheet(item)
+        }
+        .sheet(isPresented: $isGroupEditorPresented) {
+            SourceGroupEditSheet(
+                availableGroups: library.sourceGroups,
+                initialSelected: appliedGroups ?? SourceGroupTags.parse(viewModel.source.source.sourceGroup),
+                targetCount: 1,
+                onCancel: {
+                    isGroupEditorPresented = false
+                },
+                onConfirm: { tags in
+                    isGroupEditorPresented = false
+                    appliedGroups = tags
+                    groupEditMessage = nil
+                    Task {
+                        let result = await library.setSourceGroups([SourceSummary(viewModel.source)], groups: tags)
+                        if result.updatedCount < result.totalCount {
+                            appliedGroups = nil
+                            groupEditMessage = "分组保存失败，请重试。"
+                        }
+                    }
+                }
+            )
+            .id(groupEditorSessionID)
         }
     }
 
@@ -162,9 +194,20 @@ struct SourceDetailView: View {
                 sourceMeta("类型", sourceTypeLabel)
                 sourceMeta("格式", viewModel.source.format.title)
                 sourceMeta("权重", "\(viewModel.source.normalized.weight)")
-                if let group = sourceGroupLabel {
-                    sourceMeta("分组", group)
+                Button {
+                    groupEditorSessionID = UUID()
+                    isGroupEditorPresented = true
+                } label: {
+                    sourceMeta("分组", sourceGroupLabel ?? "未设置")
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint("点击设置分组")
+            }
+
+            if let groupEditMessage {
+                Text(groupEditMessage)
+                    .appFont(size: 12)
+                    .foregroundStyle(InkPaper.danger)
             }
 
             if hasLoginEntry {
@@ -300,8 +343,8 @@ struct SourceDetailView: View {
     }
 
     private var sourceGroupLabel: String? {
-        let value = viewModel.source.source.sourceGroup?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return value.isEmpty ? nil : value
+        let tags = appliedGroups ?? SourceGroupTags.parse(viewModel.source.source.sourceGroup)
+        return tags.isEmpty ? nil : tags.joined(separator: " · ")
     }
 
     /// 书源健康度 PR4：读一次真实阅读期间累积的状态，不额外发请求。

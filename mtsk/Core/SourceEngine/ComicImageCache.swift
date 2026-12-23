@@ -278,7 +278,4 @@ actor ComicImageCache {
         return "img"
     }
 
-    private static func safeExtension(_ hint: String) -> String {
-        safeExtensionStatic(hint)
-    }
 }

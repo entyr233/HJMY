@@ -19,16 +19,18 @@ public enum ReaderFontWeightResolver {
 
     public static func uiFontWeight(for weightValue: Double) -> UIFont.Weight {
         let rounded = Int(weightValue.rounded())
+        // 细分档位：0 标准，1…5 逐档加粗，第 5 档等于粗体（.bold），6 为特粗。
         switch rounded {
-        case ...(-3): return .ultraLight
-        case -2: return .thin
-        case -1: return .light
+        case ...(-3): return UIFont.Weight(rawValue: -0.8)
+        case -2: return UIFont.Weight(rawValue: -0.6)
+        case -1: return UIFont.Weight(rawValue: -0.4)
         case 0: return .regular
-        case 1: return .medium
-        case 2: return .semibold
-        case 3: return .bold
-        case 4: return .heavy
-        default: return .black
+        case 1: return UIFont.Weight(rawValue: 0.08)
+        case 2: return UIFont.Weight(rawValue: 0.16)
+        case 3: return UIFont.Weight(rawValue: 0.24)
+        case 4: return UIFont.Weight(rawValue: 0.32)
+        case 5: return .bold
+        default: return .heavy
         }
     }
 
@@ -39,12 +41,12 @@ public enum ReaderFontWeightResolver {
         case -2: return "纤细"
         case -1: return "偏细"
         case 0: return "标准"
-        case 1: return "中等"
-        case 2: return "半粗"
-        case 3: return "加粗"
-        case 4: return "特粗"
-        case 5: return "浓重"
-        default: return "极黑"
+        case 1: return "微粗"
+        case 2: return "稍粗"
+        case 3: return "中粗"
+        case 4: return "半粗"
+        case 5: return "加粗"
+        default: return "特粗"
         }
     }
 

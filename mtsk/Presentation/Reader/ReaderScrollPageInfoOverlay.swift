@@ -23,6 +23,15 @@ struct ReaderScrollPageInfoOverlay: View {
     let viewportLayout: ReaderViewportLayout?
     let ignoresSafeArea: Bool
     let showsAccessibilityIdentifiers: Bool
+    /// 书名（「书名（每章首页）」模块）；为空时该模块不显示。
+    let bookTitle: String
+    let chapterPageText: String
+    let chapterProgressText: String
+    let bookProgressText: String
+    /// 全书页码文案（异步估算就绪后才有值；nil 时该模块不显示）。
+    let bookPageText: String?
+    /// 当前页是否章节首页：决定书名模块显示与首页隐藏章节标题。
+    let isChapterFirstPage: Bool
 
     init(
         chapterTitle: String,
@@ -35,7 +44,13 @@ struct ReaderScrollPageInfoOverlay: View {
         textColor: Color,
         viewportLayout: ReaderViewportLayout? = nil,
         ignoresSafeArea: Bool = true,
-        showsAccessibilityIdentifiers: Bool = true
+        showsAccessibilityIdentifiers: Bool = true,
+        bookTitle: String = "",
+        chapterPageText: String = "",
+        chapterProgressText: String = "",
+        bookProgressText: String = "",
+        bookPageText: String? = nil,
+        isChapterFirstPage: Bool = true
     ) {
         self.chapterTitle = chapterTitle
         self.progressText = progressText
@@ -48,6 +63,14 @@ struct ReaderScrollPageInfoOverlay: View {
         self.viewportLayout = viewportLayout
         self.ignoresSafeArea = ignoresSafeArea
         self.showsAccessibilityIdentifiers = showsAccessibilityIdentifiers
+        self.bookTitle = bookTitle
+        // 旧调用只传合并后的 progressText 时，回退给「章节页码」模块，保持默认外观不变
+        self.chapterPageText = (chapterPageText.isEmpty && bookProgressText.isEmpty && !progressText.isEmpty)
+            ? progressText : chapterPageText
+        self.chapterProgressText = chapterProgressText
+        self.bookProgressText = bookProgressText
+        self.bookPageText = bookPageText
+        self.isChapterFirstPage = isChapterFirstPage
     }
 
     init(
@@ -62,7 +85,11 @@ struct ReaderScrollPageInfoOverlay: View {
         textColor: Color,
         viewportLayout: ReaderViewportLayout? = nil,
         ignoresSafeArea: Bool = true,
-        showsAccessibilityIdentifiers: Bool = true
+        showsAccessibilityIdentifiers: Bool = true,
+        chapterProgressText: String = "",
+        bookTitle: String = "",
+        bookPageText: String? = nil,
+        isChapterFirstPage: Bool = true
     ) {
         let formattedProgress = ReaderPageInfoText.progress(
             chapterPageText: chapterPageText,
@@ -80,7 +107,13 @@ struct ReaderScrollPageInfoOverlay: View {
             textColor: textColor,
             viewportLayout: viewportLayout,
             ignoresSafeArea: ignoresSafeArea,
-            showsAccessibilityIdentifiers: showsAccessibilityIdentifiers
+            showsAccessibilityIdentifiers: showsAccessibilityIdentifiers,
+            bookTitle: bookTitle,
+            chapterPageText: chapterPageText,
+            chapterProgressText: chapterProgressText,
+            bookProgressText: bookProgressText,
+            bookPageText: bookPageText,
+            isChapterFirstPage: isChapterFirstPage
         )
     }
 
@@ -109,147 +142,85 @@ struct ReaderScrollPageInfoOverlay: View {
                 fontSize: fontSize,
                 isScroll: true
             )
+            let bars = visibility.pageInfoBars
             ZStack(alignment: .topLeading) {
-                if visibility.showChapterTitle, !chapterTitle.isEmpty, layout.title.width > 0 {
-                    headerView(layout: layout)
+                if (!bars.headerIsEmpty || visibility.showChapterTitle), layout.title.width > 0 {
+                    moduleBar(kind: .header, rect: layout.title)
+                        .offset(x: layout.title.minX, y: layout.title.minY)
                 }
                 if visibility.showsFooter, layout.footer.width > 0, layout.footer.height > 0 {
-                    footerView(layout: layout)
+                    moduleBar(kind: .footer, rect: layout.footer)
+                        .offset(x: layout.footer.minX, y: layout.footer.minY)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
         }
     }
 
-    @ViewBuilder
-    private func headerView(layout: ReaderViewportLayout) -> some View {
-        let base = Text(chapterTitle)
-            .font(Font(visibility.headerStyle.font))
-            .foregroundStyle(textColor)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .frame(width: layout.title.width, height: layout.title.height, alignment: .leading)
-            .position(x: layout.title.midX, y: layout.title.midY)
-        if showsAccessibilityIdentifiers {
-            base.accessibilityIdentifier("reader.page.title")
-        } else {
-            base
-        }
-    }
+    private enum BarKind { case header, footer }
 
-    @ViewBuilder
-    private func footerView(layout: ReaderViewportLayout) -> some View {
-        let visibleTime: String? = (visibility.showTime && !snapshot.clockText.isEmpty) ? snapshot.clockText : nil
-        let validBattery = snapshot.batteryLevel
-        let showsBatteryIcon = visibility.showBattery && validBattery != nil
-        let visibleBatteryText: String? = (visibility.showBatteryLevel && validBattery != nil)
-            ? validBattery.map(ReaderPageInfoText.batteryLevel)
-            : nil
-        let visibleProgress: String? = (visibility.showsFooterProgress && !progressText.isEmpty) ? progressText : nil
-
-        let metrics = ReaderPageFooterLayoutMetrics.solve(
-            availableWidth: layout.footer.width,
-            timeText: visibleTime,
-            showsBattery: showsBatteryIcon,
-            batteryLevelText: visibleBatteryText,
-            progressText: visibleProgress,
-            style: visibility.footerStyle,
-            maximumHeight: layout.footer.height
+    /// 模块化页眉 / 页脚：与 UIKit 分页渲染共用 `ReaderPageBarLayoutSolver`。
+    private func moduleBar(kind: BarKind, rect: CGRect) -> some View {
+        let bars = visibility.pageInfoBars
+        let isHeader = kind == .header
+        let styleSize: CGFloat = isHeader ? visibility.headerStyle.fontSize : visibility.footerStyle.fontSize
+        let styleWeight: Double = isHeader ? visibility.headerStyle.fontWeight : visibility.footerStyle.fontWeight
+        let resolved = ReaderPageBarLayoutSolver.resolve(
+            leading: isHeader ? bars.headerLeading : bars.footerLeading,
+            trailing: isHeader ? bars.headerTrailing : bars.footerTrailing,
+            isChapterFirstPage: isChapterFirstPage,
+            bookTitle: bookTitle,
+            chapterTitle: chapterTitle,
+            chapterPageText: chapterPageText,
+            chapterProgressText: chapterProgressText,
+            bookProgressText: bookProgressText,
+            bookPageText: bookPageText,
+            snapshot: snapshot
         )
-
-        if metrics.lineCount > 0 {
-            Group {
-                if metrics.lineCount == 1 {
-                    HStack(alignment: .center, spacing: 0) {
-                        if metrics.hasLeading {
-                            leadingGroup(
-                                timeText: visibleTime,
-                                showsBatteryIcon: showsBatteryIcon,
-                                batteryLevel: validBattery,
-                                batteryLevelText: visibleBatteryText,
-                                metrics: metrics
-                            )
-                        }
-                        if metrics.hasLeading && metrics.hasTrailing {
-                            Spacer(minLength: metrics.minGroupGap)
-                        } else if !metrics.hasLeading && metrics.hasTrailing {
-                            Spacer(minLength: 0)
-                        }
-                        if let visibleProgress {
-                            trailingText(visibleProgress, metrics: metrics)
-                        }
-                    }
-                    .frame(width: layout.footer.width, height: layout.footer.height, alignment: .center)
-                    .clipped()
-                } else {
-                    let clampedRowHeight = min(metrics.rowHeight, max(0, (layout.footer.height - metrics.rowSpacing) / 2))
-                    VStack(alignment: .leading, spacing: metrics.rowSpacing) {
-                        leadingGroup(
-                            timeText: visibleTime,
-                            showsBatteryIcon: showsBatteryIcon,
-                            batteryLevel: validBattery,
-                            batteryLevelText: visibleBatteryText,
-                            metrics: metrics
-                        )
-                        .frame(width: layout.footer.width, height: clampedRowHeight, alignment: .leading)
-
-                        if let visibleProgress {
-                            trailingText(visibleProgress, metrics: metrics)
-                                .frame(width: layout.footer.width, height: clampedRowHeight, alignment: .trailing)
-                        }
-                    }
-                    .frame(width: layout.footer.width, height: layout.footer.height, alignment: .center)
-                    .clipped()
-                }
-            }
-            .position(x: layout.footer.midX, y: layout.footer.midY)
-        }
-    }
-
-    private func leadingGroup(
-        timeText: String?,
-        showsBatteryIcon: Bool,
-        batteryLevel: Float?,
-        batteryLevelText: String?,
-        metrics: ReaderPageFooterLayoutMetrics
-    ) -> some View {
-        HStack(alignment: .center, spacing: metrics.itemSpacing) {
-            if let timeText {
-                Text(timeText)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            if showsBatteryIcon, let batteryLevel {
-                WKJBatteryView(
-                    level: Double(max(0, min(1, batteryLevel))),
-                    tintColor: textColor,
-                    scale: metrics.batteryScale
-                )
-            }
-            if let batteryLevelText {
-                Text(batteryLevelText)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+        let result = ReaderPageBarLayoutSolver.layout(
+            leading: resolved.leading,
+            trailing: resolved.trailing,
+            availableWidth: rect.width,
+            styleFontSize: CGFloat(styleSize),
+            styleFontWeight: styleWeight
+        )
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array((result.leading + result.trailing).enumerated()), id: \.offset) { _, placed in
+                placedView(placed, font: result.font, isHeader: isHeader)
+                    .offset(x: placed.frame.minX, y: placed.frame.minY)
             }
         }
-        .font(Font(metrics.leadingFont))
-        .foregroundStyle(textColor)
+        .frame(width: rect.width, height: rect.height, alignment: .topLeading)
+        .clipped()
     }
 
     @ViewBuilder
-    private func trailingText(_ text: String, metrics: ReaderPageFooterLayoutMetrics) -> some View {
-        let base = Text(text)
-            .font(Font(metrics.trailingFont))
-            .foregroundStyle(textColor)
-            .monospacedDigit()
-            .lineLimit(1)
-            .truncationMode(.tail)
-        if showsAccessibilityIdentifiers {
-            base.accessibilityIdentifier("reader.progress")
-        } else {
-            base
+    private func placedView(_ placed: ReaderPageBarLayoutSolver.Placed, font: UIFont, isHeader: Bool) -> some View {
+        if placed.kind == .batteryIcon {
+            if let level = snapshot.batteryLevel {
+                WKJBatteryView(
+                    level: Double(max(0, min(1, level))),
+                    tintColor: textColor,
+                    scale: max(0.6, placed.frame.width / ReaderPageFooterStyle.baselineBatterySize.width)
+                )
+                .frame(width: placed.frame.width, height: placed.frame.height)
+            }
+        } else if let text = placed.text {
+            let base = Text(text)
+                .font(Font(font))
+                .foregroundStyle(placed.kind == nil ? textColor.opacity(0.55) : textColor)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: placed.frame.width, height: placed.frame.height, alignment: .leading)
+            if showsAccessibilityIdentifiers, isHeader, placed.kind == .chapterTitle {
+                base.accessibilityIdentifier("reader.page.title")
+            } else if showsAccessibilityIdentifiers, !isHeader,
+                      placed.kind == .chapterPage || placed.kind == .bookProgress {
+                base.accessibilityIdentifier("reader.progress")
+            } else {
+                base
+            }
         }
     }
+
 }

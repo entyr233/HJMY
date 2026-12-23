@@ -47,14 +47,6 @@ enum ComicImageError: Error, Equatable, Sendable {
     }
 }
 
-/// 图片请求状态（PR-4 UI 在主执行器消费；UIImage 不可变，跨执行器传递安全）。
-enum ComicImageLoadState: @unchecked Sendable {
-    case idle
-    case loading
-    case loaded(UIImage)
-    case failed(ComicImageError)
-}
-
 /// 显示图片承载：UIImage 本身非 Sendable，经此盒跨执行器传递
 /// （图片创建后不可变；PR-4 在主执行器消费）。
 struct ImageBox: @unchecked Sendable {

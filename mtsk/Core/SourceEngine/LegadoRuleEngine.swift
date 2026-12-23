@@ -11345,6 +11345,11 @@ final class LegadoRuleAnalyzer {
             if (u) _nativeOpenUrl(u, "image/*");
             return u;
           },
+          __browserUserAgent: function(value) {
+            if (!value) return "";
+            if (typeof value === "string") return value;
+            return String(value.userAgent || value.ua || "");
+          },
           showBrowser: function(url, html, js, options) {
             var u = String(url || "");
             if (u) u = __absoluteLegadoURL(u);
@@ -11356,24 +11361,24 @@ final class LegadoRuleAnalyzer {
             );
             return u || "";
           },
-          startBrowser: function(url, title) {
+          startBrowser: function(url, title, userAgent) {
             var u = __absoluteLegadoURL(url);
-            if (u) _nativeStartBrowser(u, String(title || ""));
+            if (u) _nativeStartBrowser(u, String(title || ""), this.__browserUserAgent(userAgent));
             return u;
           },
-          startBrowserDp: function(url, title) {
+          startBrowserDp: function(url, title, userAgent) {
             var u = __absoluteLegadoURL(url);
-            if (u) _nativeStartBrowser(u, String(title || ""));
+            if (u) _nativeStartBrowser(u, String(title || ""), this.__browserUserAgent(userAgent));
             return u;
           },
-          showReadingBrowser: function(url, title) {
+          showReadingBrowser: function(url, title, userAgent) {
             var u = __absoluteLegadoURL(url);
-            if (u) _nativeStartBrowser(u, String(title || ""));
+            if (u) _nativeStartBrowser(u, String(title || ""), this.__browserUserAgent(userAgent));
             return u;
           },
-          startBrowserAwait: function(url, title, refetchAfterSuccess) {
+          startBrowserAwait: function(url, title, refetchAfterSuccess, userAgent) {
             var u = __absoluteLegadoURL(url);
-            return __wrapLegadoResponse(_nativeStartBrowserAwait(u, String(title || ""), refetchAfterSuccess !== false));
+            return __wrapLegadoResponse(_nativeStartBrowserAwait(u, String(title || ""), refetchAfterSuccess !== false, this.__browserUserAgent(userAgent)));
           },
           getVerificationCode: function(imageUrl) {
             var u = __absoluteLegadoURL(imageUrl);

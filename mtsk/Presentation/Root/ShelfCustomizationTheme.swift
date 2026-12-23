@@ -17,7 +17,6 @@ enum ShelfCustomizationTheme {
     static var canvas: Color { Color.skin(.groupedCanvas) }
     static var page: Color { Color.skin(.pageCanvas) }
     static var card: Color { Color.skin(.cardSurface) }
-    static var fieldFill: Color { Color.skin(.fieldFill) }
     static var controlFill: Color { Color.skin(.tertiaryFill) }
     static var text: Color { Color.skin(.primaryText) }
     static var secondaryText: Color { Color.skin(.secondaryText) }
@@ -66,14 +65,7 @@ struct ShelfCustomizationHairline: View {
 
 /// 让 List 页（字体选择器、我的样式）也跟随当前主题页面底色与卡片色。
 struct ShelfThemedListBackground: ViewModifier {
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(iOS 16.0, *) {
-            content
-                .scrollContentBackground(.hidden)
-                .background(ShelfCustomizationTheme.canvas.ignoresSafeArea())
-        } else {
-            content.background(ShelfCustomizationTheme.canvas.ignoresSafeArea())
-        }
+        content.appListCanvasBackgroundCompat(ShelfCustomizationTheme.canvas)
     }
 }

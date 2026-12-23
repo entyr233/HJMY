@@ -498,7 +498,8 @@ final class BookReadingModeOverrideStoreTests: XCTestCase {
         await viewModel.syncReadingModeOverrideFromStore()
         XCTAssertEqual(viewModel.readingModeOverride, .comic)
         XCTAssertEqual(viewModel.currentSourceType, "comic")
-        XCTAssertNil(viewModel.chapterListViewModel)
+        // 漫画详情页复用小说的目录卡片与目录页，同样准备目录视图模型。
+        XCTAssertEqual(viewModel.chapterListViewModel?.sourceType, "comic")
 
         await lookup.resumePendingFetch(returning: "text")
         await autoSyncTask.value
@@ -506,7 +507,7 @@ final class BookReadingModeOverrideStoreTests: XCTestCase {
         XCTAssertEqual(viewModel.readingModeOverride, .comic)
         XCTAssertEqual(viewModel.currentSourceType, "comic")
         XCTAssertTrue(viewModel.supportsComicReader)
-        XCTAssertNil(viewModel.chapterListViewModel)
+        XCTAssertEqual(viewModel.chapterListViewModel?.sourceType, "comic")
 
         // 场景 B：setReadingModeOverride(.auto) 与 setReadingModeOverride(.video) 共用版本保护。
         let setAutoTask = Task {
@@ -553,6 +554,30 @@ final class BookReadingModeOverrideStoreTests: XCTestCase {
         XCTAssertEqual(
             SourceUserFacingMessage.sanitize(networkNotice, fallback: "加载失败"),
             networkNotice
+        )
+    }
+
+    @MainActor
+    func testConfirmedComicKindIsFoundByBookIDWhenShelfLookupHasNoMatchingURL() throws {
+        let suiteName = "reading-mode-confirmed-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let confirmedStore = ConfirmedBookContentKindStore(defaults: defaults)
+        let runtimeStore = BookRuntimeKindStore(defaults: defaults, confirmedStore: confirmedStore)
+        let sourceID = "agg-comic-source"
+        // 混合源：书源默认类型是 text，实际正文确认是漫画，但书架行拿不到与确认时一致的 URL。
+        let bookID = "\(sourceID)::book-uid-42"
+        let shelfDetailURL = "https://example.com/book/42?from=shelf"
+        confirmedStore.record(.comic, sourceID: sourceID, bookID: bookID)
+        confirmedStore.record(.comic, sourceID: sourceID, bookID: "https://example.com/book/42")
+
+        // 不带 bookID 只按书架详情地址查：查不到 → RootView 之前会退回书源默认类型 text。
+        XCTAssertNil(runtimeStore.sourceType(sourceID: sourceID, urls: [shelfDetailURL]))
+        // 带上 bookID（书架行本来就有）：命中已确认的漫画类型。
+        XCTAssertEqual(
+            runtimeStore.sourceType(sourceID: sourceID, bookID: bookID, urls: [shelfDetailURL]),
+            "comic"
         )
     }
 }

@@ -289,6 +289,39 @@ final class ThemeIndependenceTests: XCTestCase {
         XCTAssertEqual(DiscoverAppearanceKind.active.tabBarStyle, .capsule)
     }
 
+    func testDiscoverAppearancePropertiesMatchTheirVariants() {
+        let previous = AppTheme.current
+        defer { AppTheme.current = previous }
+
+        AppTheme.current = AppTheme.classic
+        XCTAssertFalse(DiscoverAppearanceKind.active.keepsActionsInSourceRow)
+        XCTAssertTrue(DiscoverAppearanceKind.active.usesGroupedCategoryFlow)
+        XCTAssertFalse(DiscoverAppearanceKind.active.highlightsSelectedCategory)
+        XCTAssertFalse(DiscoverAppearanceKind.active.usesSpreadHeroCard)
+        XCTAssertFalse(DiscoverAppearanceKind.active.usesCircularCollectionTopBarButtons)
+
+        AppTheme.current = AppTheme.refined
+        XCTAssertFalse(DiscoverAppearanceKind.active.keepsActionsInSourceRow)
+        XCTAssertTrue(DiscoverAppearanceKind.active.usesGroupedCategoryFlow)
+        XCTAssertTrue(DiscoverAppearanceKind.active.highlightsSelectedCategory)
+        XCTAssertFalse(DiscoverAppearanceKind.active.usesSpreadHeroCard)
+        XCTAssertFalse(DiscoverAppearanceKind.active.usesCircularCollectionTopBarButtons)
+
+        AppTheme.current = AppTheme.dengxia
+        XCTAssertTrue(DiscoverAppearanceKind.active.keepsActionsInSourceRow)
+        XCTAssertFalse(DiscoverAppearanceKind.active.usesGroupedCategoryFlow)
+        XCTAssertFalse(DiscoverAppearanceKind.active.highlightsSelectedCategory)
+        XCTAssertFalse(DiscoverAppearanceKind.active.usesSpreadHeroCard)
+        XCTAssertTrue(DiscoverAppearanceKind.active.usesCircularCollectionTopBarButtons)
+
+        AppTheme.current = AppTheme.yelan
+        XCTAssertFalse(DiscoverAppearanceKind.active.keepsActionsInSourceRow)
+        XCTAssertFalse(DiscoverAppearanceKind.active.usesGroupedCategoryFlow)
+        XCTAssertFalse(DiscoverAppearanceKind.active.highlightsSelectedCategory)
+        XCTAssertTrue(DiscoverAppearanceKind.active.usesSpreadHeroCard)
+        XCTAssertTrue(DiscoverAppearanceKind.active.usesCircularCollectionTopBarButtons)
+    }
+
     func testMixedImportedLayoutResolvesComponentKindsIndependently() throws {
         let previous = AppTheme.current
         defer { AppTheme.current = previous }
@@ -366,6 +399,14 @@ final class ThemeIndependenceTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: ReaderCatalogDismissDirectionPreference.storageKey))
         XCTAssertTrue(ConfigTransferCatalog.excludedKeys.contains(ReaderCatalogDismissDirectionPreference.storageKey))
         XCTAssertNil(ConfigTransferCatalog.switchesByKey[ReaderCatalogDismissDirectionPreference.storageKey])
+    }
+
+    func testBuiltinThemesShelfStaggeredAppearDefaults() {
+        // 纸墨、灯下、夜阑在书架首次出现时逐行浮入；经典保持直接显示。
+        XCTAssertFalse(AppTheme.classic.behavior.staggeredShelfAppear)
+        XCTAssertTrue(AppTheme.refined.behavior.staggeredShelfAppear)
+        XCTAssertTrue(AppTheme.dengxia.behavior.staggeredShelfAppear)
+        XCTAssertTrue(AppTheme.yelan.behavior.staggeredShelfAppear)
     }
 
     func testCatalogDismissDirectionPerThemeIsolationSwitchPersistenceAndReset() throws {

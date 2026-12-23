@@ -212,6 +212,7 @@ struct ICloudBackupDetailView: View {
                     Text("每天").tag(24)
                     Text("每 3 天").tag(72)
                 }
+                .pickerStyle(.menu)
             }
 
             Toggle("包含本地书原件", isOn: $includeBooks)

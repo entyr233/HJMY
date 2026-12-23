@@ -186,6 +186,12 @@ struct ReaderToolbarPanelHeader: View {
         .padding(.horizontal, AppSpacing.standard)
         .frame(height: 44)
         .background(ReaderSettingsStyle.panelBackground)
+        .overlay(alignment: .top) {
+            Capsule()
+                .fill(ReadingChromeStyle.onChrome(0.22))
+                .frame(width: 36, height: 4.5)
+                .padding(.top, 5)
+        }
         .overlay(alignment: .bottom) {
             Rectangle().fill(ReadingChromeStyle.hairline).frame(height: 1)
         }
@@ -1361,6 +1367,10 @@ struct ReaderActionChoiceSheet: View {
         }
     }
 
+    /// 强调色与破坏色取当前主题色板（经典香色红 / 纸墨·夜阑朱砂 / 灯下陶土 / 自定义主题覆盖）。
+    private var accent: Color { ReaderSettingsStyle.accent }
+    private var danger: Color { InkPaper.danger }
+
     private var sheetContent: some View {
         CompatibleNavigationRoot {
             List {
@@ -1368,9 +1378,10 @@ struct ReaderActionChoiceSheet: View {
                     Section {
                         Text(message)
                             .appFont(size: 14)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.skin(.secondaryText))
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .inkListRowSurface()
                 }
                 Section {
                     ForEach(options) { option in
@@ -1381,24 +1392,24 @@ struct ReaderActionChoiceSheet: View {
                                 if let systemImage = option.systemImage {
                                     Image(systemName: systemImage)
                                         .font(.system(size: 15, weight: .medium))
-                                        .foregroundStyle(option.role == .destructive ? .red : InkPaper.accent)
+                                        .foregroundStyle(option.role == .destructive ? danger : accent)
                                         .frame(width: 22)
                                 }
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(option.title)
                                         .appFont(size: 16, weight: option.isSelected ? .semibold : .regular)
-                                        .foregroundStyle(option.role == .destructive ? .red : .primary)
+                                        .foregroundStyle(option.role == .destructive ? danger : Color.skin(.primaryText))
                                     if let subtitle = option.subtitle, !subtitle.isEmpty {
                                         Text(subtitle)
                                             .appFont(size: 12.5)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(Color.skin(.secondaryText))
                                     }
                                 }
                                 Spacer(minLength: 8)
                                 if option.isSelected {
                                     Image(systemName: "checkmark")
                                         .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(InkPaper.accent)
+                                        .foregroundStyle(accent)
                                 }
                             }
                             .contentShape(Rectangle())
@@ -1407,6 +1418,7 @@ struct ReaderActionChoiceSheet: View {
                         .accessibilityIdentifier(option.accessibilityIdentifier ?? "reader.actionChoice.\(option.id)")
                     }
                 }
+                .inkListRowSurface()
             }
             .inkScrollBackground()
             .navigationTitle(title)
@@ -1417,5 +1429,6 @@ struct ReaderActionChoiceSheet: View {
                 }
             }
         }
+        .tint(accent)
     }
 }

@@ -204,7 +204,7 @@ final class VerificationCodeViewController: UIViewController {
             stackView.topAnchor.constraint(equalTo: textField.bottomAnchor, constant: 16),
             stackView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
             stackView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
-            stackView.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: 20),
+            stackView.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -20),
             stackView.heightAnchor.constraint(equalToConstant: 36)
         ])
     }

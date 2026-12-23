@@ -46,7 +46,6 @@ struct ImportSourcesUseCase {
     func execute(
         rawData: Data,
         fileExtension: String?,
-        selectedAliases: Set<String>? = nil,
         selectedInputAliases: Set<String>? = nil
     ) async throws -> SourceImportReport {
         let normalizedExtension = fileExtension?.lowercased()
@@ -111,11 +110,6 @@ struct ImportSourcesUseCase {
                     preferredAlias: alias, sourceURL: source.sourceUrl,
                     xbsIdentity: XBSImportCompatibility.isXBSSourceObject(importObject) ? alias : nil
                 )
-                if let selectedAliases,
-                   !selectedAliases.contains(alias),
-                   !selectedAliases.contains(identity.alias) {
-                    continue
-                }
                 guard let prettyRaw = JSONSafeValue.data(from: importObject, options: [.prettyPrinted, .sortedKeys]) else {
                     throw ReaderError.invalidSource("顶层书源对象不是合法 JSON 结构")
                 }

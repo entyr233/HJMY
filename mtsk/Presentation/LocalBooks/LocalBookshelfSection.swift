@@ -18,6 +18,7 @@ struct LocalBookshelfSection: View {
     var onCreateGroupAndMove: ((String) -> Void)? = nil
     @AppStorage("bs_tapCoverOpensDetail") private var tapCoverOpensDetail = false
     @ObservedObject private var rowCustomization = BookshelfRowCustomizationStore.shared
+    @ObservedObject private var coverCustomization = BookshelfRowCustomizationStore.forCover
     @Environment(\.dynamicTypeSize) private var rowTypeSize
     let selectedBookIDs: Set<String>
     let canChangeSelection: Bool
@@ -296,17 +297,12 @@ struct LocalBookshelfSection: View {
 
     @ViewBuilder
     private var coverEntries: some View {
-        let fullColor = ShelfCoverAppearanceKind.active.usesFullColorCoverGrid
-        BookshelfCoverGrid(viewportWidth: viewportWidth) { preset in
-            if fullColor {
-                ForEach(entries) { entry in
-                    detailZoomable(entry) { coverEntry(entry, preset: preset) }
-                }
-            } else {
-                ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                    detailZoomable(entry) { coverEntry(entry, preset: preset) }
-                        .inkStaggeredAppear(index: index, enabled: staggerEnabled)
-                }
+        // 灯下的彩色书封网格与列表模式共用同一个浮入开关：首次出现逐格上浮，其余主题关闭时为原样。
+        BookshelfCoverGrid(viewportWidth: viewportWidth,
+                           booksPerRow: coverCustomization.configuration.booksPerRow) { preset in
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                detailZoomable(entry) { coverEntry(entry, preset: preset) }
+                    .inkStaggeredAppear(index: index, enabled: staggerEnabled)
             }
         }
     }
@@ -388,17 +384,24 @@ struct LocalBookshelfSection: View {
     private func localCoverCard(_ book: LocalBook, preset: AppBookCoverPreset) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             localCover(book, preset: preset)
-            Text(book.title)
-                .appFont(size: 14, weight: ShelfCoverAppearanceKind.active.titleWeight)
-                .foregroundStyle(InkPaper.primaryStyle)
-                .lineLimit(1)
-            Text(book.lastReadAt == nil ? String(localized: "未读") : progressText(book))
-                .appFont(size: 11)
-                .foregroundStyle(InkPaper.secondaryStyle)
-                .lineLimit(1)
+            ShelfRowFieldsView(presentation: localCoverPresentation(book, preset: preset))
         }
         .frame(width: preset.width, alignment: .leading)
         .contentShape(Rectangle())
+    }
+
+    /// 本地书封文字区：与在线书共用书封自定义配置和自适应缩放规则。
+    private func localCoverPresentation(_ book: LocalBook, preset: AppBookCoverPreset) -> ShelfRowPresentation {
+        let appearance = ShelfCoverAppearanceKind.active
+        let referenceWidth = BookshelfCoverGridLayout.resolve(
+            viewportWidth: viewportWidth, appearance: appearance,
+            isAccessibilitySize: rowTypeSize.isAccessibilitySize, booksPerRow: 3
+        ).itemWidth
+        return ShelfCoverTextMetrics.presentation(
+            itemWidth: preset.width, referenceWidth: referenceWidth, size: rowTypeSize,
+            configuration: coverCustomization.configuration,
+            values: ShelfCustomRowValues(local: book)
+        )
     }
 
     /// 经典：原来的系统灰占位 + 发丝描边。新版：和在线书同一套纸墨封面（暖色占位、投影、书脊）。

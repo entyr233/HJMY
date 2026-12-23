@@ -661,6 +661,7 @@ private struct WebDAVRestorePreviewSheet: View {
                             Text(strategy.title).tag(strategy)
                         }
                     }
+                    .pickerStyle(.menu)
 
                     NavigationLink {
                         WebDAVConflictListView(viewModel: viewModel, session: session)

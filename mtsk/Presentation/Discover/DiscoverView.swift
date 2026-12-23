@@ -32,6 +32,9 @@ struct DiscoverView: View {
     let onOpenSourceSettings: (String) -> Void
     let onSearch: (String, String?) -> Void
     let onSelectBook: (SearchBookItem) -> Void
+    /// 精选/分类卡进入某个入口的完整列表页。iOS 16.x（path 驱动根栈）经根路由值注册推入，
+    /// 其余系统由 `DiscoverCollections` 用页面内目的地推送，不会调用。
+    let onOpenCollectionList: (DiscoverFilterEntry) -> Void
     /// 页面滚动方向回调：true = 手指上滑（Dock 收起），false = 手指下滑（Dock 展开）。
     let onDockScrollDirection: ((Bool) -> Void)?
     /// 沉浸式标题栏：放在滚动内容最上方，随内容一起滚走（玻璃开启时由根视图传入）。
@@ -49,6 +52,7 @@ struct DiscoverView: View {
         onOpenSourceSettings: @escaping (String) -> Void,
         onSearch: @escaping (String, String?) -> Void,
         onSelectBook: @escaping (SearchBookItem) -> Void,
+        onOpenCollectionList: @escaping (DiscoverFilterEntry) -> Void,
         onDockScrollDirection: ((Bool) -> Void)? = nil,
         scrollHeader: AnyView? = nil
     ) {
@@ -59,6 +63,7 @@ struct DiscoverView: View {
         self.onOpenSourceSettings = onOpenSourceSettings
         self.onSearch = onSearch
         self.onSelectBook = onSelectBook
+        self.onOpenCollectionList = onOpenCollectionList
         self.onDockScrollDirection = onDockScrollDirection
         self.scrollHeader = scrollHeader
     }
@@ -83,7 +88,7 @@ struct DiscoverView: View {
                 await viewModel.refreshCurrentSource()
             }
         }
-        .background(appearance.hasTransparentPageBackground ? Color.clear : InkPaper.pageCanvas)
+        .background(pageBackground)
         .background(
             GeometryReader { geo in
                 Color.clear.preference(key: DiscoverWidthPreferenceKey.self, value: geo.size.width)
@@ -168,7 +173,8 @@ struct DiscoverView: View {
                     viewModel: viewModel,
                     sourceName: currentSourceName,
                     onSelectBook: onSelectBook,
-                    reloadKey: viewModel.curatedReloadRevision
+                    reloadKey: viewModel.curatedReloadRevision,
+                    onOpenCollectionList: onOpenCollectionList
                 ) {
                     if placesActionsInlineInCollections {
                         DiscoverCollectionTrailingActions {
@@ -186,7 +192,10 @@ struct DiscoverView: View {
                 topTabBar
                 if !viewModel.activeEntries.isEmpty {
                     categoryFlowLayout
-                    Divider().overlay(Color(.separator).opacity(0.3)).inkHairlineIfRefined()
+                    // 透明页面底（灯下）不画整行分隔线，免得在山水底上出现接缝。
+                    if !appearance.hasTransparentPageBackground {
+                        Divider().overlay(Color(.separator).opacity(0.3)).inkHairlineIfRefined()
+                    }
                 }
                 bookFeed
             }
@@ -220,14 +229,14 @@ struct DiscoverView: View {
     }
 
     private var placesSettingsInlineWithTabs: Bool {
-        appearance != .dengxia
+        !appearance.keepsActionsInSourceRow
             && !(prefersCurated && canBrowseCollections)
             && viewModel.exploreControls.isEmpty
             && !resolveTopTabs().isEmpty
     }
 
     private var placesActionsInlineInCollections: Bool {
-        appearance != .dengxia
+        !appearance.keepsActionsInSourceRow
             && prefersCurated
             && canBrowseCollections
             && DiscoverCollectionsLayout.hasMultipleTabs(
@@ -608,7 +617,7 @@ struct DiscoverView: View {
             selected: viewModel.selectedEntry,
             entries: viewModel.activeEntries
         )
-        if appearance == .classic || appearance == .ink {
+        if appearance.usesGroupedCategoryFlow {
             VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
                 ForEach(layout.dimensions) { dimension in
                     categoryDimension(dimension, highlightedIDs: highlightedIDs, groupTails: layout.tails)
@@ -684,11 +693,11 @@ struct DiscoverView: View {
             } label: {
                 Text(entry.label)
                     .font(.system(size: CategoryFlowMetrics.fontSize,
-                                  weight: appearance == .ink && isSelected ? .semibold : .regular))
+                                  weight: appearance.highlightsSelectedCategory && isSelected ? .semibold : .regular))
                     .foregroundStyle(isSelected ? accent : Color.skin(.filterText))
                     .lineLimit(1)
                     .background {
-                        if appearance == .ink, isSelected {
+                        if appearance.highlightsSelectedCategory, isSelected {
                             Capsule(style: .continuous)
                                 .fill(InkPaper.accentSoft)
                                 .padding(.horizontal, -7)
@@ -733,9 +742,10 @@ struct DiscoverView: View {
             if isLargeList {
                 Menu {
                     ForEach(viewModel.activeEntries) { entry in
-                        Button { handleFilterEntrySelection(entry.id) } label: {
-                            if highlightedIDs.contains(entry.id) { Label(entry.label, systemImage: "checkmark") }
-                            else { Text(entry.label) }
+                        Toggle(isOn: .radio(isOn: highlightedIDs.contains(entry.id)) {
+                            handleFilterEntrySelection(entry.id)
+                        }) {
+                            Text(entry.label)
                         }
                     }
                 } label: {
@@ -771,7 +781,7 @@ struct DiscoverView: View {
                         Image(systemName: isCategoriesExpanded ? "chevron.up" : "chevron.down")
                             .font(.system(size: 10, weight: .semibold))
                     }
-                    .foregroundStyle(XiangseStyle.filterText)
+                    .foregroundStyle(Color.skin(.filterText))
                     .padding(.vertical, 2)
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
@@ -781,11 +791,15 @@ struct DiscoverView: View {
         }
         .padding(.horizontal, AppSpacing.standard)
         .padding(.vertical, 14)
-        .background(InkPaper.pageCanvas)
+        // 不铺底：页面底由 DiscoverView 按主题统一提供（灯下透明，透出山水宣纸底），避免出现色块。
     }
 
     /// 发现页外观（频道栏样式、强调色等），取值见 AppComponentAppearanceKinds.swift。
     private var appearance: DiscoverAppearanceKind { DiscoverAppearanceKind.active }
+    /// 发现页页面底：灯下等透明底主题不铺色（透出首页的山水宣纸底），其余主题铺当前色板的页面画布。
+    private var pageBackground: Color {
+        appearance.hasTransparentPageBackground ? Color.clear : InkPaper.pageCanvas
+    }
     /// 灯下频道栏：纯文字，选中项墨色、其余淡灰。
     private var plainTextTabs: Bool { appearance.tabBarStyle == .plainText }
 

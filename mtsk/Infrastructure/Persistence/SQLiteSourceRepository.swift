@@ -382,11 +382,19 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
         return try decodeStoredSource(row: row)
     }
 
+    /// `fetchSource(alias:)` / `fetchSourceStamp(alias:)` 共用查找：同站多源命中多行时必须优先精确 alias / id，
+    /// 其次 book_source_url，最后才是同网址的 source_url，否则按 alias 的写操作会落到另一行。
+    private func sourceLookupQuery(columns: String = "*") -> String {
+        "SELECT \(columns) FROM sources WHERE alias = ? OR id = ? OR book_source_url = ? OR source_url = ? "
+            + "ORDER BY CASE WHEN alias = ? THEN 0 WHEN id = ? THEN 1 WHEN book_source_url = ? THEN 2 ELSE 3 END LIMIT 1;"
+    }
+
+    private func sourceLookupBindings(_ alias: String) -> [SQLiteValue] {
+        Array(repeating: .text(alias), count: 7)
+    }
+
     func fetchSource(alias: String) async throws -> StoredSource? {
-        let rows = try await database.query(
-            "SELECT * FROM sources WHERE alias = ? OR id = ? OR book_source_url = ? OR source_url = ? LIMIT 1;",
-            bindings: [.text(alias), .text(alias), .text(alias), .text(alias)]
-        )
+        let rows = try await database.query(sourceLookupQuery(), bindings: sourceLookupBindings(alias))
         guard let row = rows.first else {
             return nil
         }
@@ -397,11 +405,8 @@ actor SQLiteSourceRepository: SourceRepositoryProtocol {
     /// （`decodeStoredSource` 要解两份 JSON，实测每条约 1 ms）。查找条件与 `fetchSource(alias:)` 相同。
     func fetchSourceStamp(alias: String) async throws -> (updatedAt: Date, ruleEngine: String?)? {
         let rows = try await database.query(
-            """
-            SELECT updated_at, json_extract(normalized_json, '$.ruleEngine') AS rule_engine FROM sources
-            WHERE alias = ? OR id = ? OR book_source_url = ? OR source_url = ? LIMIT 1;
-            """,
-            bindings: [.text(alias), .text(alias), .text(alias), .text(alias)]
+            sourceLookupQuery(columns: "updated_at, json_extract(normalized_json, '$.ruleEngine') AS rule_engine"),
+            bindings: sourceLookupBindings(alias)
         )
         guard let row = rows.first else { return nil }
         let engine = row.string("rule_engine")

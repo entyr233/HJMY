@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 enum ThemeDetailAction: String, Sendable {
     case startReading, toggleBookshelf, catalog
@@ -128,5 +129,23 @@ final class AppTheme: @unchecked Sendable {
             defer { lock.unlock() }
             value = theme
         }
+    }
+}
+
+extension AppTheme {
+    /// 自定义/导入主题把页面底色固定为浅色或深色时（明暗两套解析同属一档），
+    /// 系统状态栏的时间、信号等图标与系统控件要跟着页面底色换明暗；
+    /// 页面底色随系统深浅变化的主题（含全部内置主题）返回 nil，继续跟随系统。
+    var fixedColorSchemeForSystemChrome: ColorScheme? {
+        let light = UITraitCollection(userInterfaceStyle: .light)
+        let dark = UITraitCollection(userInterfaceStyle: .dark)
+        guard let lightLuminance = MTSKLightWipeTransitionSpec.relativeLuminance(
+            of: palette.ui(.pageCanvas), traitCollection: light
+        ), let darkLuminance = MTSKLightWipeTransitionSpec.relativeLuminance(
+            of: palette.ui(.pageCanvas), traitCollection: dark
+        ) else { return nil }
+        if lightLuminance < 0.5, darkLuminance < 0.5 { return .dark }
+        if lightLuminance >= 0.5, darkLuminance >= 0.5 { return .light }
+        return nil
     }
 }

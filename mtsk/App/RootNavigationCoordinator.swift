@@ -1,5 +1,34 @@
 import SwiftUI
 
+/// 根导航栈在三种系统版本上的驱动方式。
+///
+/// 三处使用点——`PathBoundNavigationRoot`（栈容器）、`rootRouteDestination`（目的地注册）、
+/// `RootNavigationCoordinator.present(_:)`（入栈）——都从 `current` 取同一个版本判定，
+/// 不再各自写一套 `#available` 门槛（2026-12-15 的 16.4 分界曾因两处门槛漂移，把 16.4–16.7
+/// 落到 NavigationStack 与隐藏 `NavigationLink(isActive:)` 混用的路径上）。使用点仍保留
+/// 编译期 `#available(iOS 16.0, *)` 来引用 NavigationStack API，那只是 API 可用性门槛，不是版本策略。
+enum RootNavigationMechanism {
+    /// iOS 17+：根栈是 `NavigationStack`（不绑 path）+ `navigationDestination(isPresented:)`。
+    case presentedDestination
+    /// iOS 16.x（含 16.4–16.7）：`NavigationStack(path:)` + `navigationDestination(for:)` 值注册。
+    case pathDrivenStack
+    /// iOS 15：`NavigationView` + 隐藏 `NavigationLink(isActive:)`。
+    case legacyNavigationLink
+
+    static var current: RootNavigationMechanism {
+        if #available(iOS 17.0, *) { return .presentedDestination }
+        if #available(iOS 16.0, *) { return .pathDrivenStack }
+        return .legacyNavigationLink
+    }
+
+    /// 根栈是否由 `NavigationStack(path:)` 驱动（整个 iOS 16 区间）。
+    /// 为真时根栈内的二级页面也走根路由值注册（`navigationCoordinator.push(route)`），
+    /// 不再在页面内挂隐藏的 `NavigationLink(isActive:)`。
+    static var usesPathDrivenStack: Bool {
+        current == .pathDrivenStack
+    }
+}
+
 @MainActor
 final class RootNavigationCoordinator<Route: Hashable & Codable>: ObservableObject {
     @Published private(set) var resetRevision = 0
@@ -28,14 +57,14 @@ final class RootNavigationCoordinator<Route: Hashable & Codable>: ObservableObje
 
     func present(_ route: Route) {
         resetRevision &+= 1
-        if #available(iOS 16.4, *) {
-            // 16.4+ 走 navigationDestination(isPresented:) 兼容包装，机制正常。
+        guard RootNavigationMechanism.usesPathDrivenStack else {
+            // iOS 17+ 的 isPresented 兼容包装 / iOS 15 的隐藏 NavigationLink：置位即可。
             self.path = [route]
             self.route = route
             return
         }
-        // iOS 16.0–16.3：根栈用 NavigationStack(path:) 驱动。若上一次路由被系统手势
-        // 回退而 path 绑定未同步（或用户在栈异常状态下重复点击入口），同值赋值是
+        // iOS 16.x（含 16.4–16.7）：根栈用 NavigationStack(path:) 驱动。若上一次路由被系统
+        // 手势回退而 path 绑定未同步（或用户在栈异常状态下重复点击入口），同值赋值是
         // no-op，表现为"点搜索/设置没反应，大退 App 才能进"。
         // 先清空再在下一轮 runloop 重新置位，强制栈重新走一次 push。
         if path.last == route {

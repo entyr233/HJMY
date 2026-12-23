@@ -26,7 +26,15 @@ struct ShelfLayoutEntry: Codable, Identifiable, Equatable, Sendable {
 
 /// 当前生效的样式和用户另存的个人样式放在同一份 JSON 里，备份时一起迁移。
 struct ShelfLayoutLibrary: Codable, Equatable, Sendable {
-    static let currentVersion = 2
+    /// v3：阅读进度字重从旧默认「半粗」统一改为「常规」；
+    /// v4：书封自定义接入，新增可选字段 align / maxLines / booksPerRow，并为阅读进度增加「读到」前缀能力
+    /// （旧记录里阅读进度的 showsPrefix 默认是 true，v4 之前统一迁移为 false，避免列表文案意外变化）。
+    static let currentVersion = 4
+    static let supportedStructuredVersions = 2...currentVersion
+    /// 阅读进度改为常规字重的起始版本，更早的记录在解码时迁移。
+    private static let regularProgressWeightVersion = 3
+    /// 阅读进度支持「读到」前缀的起始版本；更早的记录关闭该前缀。
+    private static let percentagePrefixVersion = 4
     static let maxSavedCount = 20
     static let nameLimit = 30
 
@@ -35,8 +43,12 @@ struct ShelfLayoutLibrary: Codable, Equatable, Sendable {
     var saved: [ShelfLayoutEntry]
 
     init() {
+        self.init(mode: .list)
+    }
+
+    init(mode: ShelfCustomizationMode) {
         version = Self.currentVersion
-        current = BookshelfRowCustomizationConfiguration()
+        current = BookshelfRowCustomizationConfiguration(mode: mode)
         saved = []
     }
 
@@ -53,12 +65,44 @@ struct ShelfLayoutLibrary: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        version = (try? container.decode(Int.self, forKey: .version)) ?? Self.currentVersion
+        // 带 current 但缺 version 的旧记录按 v2 结构处理，一并参与迁移。
+        let decodedVersion = (try? container.decode(Int.self, forKey: .version))
+            ?? Self.supportedStructuredVersions.lowerBound
+        version = decodedVersion
         current = (try? container.decode(BookshelfRowCustomizationConfiguration.self, forKey: .current))
             ?? BookshelfRowCustomizationConfiguration()
         let wrapped = (try? container.decode([LossyEntry].self, forKey: .saved)) ?? []
         saved = wrapped.compactMap(\.value)
+        if decodedVersion < Self.regularProgressWeightVersion {
+            Self.applyRegularProgressWeight(to: &current)
+            for index in saved.indices {
+                Self.applyRegularProgressWeight(to: &saved[index].configuration)
+            }
+        }
+        if decodedVersion < Self.percentagePrefixVersion {
+            Self.applyPercentagePrefixOff(to: &current)
+            for index in saved.indices {
+                Self.applyPercentagePrefixOff(to: &saved[index].configuration)
+            }
+        }
         normalize()
+    }
+
+    /// 迁移只改阅读进度的字重，保留字号、字体、颜色、斜体和小数位等其余样式。
+    static func applyRegularProgressWeight(to configuration: inout BookshelfRowCustomizationConfiguration) {
+        var style = configuration.style(for: .percentage)
+        guard style.isBold || style.weightDelta != 0 else { return }
+        style.isBold = false
+        style.weightDelta = 0
+        configuration.setStyle(style, for: .percentage)
+    }
+
+    /// v4 之前阅读进度没有可见前缀；旧默认 showsPrefix 为 true，迁移时关闭，避免升级后列表出现「读到」。
+    static func applyPercentagePrefixOff(to configuration: inout BookshelfRowCustomizationConfiguration) {
+        var style = configuration.style(for: .percentage)
+        guard style.showsPrefix else { return }
+        style.showsPrefix = false
+        configuration.setStyle(style, for: .percentage)
     }
 
     private struct LossyEntry: Decodable {
@@ -207,6 +251,8 @@ enum ShelfLegacyLayoutMigrator {
             let trailing: ShelfCustomField? = entries.count > 1 ? entries.last : nil
             configuration.lines.append(ShelfLine(entries, trailing: trailing))
         }
+        ShelfLayoutLibrary.applyRegularProgressWeight(to: &configuration)
+        ShelfLayoutLibrary.applyPercentagePrefixOff(to: &configuration)
         configuration.normalize()
         return ShelfLayoutLibrary(current: configuration)
     }
@@ -247,6 +293,7 @@ enum ShelfLayoutImportValidator {
         let separator: String
         let lineSpacing: Int
         let styles: [StrictStyle]
+        let booksPerRow: Int?
     }
 
     private struct StrictLine: Decodable {
@@ -264,6 +311,8 @@ enum ShelfLayoutImportValidator {
         let customColorHex: String
         let showsPrefix: Bool
         let percentageFractionDigits: Int
+        let align: String?
+        let maxLines: Int?
     }
 
     private struct StrictLegacy: Decodable {
@@ -314,7 +363,7 @@ enum ShelfLayoutImportValidator {
     }
 
     private static func validate(_ library: StrictV2Library) -> Bool {
-        guard library.version == ShelfLayoutLibrary.currentVersion,
+        guard ShelfLayoutLibrary.supportedStructuredVersions.contains(library.version),
               validate(library.current),
               library.saved.count <= ShelfLayoutLibrary.maxSavedCount else { return false }
         var ids = Set<UUID>()
@@ -329,9 +378,13 @@ enum ShelfLayoutImportValidator {
     }
 
     private static func validate(_ configuration: StrictConfiguration) -> Bool {
+        let booksPerRowOK = configuration.booksPerRow.map {
+            BookshelfRowCustomizationConfiguration.booksPerRowRange.contains($0)
+        } ?? true
         guard ShelfFieldSeparator(rawValue: configuration.separator) != nil,
               BookshelfRowCustomizationConfiguration.spacingRange.contains(configuration.lineSpacing),
               configuration.styles.count == ShelfCustomField.allCases.count,
+              booksPerRowOK,
               !configuration.lines.isEmpty,
               configuration.lines.count <= ShelfCustomField.allCases.count else { return false }
         var seenFields = Set<ShelfCustomField>()
@@ -357,6 +410,8 @@ enum ShelfLayoutImportValidator {
             && (0...2).contains(style.percentageFractionDigits)
             && ShelfFieldColor(rawValue: style.color) != nil
             && ShelfHexColor.normalized(style.customColorHex) != nil
+            && (style.align.map { ShelfFieldAlignment(rawValue: $0) != nil } ?? true)
+            && (style.maxLines.map { ShelfFieldStyle.maxLinesRange.contains($0) } ?? true)
     }
 
     private static func validate(_ legacy: StrictLegacy) -> Bool {

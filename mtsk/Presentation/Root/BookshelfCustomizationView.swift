@@ -1,7 +1,39 @@
 import SwiftUI
 
-/// 编辑器持有独立草稿。两个入口都只在「应用」时写入书架和个人样式。
+/// 书架自定义入口：顶部切换「列表 / 书封」。两个模式各自独立草稿、回退历史与样式库。
 struct BookshelfCustomizationView: View {
+    @AppStorage("bookshelf.display.mode") private var displayModeRaw = BookshelfDisplayMode.list.rawValue
+    @State private var mode: ShelfCustomizationMode = .list
+    @State private var didChooseInitialMode = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("自定义模式", selection: $mode) {
+                ForEach(ShelfCustomizationMode.allCases) { option in
+                    Text(option.title).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(ShelfCustomizationTheme.canvas)
+            .accessibilityIdentifier("bookshelf.customization.mode")
+            ShelfLayoutEditorView(mode: mode)
+                .id(mode)
+        }
+        .background(ShelfCustomizationTheme.canvas.ignoresSafeArea())
+        .onAppear {
+            guard !didChooseInitialMode else { return }
+            didChooseInitialMode = true
+            // 默认进入书架当前展示的模式；从列表 / 书封对应的入口都能直接编辑对应样式。
+            mode = BookshelfDisplayMode(rawValue: displayModeRaw) == .cover ? .cover : .list
+        }
+    }
+}
+
+/// 编辑器持有独立草稿。两个入口都只在「应用」时写入书架和个人样式。
+private struct ShelfLayoutEditorView: View {
+    let mode: ShelfCustomizationMode
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var draft = ShelfLayoutLibrary()
@@ -17,6 +49,9 @@ struct BookshelfCustomizationView: View {
     @State private var styleBaseline: BookshelfRowCustomizationConfiguration?
     @State private var previousSavedStyleCount = 0
 
+    private var store: BookshelfRowCustomizationStore { mode == .cover ? .forCover : .shared }
+    private var defaultStyleChoiceID: String { mode == .cover ? "preset.readTo" : "preset.daily" }
+
     private enum Panel: Identifiable {
         case style(ShelfCustomField), library
         var id: String {
@@ -30,28 +65,40 @@ struct BookshelfCustomizationView: View {
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
-            let presentation = ShelfCustomRowMetrics.presentation(
-                viewportWidth: width, size: typeSize, configuration: draft.current, values: sample.values
-            )
-            let canPin = presentation.rowHeight + 44 < proxy.size.height * 0.46
-            ScrollView {
-                LazyVStack(spacing: 0, pinnedViews: canPin ? [.sectionHeaders] : []) {
-                    Section {
-                        VStack(alignment: .leading, spacing: 16) {
-                            presets(availableWidth: min(width, 560) - 32)
-                            lineEditor
-                            spacingOptions
-                            libraryActions
-                        }
-                        .padding(16)
-                        .frame(maxWidth: 560)
-                        .frame(maxWidth: .infinity)
-                    } header: {
-                        preview(width: width, presentation: presentation)
+            if mode == .cover {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        coverPreview(width: width)
+                        customizationForm(availableWidth: width)
                     }
                 }
+                .appCanvasBackgroundCompat(ShelfCustomizationTheme.canvas)
+            } else {
+                let presentation = ShelfCustomRowMetrics.presentation(
+                    viewportWidth: width, size: typeSize, configuration: draft.current, values: sample.values
+                )
+                let canPin = presentation.rowHeight + 44 < proxy.size.height * 0.46
+                ScrollView {
+                    if #available(iOS 17.0, *) {
+                        LazyVStack(spacing: 0, pinnedViews: canPin ? [.sectionHeaders] : []) {
+                            Section {
+                                customizationForm(availableWidth: width)
+                            } header: {
+                                preview(width: width, presentation: presentation)
+                            }
+                        }
+                    } else {
+                        // iOS 16（16.5.1 真机复现）：NavigationStack 里 LazyVStack 吸顶分区头会反复
+                        // 重排滚动位置（AttributeGraph 布局循环，主线程占满被 watchdog 杀掉）。
+                        // 老系统改为普通 VStack 滚动，预览随内容滚走。
+                        VStack(spacing: 0) {
+                            preview(width: width, presentation: presentation)
+                            customizationForm(availableWidth: width)
+                        }
+                    }
+                }
+                .appCanvasBackgroundCompat(ShelfCustomizationTheme.canvas)
             }
-            .background(ShelfCustomizationTheme.canvas.ignoresSafeArea())
         }
         .tint(ShelfCustomizationTheme.accent)
         .navigationTitle("书架自定义")
@@ -64,7 +111,6 @@ struct BookshelfCustomizationView: View {
         }
         .onAppear {
             guard !loaded else { return }
-            let store = BookshelfRowCustomizationStore.shared
             let loadedDraft = store.editingLibrary()
             draft = loadedDraft
             styleBaseline = store.library.current
@@ -75,17 +121,17 @@ struct BookshelfCustomizationView: View {
         .sheet(item: $panel) { item in
             switch item {
             case .style(let field):
-                ShelfFieldStyleEditor(configuration: draft.current, field: field, sample: sample) { style in
+                ShelfFieldStyleEditor(configuration: draft.current, field: field, mode: mode, sample: sample) { style in
                     edit(feedback: false, animated: false) { $0.current.setStyle(style, for: field) }
                     selected = nil
                 }
             case .library:
-                ShelfLayoutLibraryView(library: draft) { updated in
-                    BookshelfRowCustomizationStore.shared.persistSavedStyles(updated.saved)
+                ShelfLayoutLibraryView(library: draft, mode: mode) { updated in
+                    store.persistSavedStyles(updated.saved)
                     edit(feedback: false, animated: false) { $0 = updated }
                     selected = nil
                     syncStyleSelectionID()
-                    if updated.saved.contains(where: { $0.configuration == updated.current }) {
+                    if updated.saved.contains(where: { $0.configuration.hasSameStyle(as: updated.current) }) {
                         styleBaseline = updated.current
                     }
                 }
@@ -93,15 +139,86 @@ struct BookshelfCustomizationView: View {
         }
         .alert("恢复默认样式？", isPresented: $confirmReset) {
             Button("恢复默认", role: .destructive) {
-                edit { $0.current = BookshelfRowCustomizationConfiguration() }
+                edit { $0.current = BookshelfRowCustomizationConfiguration(mode: mode) }
                 selected = nil
                 syncStyleSelectionID()
             }
             Button("取消", role: .cancel) {}
-        } message: { Text("还原内置的日常样式和文字样式，保留已保存的样式。点击应用后生效。") }
+        } message: {
+            Text(mode == .cover
+                 ? "还原内置的书封默认样式和文字样式，保留已保存的样式。点击应用后生效。"
+                 : "还原内置的日常样式和文字样式，保留已保存的样式。点击应用后生效。")
+        }
         .alert("样式未保存", isPresented: $failedToSave) {
             Button("好", role: .cancel) {}
         } message: { Text("请检查样式后重试，草稿会留在当前页面。") }
+    }
+
+    @ViewBuilder
+    private func customizationForm(availableWidth width: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            presets(availableWidth: min(width, 560) - 32)
+            lineEditor
+            spacingOptions
+            if mode == .cover {
+                booksPerRowSection
+            }
+            libraryActions
+        }
+        .padding(16)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private func coverPreview(width: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("书封预览").font(.subheadline).foregroundStyle(ShelfCustomizationTheme.secondaryText)
+                Spacer()
+                sampleMenu
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            ShelfCoverLayoutPreview(
+                viewportWidth: width, configuration: draft.current,
+                samples: coverPreviewSamples(booksPerRow: draft.current.booksPerRow),
+                selected: selected, select: select
+            )
+            ShelfCustomizationHairline()
+            Text("点预览里的字段文字可选中；白框内为当前实际网格，每行 \(draft.current.booksPerRow) 本。")
+                .font(.caption)
+                .foregroundStyle(ShelfCustomizationTheme.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+        }
+        .background(ShelfLayoutPreview.backgroundColor)
+    }
+
+    private func coverPreviewSamples(booksPerRow: Int) -> [ShelfPreviewSample] {
+        let order = [sample] + ShelfPreviewSample.allCases.filter { $0 != sample }
+        let count = booksPerRow <= 1 ? 2 : (booksPerRow == 2 ? 4 : 6)
+        return (0..<count).map { order[$0 % order.count] }
+    }
+
+    private var sampleMenu: some View {
+        Menu {
+            Picker("示例书籍", selection: $sample) {
+                ForEach(ShelfPreviewSample.allCases) { example in
+                    Text(example.title).tag(example)
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(sample.title)
+                Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+            }
+            .font(.subheadline)
+            .foregroundStyle(ShelfCustomizationTheme.accent)
+            .frame(minHeight: 36)
+        }
+        .accessibilityIdentifier("bookshelf.customization.sample")
     }
 
     @ViewBuilder
@@ -110,22 +227,7 @@ struct BookshelfCustomizationView: View {
             HStack {
                 Text("列表预览").font(.subheadline).foregroundStyle(ShelfCustomizationTheme.secondaryText)
                 Spacer()
-                Menu {
-                    Picker("示例书籍", selection: $sample) {
-                        ForEach(ShelfPreviewSample.allCases) { example in
-                            Text(example.title).tag(example)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(sample.title)
-                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(ShelfCustomizationTheme.accent)
-                    .frame(minHeight: 36)
-                }
-                .accessibilityIdentifier("bookshelf.customization.sample")
+                sampleMenu
             }
             .padding(.horizontal, 16)
             .padding(.top, 4)
@@ -137,10 +239,19 @@ struct BookshelfCustomizationView: View {
     }
 
     private func presets(availableWidth: CGFloat) -> some View {
-        // 存在已保存样式时缩小卡片并露出第 4 张边缘，提示右侧还有可滑动内容。
-        let hasMoreThanThreeStyles = styleChoices.count > 3
-        let occupiedWidth: CGFloat = hasMoreThanThreeStyles ? 49 : 18
-        let cardWidth = max(78, floor((availableWidth - occupiedWidth) / 3))
+        let cardWidth: CGFloat
+        if mode == .cover {
+            // 竖向卡片较窄：同一行尽量多放；超出后横向滑动并露出下一张边缘（沿用列表模式）。
+            let visible = max(3, Int((availableWidth + 9) / 87))
+            let hasMore = styleChoices.count > visible
+            let occupied: CGFloat = hasMore ? 22 : 0
+            cardWidth = min(104, max(78, floor((availableWidth - occupied - CGFloat(visible - 1) * 9) / CGFloat(visible))))
+        } else {
+            // 存在已保存样式时缩小卡片并露出第 4 张边缘，提示右侧还有可滑动内容。
+            let hasMoreThanThreeStyles = styleChoices.count > 3
+            let occupiedWidth: CGFloat = hasMoreThanThreeStyles ? 49 : 18
+            cardWidth = max(78, floor((availableWidth - occupiedWidth) / 3))
+        }
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("选个样式").font(.headline).foregroundStyle(ShelfCustomizationTheme.text)
@@ -158,8 +269,7 @@ struct BookshelfCustomizationView: View {
                     HStack(spacing: 9) {
                         ForEach(styleChoices) { choice in
                             Button { applyStyleChoice(choice.id) } label: {
-                                styleCard(title: choice.title, lines: choice.lines,
-                                          active: choice.id == resolvedStyleSelectionID)
+                                styleCard(choice, active: choice.id == resolvedStyleSelectionID)
                                     .frame(width: cardWidth)
                             }
                             .buttonStyle(AppPressableButtonStyle())
@@ -208,19 +318,36 @@ struct BookshelfCustomizationView: View {
     }
 
     private var styleChoices: [ShelfStyleChoice] {
-        let builtins = ShelfLayoutPreset.allCases.map {
-            ShelfStyleChoice(id: "preset.\($0.rawValue)", title: $0.title, lines: $0.lines, isSaved: false)
+        let builtins: [ShelfStyleChoice]
+        switch mode {
+        case .list:
+            builtins = ShelfLayoutPreset.allCases.map { preset in
+                ShelfStyleChoice(id: "preset.\(preset.rawValue)", title: preset.title, lines: preset.lines,
+                                 configuration: previewConfiguration(lines: preset.lines), isSaved: false)
+            }
+        case .cover:
+            builtins = ShelfCoverLayoutPreset.allCases.map { preset in
+                ShelfStyleChoice(id: "preset.\(preset.rawValue)", title: preset.title, lines: preset.lines,
+                                 configuration: previewConfiguration(lines: preset.lines), isSaved: false)
+            }
         }
         let saved = draft.saved.map {
             ShelfStyleChoice(id: "saved.\($0.id.uuidString)", title: $0.name,
-                             lines: $0.configuration.lines, isSaved: true)
+                             lines: $0.configuration.lines, configuration: $0.configuration, isSaved: true)
         }
         return builtins + saved
     }
 
+    /// 内置预设只替换行布局，字段样式（字号 / 颜色 / 对齐等）沿用当前草稿。
+    private func previewConfiguration(lines: [ShelfLine]) -> BookshelfRowCustomizationConfiguration {
+        var config = draft.current
+        config.lines = lines
+        return config
+    }
+
     private var resolvedStyleSelectionID: String {
         styleChoices.contains { $0.id == selectedStyleID } ? selectedStyleID
-            : (styleChoices.first?.id ?? "preset.daily")
+            : (styleChoices.first?.id ?? defaultStyleChoiceID)
     }
 
     private var isCurrentStyleModified: Bool {
@@ -233,13 +360,17 @@ struct BookshelfCustomizationView: View {
         return "bookshelf.customization.\(choice.isSaved ? "savedStyle" : "preset").\(raw)"
     }
 
-    private func styleCard(title: String, lines: [ShelfLine], active: Bool) -> some View {
+    private func styleCard(_ choice: ShelfStyleChoice, active: Bool) -> some View {
         VStack(spacing: 7) {
-            ShelfLayoutThumbnail(lines: lines)
-            Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
+            if mode == .cover {
+                ShelfCoverLayoutThumbnail(configuration: choice.configuration)
+            } else {
+                ShelfLayoutThumbnail(lines: choice.lines)
+            }
+            Text(choice.title).font(.subheadline.weight(.medium)).lineLimit(1)
         }
         .padding(.vertical, 11)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, mode == .cover ? 4 : 6)
         .frame(maxWidth: .infinity)
         .foregroundStyle(active ? ShelfCustomizationTheme.accent : ShelfCustomizationTheme.text)
         .background(active ? ShelfCustomizationTheme.accent.opacity(0.10) : ShelfCustomizationTheme.card,
@@ -252,34 +383,48 @@ struct BookshelfCustomizationView: View {
         .contentShape(Rectangle())
     }
 
+    private var builtinPresetLines: [(id: String, lines: [ShelfLine])] {
+        switch mode {
+        case .list:
+            return ShelfLayoutPreset.allCases.map { ("preset.\($0.rawValue)", $0.lines) }
+        case .cover:
+            return ShelfCoverLayoutPreset.allCases.map { ("preset.\($0.rawValue)", $0.lines) }
+        }
+    }
+
     private func applyStyleChoice(_ id: String) {
-        if let preset = ShelfLayoutPreset.allCases.first(where: { "preset.\($0.rawValue)" == id }) {
+        if let preset = builtinPresetLines.first(where: { $0.id == id }) {
             selectedStyleID = id
             edit(resetBaseline: true) { $0.current.lines = preset.lines }
             selected = nil
         } else if let entry = draft.saved.first(where: { "saved.\($0.id.uuidString)" == id }) {
             selectedStyleID = id
-            edit(resetBaseline: true) { $0.current = entry.configuration }
+            edit(resetBaseline: true) { library in
+                var next = entry.configuration
+                // 每行书籍量属于书架排版偏好，套用个人样式时保持当前值。
+                next.booksPerRow = library.current.booksPerRow
+                library.current = next
+            }
             selected = nil
         }
     }
 
     private func syncStyleSelectionID() {
         let choices = styleChoices
-        if let saved = draft.saved.first(where: { $0.configuration == draft.current }) {
+        if let saved = draft.saved.first(where: { $0.configuration.hasSameStyle(as: draft.current) }) {
             let id = "saved.\(saved.id.uuidString)"
             if choices.contains(where: { $0.id == id }) {
                 selectedStyleID = id
                 return
             }
         }
-        if let preset = ShelfLayoutPreset.allCases.first(where: { $0.lines == draft.current.lines }) {
-            selectedStyleID = "preset.\(preset.rawValue)"
+        if let preset = builtinPresetLines.first(where: { $0.lines == draft.current.lines }) {
+            selectedStyleID = preset.id
             return
         }
         if !choices.contains(where: { $0.id == selectedStyleID }) {
-            selectedStyleID = choices.contains(where: { $0.id == "preset.daily" })
-                ? "preset.daily" : (choices.first?.id ?? "preset.daily")
+            selectedStyleID = choices.contains(where: { $0.id == defaultStyleChoiceID })
+                ? defaultStyleChoiceID : (choices.first?.id ?? defaultStyleChoiceID)
         }
     }
 
@@ -331,7 +476,9 @@ struct BookshelfCustomizationView: View {
                     .strokeBorder(ShelfCustomizationTheme.separator, lineWidth: 0.6)
             }
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            Text("　　点击预览文字或标签可选中字段；用「前移 / 后移 / 上移 / 下移」排序，也可按住行首手柄或长按字段标签拖动。")
+            Text(mode == .cover
+                 ? "　　点击预览文字或标签可选中字段；选中后点其他行的「移到这里」可跨行移动；按住行首手柄拖动整行排序，按住字段标签拖到其他行 / 位置重排；也可用「前移 / 后移 / 上移 / 下移」和「靠左 / 居中 / 靠右」。"
+                 : "　　点击预览文字或标签可选中字段；用「前移 / 后移 / 上移 / 下移」排序，也可按住行首手柄或长按字段标签拖动。")
                 .font(.footnote)
                 .foregroundStyle(ShelfCustomizationTheme.secondaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -342,6 +489,7 @@ struct BookshelfCustomizationView: View {
         let position = line.fields.firstIndex(of: field) ?? 0
         let isTrailing = line.trailing == field
         let leadingCount = line.trailing == nil ? line.fields.count : max(0, line.fields.count - 1)
+        let currentAlign = draft.current.style(for: field).align
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 6)], spacing: 6) {
             Button("样式") {
                 AppHaptics.selection()
@@ -362,10 +510,27 @@ struct BookshelfCustomizationView: View {
                 Button("下移") { place(field, index + 1, nil) }
                     .accessibilityIdentifier("bookshelf.customization.moveNextLine")
             }
-            Button(isTrailing ? "取消靠右" : "靠右") {
-                edit { $0.current.toggleTrailing(field) }
+            if mode == .cover {
+                // 书封模式：每个字段独立选择靠左 / 居中 / 靠右（取代列表模式的行尾「靠右」）。
+                ForEach(ShelfFieldAlignment.allCases, id: \.self) { alignment in
+                    Button {
+                        edit { library in
+                            var style = library.current.style(for: field)
+                            style.align = alignment
+                            library.current.setStyle(style, for: field)
+                        }
+                    } label: {
+                        Label(alignment.title, systemImage: currentAlign == alignment ? "checkmark" : "circle")
+                    }
+                    .accessibilityAddTraits(currentAlign == alignment ? .isSelected : [])
+                    .accessibilityIdentifier("bookshelf.customization.align.\(alignment.rawValue)")
+                }
+            } else {
+                Button(isTrailing ? "取消靠右" : "靠右") {
+                    edit { $0.current.toggleTrailing(field) }
+                }
+                .accessibilityIdentifier("bookshelf.customization.toggleTrailing")
             }
-            .accessibilityIdentifier("bookshelf.customization.toggleTrailing")
             if line.fields.count > 1 {
                 Button("独占一行") {
                     edit { $0.current.split(field) }
@@ -408,6 +573,34 @@ struct BookshelfCustomizationView: View {
                     .monospacedDigit()
                     .foregroundStyle(ShelfCustomizationTheme.text)
             }
+        }
+        .font(.subheadline)
+        .padding(14)
+        .background(ShelfCustomizationTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(ShelfCustomizationTheme.separator, lineWidth: 0.6)
+        }
+    }
+
+    private var booksPerRowSection: some View {
+        let count = draft.current.booksPerRow
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("每行书籍量").foregroundStyle(ShelfCustomizationTheme.text)
+                Spacer()
+                Picker("每行书籍量", selection: setting(\.booksPerRow)) {
+                    ForEach(Array(BookshelfRowCustomizationConfiguration.booksPerRowRange), id: \.self) { value in
+                        Text("\(value) 本").tag(value)
+                    }
+                }
+                .labelsHidden().pickerStyle(.segmented).frame(maxWidth: 230)
+                .accessibilityIdentifier("bookshelf.customization.booksPerRow")
+            }
+            Text("沿用「块」的概念：每行 \(count) 本时，块宽 = 可用宽度 ÷ \(count)（扣除列间距），封面按皮肤比例同步缩放；字段随块宽相对 3 列基准自适应缩放 0.90×–1.75×，最小 0.90× 保证文字清晰可读，放不下的内容省略截断。")
+                .font(.caption)
+                .foregroundStyle(ShelfCustomizationTheme.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.subheadline)
         .padding(14)
@@ -466,13 +659,12 @@ struct BookshelfCustomizationView: View {
         } else {
             draft = next
         }
-        BookshelfRowCustomizationStore.shared.saveDraft(next)
+        store.saveDraft(next)
     }
 
     private func undo() {
         guard let previous = history.popLast() else { return }
         AppHaptics.selection()
-        let store = BookshelfRowCustomizationStore.shared
         withAnimation(AppMotion.spring) {
             draft.current = previous
             draft.saved = store.library.saved
@@ -483,7 +675,6 @@ struct BookshelfCustomizationView: View {
     }
 
     private func apply() {
-        let store = BookshelfRowCustomizationStore.shared
         guard loaded, store.applyConfiguration(draft.current) else {
             failedToSave = true
             return
@@ -500,5 +691,6 @@ private struct ShelfStyleChoice: Identifiable {
     let id: String
     let title: String
     let lines: [ShelfLine]
+    let configuration: BookshelfRowCustomizationConfiguration
     let isSaved: Bool
 }

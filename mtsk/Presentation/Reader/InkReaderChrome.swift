@@ -37,7 +37,7 @@ enum InkReader {
     static let pressSpring = Animation.spring(response: 0.28, dampingFraction: 0.72)
     static let selectSpring = Animation.spring(response: 0.36, dampingFraction: 0.78)
 
-    /// 底栏旧图片图标 → 新版 SF Symbols（文字、漫画、本地阅读器共用）。没有映射的回落到原图片。
+    /// 底栏旧图片图标 → 新版 SF Symbols（底栏图标解析的唯一入口：`ReaderBottomBar.Item.inkSymbol` 读取，文字、本地、漫画底栏共用）。没有映射的回落到原图片。
     static func symbol(forAsset asset: String) -> String? {
         switch asset {
         case "target_mulu", "target_mulu_hl": return "list.bullet"
@@ -79,40 +79,6 @@ struct InkReaderPressStyle: ButtonStyle {
             .opacity(configuration.isPressed ? appearance.pressedOpacity : 1)
             .animation(reduceMotion ? nil : (configuration.isPressed ? .easeOut(duration: 0.08) : InkReader.pressSpring),
                        value: configuration.isPressed)
-    }
-}
-
-/// 新版面板里的分组卡片底。
-struct InkReaderSection<Content: View>: View {
-    var title: String?
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let title {
-                Text(title)
-                    .appChromeFont(size: 12.5, weight: .semibold)
-                    .foregroundStyle(InkReader.secondary)
-                    .padding(.leading, 4)
-            }
-            content
-        }
-    }
-}
-
-/// 新版分段控件（深色）：统一复用 `AppSegmentedControl(.readerChrome)`。
-struct InkReaderSegmented<Value: Hashable>: View {
-    let options: [(value: Value, title: String)]
-    let selection: Value
-    let onSelect: (Value) -> Void
-
-    var body: some View {
-        AppSegmentedControl(
-            options: options,
-            selection: Binding(get: { selection }, set: { onSelect($0) }),
-            style: .readerChrome,
-            height: 40
-        )
     }
 }
 
@@ -251,6 +217,8 @@ struct InkReaderBarIcon: View {
     var text: String? = nil
     let accessibilityLabel: String
     let isSelected: Bool
+    /// 可选的自定义无障碍标识；不传时沿用按钮名（与经典底栏一致，UI 测试按「设置」「目录」查找）。
+    var accessibilityID: String? = nil
     let action: () -> Void
 
     var body: some View {
@@ -281,8 +249,8 @@ struct InkReaderBarIcon: View {
         }
         .buttonStyle(InkReaderPressStyle())
         .accessibilityLabel(accessibilityLabel)
-        // 与经典底栏一致：标识就是按钮名（UI 测试按「设置」「目录」查找）。
-        .accessibilityIdentifier(accessibilityLabel)
+        // 与经典底栏一致：默认标识就是按钮名（UI 测试按「设置」「目录」查找）。
+        .accessibilityIdentifier(accessibilityID ?? accessibilityLabel)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

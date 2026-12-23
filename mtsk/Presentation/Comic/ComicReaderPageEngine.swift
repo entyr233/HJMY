@@ -223,8 +223,6 @@ final class ComicZoomPageView: UIView {
             scrollView.setZoomScale(2.5, animated: true)
         }
     }
-
-    var isZoomed: Bool { scrollView.zoomScale > 1.05 }
 }
 
 extension ComicZoomPageView: UIScrollViewDelegate {
@@ -461,18 +459,34 @@ final class ComicReaderPageEngine: UIViewController {
         let separator = unavailable ? "/" : " / "
         let text = total > 0 ? "\(vc.page.pageIndex + 1)\(separator)\(total)" : "\(vc.page.pageIndex + 1)"
         vc.zoomView.bind(pageID: vc.page.pageID, pageText: text, nativeUnavailable: unavailable)
+        loadImage(for: vc, retry: false)
+        // 预取相邻页（低优先级）。
+        prefetchNeighbors(of: vc)
+    }
+
+    /// 页面控制器在入口处的页表下标（按章节 + 稳定页身份定位）。
+    private func pagePosition(of vc: ComicReaderPageContentViewController) -> Int? {
+        linearPages.firstIndex { $0.chapterIndex == vc.chapterIndex && $0.page.pageID == vc.page.pageID }
+    }
+
+    /// 加载（或失败重试）单页图片并回填缩放页视图。
+    private func loadImage(for vc: ComicReaderPageContentViewController, retry: Bool) {
         Task { [weak self, weak vc] in
-            guard let vc else { return }
+            guard let vc, let session = self?.session else { return }
+            let dimension = self?.imagePixelDimension ?? 1024
             do {
-                guard let session = self?.session else { return }
-                let (image, loadedID) = try await session.loadImage(
-                    chapterIndex: vc.chapterIndex,
-                    page: vc.page,
-                    maxPixelDimension: self?.imagePixelDimension ?? 1024,
-                    priority: .userInitiated
-                )
+                let result: (image: UIImage, pageID: String)
+                if retry {
+                    result = try await session.retryPage(
+                        chapterIndex: vc.chapterIndex, page: vc.page, maxPixelDimension: dimension
+                    )
+                } else {
+                    result = try await session.loadImage(
+                        chapterIndex: vc.chapterIndex, page: vc.page, maxPixelDimension: dimension, priority: .userInitiated
+                    )
+                }
                 await MainActor.run {
-                    vc.zoomView.show(image: image, pageID: loadedID)
+                    vc.zoomView.show(image: result.image, pageID: result.pageID)
                 }
             } catch {
                 await MainActor.run {
@@ -480,17 +494,12 @@ final class ComicReaderPageEngine: UIViewController {
                 }
             }
         }
-        // 预取相邻页（低优先级）。
-        prefetchNeighbors(of: vc)
     }
 
     private var imagePixelDimension: CGFloat { max(view.bounds.width * traitCollection.displayScale, 1024) }
 
     private func prefetchNeighbors(of vc: ComicReaderPageContentViewController) {
-        guard let session,
-              let position = linearPages.firstIndex(where: {
-                  $0.chapterIndex == vc.chapterIndex && $0.page.pageID == vc.page.pageID
-              }) else { return }
+        guard let session, let position = pagePosition(of: vc) else { return }
         for neighbor in [position - 1, position + 1] {
             guard linearPages.indices.contains(neighbor) else { continue }
             let entry = linearPages[neighbor]
@@ -516,9 +525,7 @@ extension ComicReaderPageEngine: UIPageViewControllerDataSource {
         viewControllerBefore viewController: UIViewController
     ) -> UIViewController? {
         guard let current = viewController as? ComicReaderPageContentViewController,
-              let position = linearPages.firstIndex(where: {
-                  $0.chapterIndex == current.chapterIndex && $0.page.pageID == current.page.pageID
-              }),
+              let position = pagePosition(of: current),
               position > 0 else {
             return nil
         }
@@ -530,9 +537,7 @@ extension ComicReaderPageEngine: UIPageViewControllerDataSource {
         viewControllerAfter viewController: UIViewController
     ) -> UIViewController? {
         guard let current = viewController as? ComicReaderPageContentViewController,
-              let position = linearPages.firstIndex(where: {
-                  $0.chapterIndex == current.chapterIndex && $0.page.pageID == current.page.pageID
-              }),
+              let position = pagePosition(of: current),
               position + 1 < linearPages.count else {
             return nil
         }
@@ -580,27 +585,10 @@ extension ComicReaderPageEngine: ComicZoomPageViewDelegate {
     }
 
     func zoomPageViewDidRequestRetry(_ view: ComicZoomPageView) {
-        guard session != nil,
-              let current = pager.viewControllers?.first as? ComicReaderPageContentViewController,
+        guard let current = pager.viewControllers?.first as? ComicReaderPageContentViewController,
               view === current.zoomView else {
             return
         }
-        Task { [weak self] in
-            do {
-                guard let session = self?.session else { return }
-                let (image, loadedID) = try await session.retryPage(
-                    chapterIndex: current.chapterIndex,
-                    page: current.page,
-                    maxPixelDimension: self?.imagePixelDimension ?? 1024
-                )
-                await MainActor.run {
-                    current.zoomView.show(image: image, pageID: loadedID)
-                }
-            } catch {
-                await MainActor.run {
-                    current.zoomView.showError(pageID: current.page.pageID)
-                }
-            }
-        }
+        loadImage(for: current, retry: true)
     }
 }

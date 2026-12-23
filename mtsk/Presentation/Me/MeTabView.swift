@@ -8,7 +8,6 @@
 import SwiftUI
 import Combine
 import UniformTypeIdentifiers
-import JavaScriptCore
 import UIKit
 
 struct MeTabView: View {
@@ -17,6 +16,10 @@ struct MeTabView: View {
     let initialDestination: MeDestination?
     /// 云备份页里的「本地书库」用；为 nil 时不显示该分区。
     let localLibrary: LocalBookLibrary?
+    /// 书源调试器注入的共享书源状态：与站点管理页同一实例，检测进度和导入结果跨入口一致。
+    let sourceLibrary: SourceLibraryViewModel
+    /// iOS 16.x（path 驱动根栈）上的二级页面推入入口：走根路由值注册，页面内不再挂隐藏 `NavigationLink`（混用会让设置页点按即卡死）。
+    var onNavigate: ((AppRoute) -> Void)? = nil
     @State private var selectedDestination: MeDestination?
     @State private var showsDictionaryRules = false
     @AppStorage(ReadingStatsHomePreference.key) private var showHomeReadingStats = ReadingStatsHomePreference.defaultValue
@@ -37,10 +40,33 @@ struct MeTabView: View {
     @AppStorage(BookOpenAnimationPreference.key) private var bookOpenAnimation = true
 
 
-    init(viewModel: MeViewModel, initialDestination: MeDestination? = nil, localLibrary: LocalBookLibrary? = nil) {
+    init(
+        viewModel: MeViewModel,
+        initialDestination: MeDestination? = nil,
+        localLibrary: LocalBookLibrary? = nil,
+        sourceLibrary: SourceLibraryViewModel,
+        onNavigate: ((AppRoute) -> Void)? = nil
+    ) {
         _viewModel = StateObject(wrappedValue: viewModel)
         self.initialDestination = initialDestination
         self.localLibrary = localLibrary
+        self.sourceLibrary = sourceLibrary
+        self.onNavigate = onNavigate
+    }
+
+    /// path 驱动的根栈上必须经根路由推入（见 `RootNavigationMechanism.usesPathDrivenStack`）。
+    private var usesRootRouteNavigation: Bool {
+        RootNavigationMechanism.usesPathDrivenStack && onNavigate != nil
+    }
+
+    private func openRoute(_ route: AppRoute) { onNavigate?(route) }
+
+    private func openDestination(_ destination: MeDestination) {
+        if usesRootRouteNavigation { openRoute(.meDestination(destination)) } else { selectedDestination = destination }
+    }
+
+    private func openExtraRoute(_ route: MeExtraRoute) {
+        if usesRootRouteNavigation { openRoute(.meExtra(route)) }
     }
 
     var body: some View {
@@ -49,7 +75,11 @@ struct MeTabView: View {
                 PremiumEntrySection(store: container.entitlementStore)
             }
 
-            AppearanceSettingsSection(store: container.skinStore, premiumGate: container.premiumGate)
+            AppearanceSettingsSection(
+                store: container.skinStore,
+                premiumGate: container.premiumGate,
+                openExtraRoute: usesRootRouteNavigation ? { route in openRoute(.meExtra(route)) } : nil
+            )
 
             Section {
                 Group {
@@ -59,27 +89,26 @@ struct MeTabView: View {
                             Text(mode.title).tag(mode.rawValue)
                         }
                     }
+                    .pickerStyle(.menu)
                     .accessibilityIdentifier("settings.discover.displayMode")
                     Picker("书架顶部续读卡", selection: $resumeCardModeRaw) {
                         ForEach(BookshelfResumeCardPreference.allCases) { mode in
                             Text(mode.title).tag(mode.rawValue)
                         }
                     }
+                    .pickerStyle(.menu)
                     .accessibilityIdentifier("settings.bookshelf.resumeCardMode")
                     Picker("书架更新策略", selection: $updateTypeRaw) {
                         ForEach(BookshelfUpdatePolicy.allCases) { policy in
                             Text(policy.title).tag(policy.rawValue)
                         }
                     }
+                    .pickerStyle(.menu)
                     .onChangeCompat(of: updateTypeRaw) { _ in
                         BookshelfBackgroundRefreshScheduler.shared.scheduleFromCurrentSettings()
                     }
-                    NavigationLink {
-                        BookshelfCustomizationView()
-                    } label: {
-                        Text("书架自定义")
-                    }
-                    .accessibilityIdentifier("settings.bookshelf.customization")
+                    settingsRow(title: String(localized: "书架自定义"), destination: .shelfCustomization)
+                        .accessibilityIdentifier("settings.bookshelf.customization")
                     Toggle("新章节通知", isOn: $notifyOnUpdate)
                         .accessibilityIdentifier("settings.bookshelf.notifyOnUpdate")
                         .onChangeCompat(of: notifyOnUpdate) { enabled in
@@ -108,19 +137,8 @@ struct MeTabView: View {
             Section {
                 settingsRow(title: String(localized: "文本阅读"), destination: .readerSettings)
                 settingsRow(title: String(localized: "漫画阅读"), destination: .comicReaderSettings)
-                NavigationLink {
-                    TTSConfigSettingsView()
-                } label: {
-                    HStack {
-                        Text("听书设置")
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Text(ttsProfiles.activeProfile.name)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                .accessibilityIdentifier("settings.tts")
+                MeRouteRow(usesRootRoute: usesRootRouteNavigation, identifier: "settings.tts",
+                           action: { openExtraRoute(.ttsConfig) }, label: { ttsSettingsRowLabel }, destination: { TTSConfigSettingsView() })
                 settingsRow(title: String(localized: "阅读统计"), destination: .readingStats)
                 settingsRow(title: String(localized: "RSS 订阅"), destination: .rssSubscriptions)
                 settingsRow(title: String(localized: "书源调试器"), destination: .sourceDebugger)
@@ -150,7 +168,7 @@ struct MeTabView: View {
             }
         }
         .appReadableListWidth()
-        .compatibleNavigationDestination(item: $selectedDestination) { destination in
+        .compatibleNestedNavigationDestination(item: $selectedDestination) { destination in
             destinationView(for: destination)
         }
         .inkScrollBackground()
@@ -170,9 +188,9 @@ struct MeTabView: View {
             rescheduleBackgroundTasksAfterConfigurationChange()
         }
         .onAppear {
-            if selectedDestination == nil {
-                selectedDestination = initialDestination
-            }
+            guard let initialDestination = initialDestination else { return }
+            if usesRootRouteNavigation { openRoute(.meDestination(initialDestination)) }
+            else if selectedDestination == nil { selectedDestination = initialDestination }
         }
         .alert("提示", isPresented: Binding(
             get: { selectedDestination != .cloudBackup && viewModel.actionMessage != nil },
@@ -193,22 +211,22 @@ struct MeTabView: View {
         }
     }
 
-    private var currentSortTitle: String {
-        BookshelfSortMode.fromPersistedValue(sortTypeRaw).title
-    }
-
-    private var currentUpdateTitle: String {
-        BookshelfUpdatePolicy.fromPersistedValue(updateTypeRaw).title
-    }
-
     private func rescheduleBackgroundTasksAfterConfigurationChange() {
         WebDAVBackgroundSyncScheduler.shared.scheduleFromCurrentSettings()
         BookshelfBackgroundRefreshScheduler.shared.scheduleFromCurrentSettings()
     }
 
+    private var ttsSettingsRowLabel: some View {
+        HStack {
+            Text("听书设置").foregroundStyle(.primary)
+            Spacer()
+            Text(ttsProfiles.activeProfile.name).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+
     private func settingsRow(title: String, value: String? = nil, destination: MeDestination) -> some View {
         Button {
-            selectedDestination = destination
+            openDestination(destination)
         } label: {
             HStack {
                 Text(title)
@@ -231,30 +249,55 @@ struct MeTabView: View {
 
     @ViewBuilder
     private func destinationView(for destination: MeDestination) -> some View {
+        MeRoutePage(route: .meDestination(destination), viewModel: viewModel, localLibrary: localLibrary,
+                    sourceLibrary: sourceLibrary, onNavigate: onNavigate)
+    }
+}
+
+/// 设置页路由行：iOS 16.x path 驱动根栈上经根路由值推入（按钮 + 行高亮），其余系统沿用页面内 NavigationLink。
+private struct MeRouteRow<Label: View, Destination: View>: View {
+    let usesRootRoute: Bool; var identifier: String? = nil; let action: () -> Void
+    @ViewBuilder let label: () -> Label; @ViewBuilder let destination: () -> Destination
+
+    var body: some View {
+        if usesRootRoute {
+            Button(action: action, label: label).buttonStyle(AppRowHighlightButtonStyle()).accessibilityIdentifier(identifier ?? "")
+        } else {
+            NavigationLink(destination: destination, label: label).accessibilityIdentifier(identifier ?? "")
+        }
+    }
+}
+
+/// 设置页推入页：一级目的地（`MeDestination`）与二级页面（`MeExtraRoute`），`MeTabView` 二级推入与 `RootView` 的 iOS 16 path 根路由共用。
+struct MeRoutePage: View {
+    let route: AppRoute
+    @ObservedObject var viewModel: MeViewModel
+    let localLibrary: LocalBookLibrary?
+    let sourceLibrary: SourceLibraryViewModel
+    var onNavigate: ((AppRoute) -> Void)? = nil
+    @EnvironmentObject private var container: DependencyContainer
+
+    var body: some View {
         Group {
-            switch destination {
-            case .readerSettings:
-                ReaderSettingsPage()
-            case .searchSettings:
-                SearchSettingsPage()
-            case .bookshelfSettings:
-                BookshelfSettingsPage()
-            case .shelfCustomization:
-                BookshelfCustomizationView()
-            case .comicReaderSettings:
-                ComicReaderSettingsPage()
-            case .rssSubscriptions:
-                RSSSubscriptionsPage(container: container)
-            case .sourceDebugger:
-                SourceDebuggerSettingsPage(container: container)
-            case .cacheManagement:
-                CacheManagementPage(viewModel: viewModel)
-            case .cloudBackup:
-                CloudBackupPage(viewModel: viewModel, localLibrary: localLibrary)
-            case .about:
-                AboutPage(viewModel: viewModel)
-            case .readingStats:
-                ReadingStatsPage(viewModel: ReadingStatsViewModel(repository: container.readingStatsRepository))
+            switch route {
+            case .meDestination(.readerSettings): ReaderSettingsPage(onOpenInteraction: { onNavigate?(.meExtra(.readerInteraction)) })
+            case .meDestination(.searchSettings): SearchSettingsPage()
+            case .meDestination(.bookshelfSettings): BookshelfSettingsPage()
+            case .meDestination(.shelfCustomization): BookshelfCustomizationView()
+            case .meDestination(.comicReaderSettings): ComicReaderSettingsPage()
+            case .meDestination(.rssSubscriptions): RSSSubscriptionsPage(container: container)
+            case .meDestination(.sourceDebugger): SourceDebuggerSettingsPage(container: container, library: sourceLibrary)
+            case .meDestination(.cacheManagement): CacheManagementPage(viewModel: viewModel)
+            case .meDestination(.cloudBackup): CloudBackupPage(viewModel: viewModel, localLibrary: localLibrary)
+            case .meDestination(.about): AboutPage(viewModel: viewModel)
+            case .meDestination(.readingStats): ReadingStatsPage(viewModel: ReadingStatsViewModel(repository: container.readingStatsRepository))
+            case .meExtra(.themeManager): ThemeManagerView(store: container.skinStore)
+            case .meExtra(.appIconSettings): AppIconSettingsView(gate: container.premiumGate)
+            case .meExtra(.ttsConfig): TTSConfigSettingsView(onOpenVoicePackManager: { onNavigate?(.meExtra(.voicePackManager)) })
+            case .meExtra(.readerInteraction): ReaderInteractionSettingsPage()
+            case .meExtra(.voicePackManager): VoicePackManagerView()
+            case .meExtra(.configTransfer): ConfigTransferView(onResetAllData: { try await AppDataReset.perform(using: container) })
+            default: EmptyView()
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -267,6 +310,14 @@ private struct ReaderSettingsPage: View {
         let id = UUID()
         let context: ReaderLivePreviewContext
     }
+
+    /// iOS 16.x path 根栈上「阅读交互」经根路由推入；其余系统沿用页面内 NavigationLink。
+    var onOpenInteraction: (() -> Void)? = nil
+    private var usesRootRouteNavigation: Bool {
+        RootNavigationMechanism.usesPathDrivenStack && onOpenInteraction != nil
+    }
+
+    init(onOpenInteraction: (() -> Void)? = nil) { self.onOpenInteraction = onOpenInteraction }
 
     @ObservedObject private var appearance = ReaderAppearanceLibrary.shared
     @ObservedObject private var presetStore = ReaderLayoutPresetStore.shared
@@ -287,15 +338,12 @@ private struct ReaderSettingsPage: View {
     @AppStorage(ReaderPreferencesStore.followsSystemReduceMotionKey) private var followsSystemReduceMotion = true
     @AppStorage(ReaderPrefetchPolicy.forwardCountKey) private var prefetchForwardCount = ReaderPrefetchPolicy.normalForwardCount
 
-    private var currentWindowSafeAreaInsets: UIEdgeInsets {
-        #if canImport(UIKit)
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
-        if let window = scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first {
-            return window.safeAreaInsets
+    private var readerInteractionRowLabel: some View {
+        HStack {
+            Text("阅读交互")
+            Spacer()
+            Text("滑动、点击与选字").font(.subheadline).foregroundStyle(.secondary)
         }
-        #endif
-        return .zero
     }
 
     private var activePresetSummary: String {
@@ -317,10 +365,10 @@ private struct ReaderSettingsPage: View {
 
     private func openTypographyEditor() {
         appearancePreferences.syncStandardPreferencesFromDefaults()
-        let context = ReaderLivePreviewContext.sample(
-            referenceViewportSize: windowMetrics.size,
-            referenceSafeAreaInsets: currentWindowSafeAreaInsets,
-            theme: appearance.theme(for: themeIndex),
+        let context = ReaderLivePreviewContextFactory.sample(
+            viewportSize: windowMetrics.size,
+            safeAreaInsets: ReaderViewportLayout.currentWindowSafeAreaInsets(),
+            theme: appearance.theme(for: appearancePreferences.themeIndex),
             allowsDoubleColumn: iPadDoubleCol,
             turnPageType: appearancePreferences.turnPageType
         )
@@ -384,6 +432,7 @@ private struct ReaderSettingsPage: View {
                         Text(option.title).tag(option.storageIndex)
                     }
                 }
+                .pickerStyle(.menu)
                 .accessibilityIdentifier("reader.settings.defaultBackground")
                 Button("自定义背景与 XMS 主题") { appearanceManagerMode = .backgrounds }
                     .accessibilityIdentifier("reader.settings.manageBackgrounds")
@@ -392,6 +441,7 @@ private struct ReaderSettingsPage: View {
                         Text(option.title).tag(option.fontName)
                     }
                 }
+                .pickerStyle(.menu)
                 Button("字体管理") { appearanceManagerMode = .fonts }
                     .accessibilityIdentifier("reader.settings.manageFonts")
                 Button {
@@ -427,6 +477,7 @@ private struct ReaderSettingsPage: View {
                         Text(mode.title).tag(mode.rawValue)
                     }
                 }
+                .pickerStyle(.menu)
             } header: {
                 Text("文字转换")
             } footer: {
@@ -463,22 +514,13 @@ private struct ReaderSettingsPage: View {
                         Text("后续 \(count) 章").tag(count)
                     }
                 }
+                .pickerStyle(.menu)
                 Toggle("宽屏时双栏阅读", isOn: $iPadDoubleCol)
             }
 
             Section("交互") {
-                NavigationLink {
-                    ReaderInteractionSettingsPage()
-                } label: {
-                    HStack {
-                        Text("阅读交互")
-                        Spacer()
-                        Text("滑动、点击与选字")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityIdentifier("reader.settings.interaction")
+                MeRouteRow(usesRootRoute: usesRootRouteNavigation, identifier: "reader.settings.interaction",
+                           action: { onOpenInteraction?() }, label: { readerInteractionRowLabel }, destination: { ReaderInteractionSettingsPage() })
             }
         }
         .appReadableListWidth()
@@ -491,7 +533,7 @@ private struct ReaderSettingsPage: View {
         .premiumPaywallSheet(feature: $paywallFeature)
         .background(
             Color.clear
-                .fullScreenCover(item: $typographyEditorPresentation) { presentation in
+                .sheet(item: $typographyEditorPresentation) { presentation in
                     ReaderUnifiedTypographyEditorView(
                         preferences: appearancePreferences,
                         presetStore: presetStore,
@@ -538,11 +580,13 @@ private struct SearchSettingsPage: View {
                         Text(filter.title).tag(filter.rawValue)
                     }
                 }
+                .pickerStyle(.menu)
                 Picker("搜索结果过滤方式", selection: $resultFilterRaw) {
                     ForEach(SearchResultFilterMode.allCases) { mode in
                         Text(mode.title).tag(mode.rawValue)
                     }
                 }
+                .pickerStyle(.menu)
             } header: {
                 Text("过滤方式")
             } footer: {
@@ -585,12 +629,14 @@ private struct BookshelfSettingsPage: View {
                         Text(mode.title).tag(mode.rawValue)
                     }
                 }
+                .pickerStyle(.menu)
                 .accessibilityIdentifier("settings.bookshelf.resumeCardMode")
                 Picker("书架更新策略", selection: $updateTypeRaw) {
                     ForEach(BookshelfUpdatePolicy.allCases) { policy in
                         Text(policy.title).tag(policy.rawValue)
                     }
                 }
+                .pickerStyle(.menu)
                 .onChangeCompat(of: updateTypeRaw) { _ in
                     BookshelfBackgroundRefreshScheduler.shared.scheduleFromCurrentSettings()
                 }
@@ -617,14 +663,14 @@ private struct BookshelfSettingsPage: View {
 
 private struct ComicReaderSettingsPage: View {
     @AppStorage(ReaderPopGestureMode.comicPopGestureKey) private var popGestureType = ReaderPopGestureMode.guarded.rawValue
-    @AppStorage("comic.chapter.fontSize") private var chapterFontSize = 15.0
-    @AppStorage("comic.chapter.fontWeight") private var chapterFontWeight = 2.0
-    @AppStorage("cr_showCpTitle") private var showChapterTitle = true
-    @AppStorage("cr_showPProgress") private var showChapterProgress = true
-    @AppStorage("cr_showFProgress") private var showBookProgress = false
-    @AppStorage("cr_fastS") private var fastScroll = false
-    @AppStorage("cr_showS") private var showDivider = false
-    @AppStorage("cr_showSI") private var showScrollIndicator = false
+    @AppStorage(ComicReaderSettings.Key.chapterFontSize) private var chapterFontSize = 15.0
+    @AppStorage(ComicReaderSettings.Key.chapterFontWeight) private var chapterFontWeight = 2.0
+    @AppStorage(ComicReaderSettings.Key.showChapterTitle) private var showChapterTitle = true
+    @AppStorage(ComicReaderSettings.Key.showPageProgress) private var showChapterProgress = true
+    @AppStorage(ComicReaderSettings.Key.showFullProgress) private var showBookProgress = false
+    @AppStorage(ComicReaderSettings.Key.fastScroll) private var fastScroll = false
+    @AppStorage(ComicReaderSettings.Key.showDividers) private var showDivider = false
+    @AppStorage(ComicReaderSettings.Key.showScrollIndicator) private var showScrollIndicator = false
 
     var body: some View {
         Form {
@@ -634,21 +680,22 @@ private struct ComicReaderSettingsPage: View {
                         Text(mode.title).tag(mode.rawValue)
                     }
                 }
+                .pickerStyle(.menu)
             }
 
             Section("进度信息") {
-                Toggle("显示章节标题", isOn: $showChapterTitle)
+                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showChapterTitle), isOn: $showChapterTitle)
                 ReaderHeaderTypographyControls(fontSize: $chapterFontSize, fontWeight: $chapterFontWeight, title: String(localized: "章节标题"))
-                Toggle("显示章节页进度", isOn: $showChapterProgress)
-                Toggle("显示全书百分比进度", isOn: $showBookProgress)
+                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showPageProgress), isOn: $showChapterProgress)
+                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showFullProgress), isOn: $showBookProgress)
             }
 
             Section("滚动模式") {
-                Toggle("快速滚动", isOn: $fastScroll)
+                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.fastScroll), isOn: $fastScroll)
                 Text("开启后，松手滑行距离更长，适合快速浏览长条漫画。")
                     .font(.footnote).foregroundStyle(.secondary)
-                Toggle("显示分割线", isOn: $showDivider)
-                Toggle("显示滚动条", isOn: $showScrollIndicator)
+                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showDividers), isOn: $showDivider)
+                Toggle(ComicReaderSettings.title(for: ComicReaderSettings.Key.showScrollIndicator), isOn: $showScrollIndicator)
             }
         }
         .appReadableListWidth()
@@ -658,569 +705,6 @@ private struct ComicReaderSettingsPage: View {
             "fastScroll=\(fastScroll) showDivider=\(showDivider)"
         }
     }
-}
-
-struct SourceDebuggerSettingsPage: View {
-    let sourceAlias: String?
-    @StateObject private var sourceViewModel: SourceLibraryViewModel
-    @StateObject private var debugServer: LegadoSourceDebugServer
-    @State private var wsServerEnabled = false
-    @State private var replayTargetSource: SourceSummary?
-    @State private var ruleTargetSource: StoredSource?
-    @State private var keywordDraft = ""
-    @State private var searchText = ""
-    @State private var ruleBreakpointText = ""
-    @State private var pauseEveryRule = false
-    @State private var selectedRuleTraceEventID: SourceRuleDebugTraceEvent.ID?
-    @State private var ruleOutputOverrideText = ""
-    @State private var ruleVariableOverrideText = ""
-
-    init(container: DependencyContainer, sourceAlias: String? = nil) {
-        self.sourceAlias = sourceAlias
-        _sourceViewModel = StateObject(
-            wrappedValue: SourceLibraryViewModel(
-                importSourcesUseCase: container.importSourcesUseCase,
-                sourceRepository: container.sourceRepository,
-                logger: container.logger,
-                fetchSourceBookWorldUseCase: container.fetchSourceBookWorldUseCase,
-                replaySourceWorkflowUseCase: container.replaySourceWorkflowUseCase,
-                discoverEntryResolver: container.discoverEntryResolver,
-                sourceCheckService: container.sourceCheckService,
-                checkCoordinator: container.sourceCheckCoordinator
-            )
-        )
-        _debugServer = StateObject(wrappedValue: container.legadoSourceDebugServer)
-    }
-
-    var body: some View {
-        List {
-            Section("WebSocket 调试服务") {
-                Toggle("启用调试服务", isOn: $wsServerEnabled)
-                    .onChangeCompat(of: wsServerEnabled) { enabled in
-                        if enabled {
-                            debugServer.start()
-                        } else {
-                            debugServer.stop()
-                        }
-                    }
-                if debugServer.isRunning {
-                    Label(debugServer.endpointDescription, systemImage: "network")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                    Text("支持 legado Web 前端 /bookSourceDebug 协议：发送 {\"tag\":\"书源URL\",\"key\":\"调试关键词或URL\"}")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                }
-                if let error = debugServer.lastError {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-            }
-
-            Section("调试参数") {
-                TextField("搜索关键词", text: $keywordDraft)
-                    .textInputAutocapitalization(.never)
-                    .disableAutocorrection(true)
-                if sourceAlias == nil {
-                    TextField("筛选书源", text: $searchText)
-                        .textInputAutocapitalization(.never)
-                        .disableAutocorrection(true)
-                }
-                TextField("运行断点 action / rule / output", text: $ruleBreakpointText)
-                    .textInputAutocapitalization(.never)
-                    .disableAutocorrection(true)
-                Toggle("每条规则都暂停", isOn: $pauseEveryRule)
-            }
-
-            if let error = sourceViewModel.errorMessage ?? sourceViewModel.replayErrorMessage {
-                Section("提示") {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Section("书源") {
-                if sourceViewModel.sources.isEmpty && !sourceViewModel.isLoaded {
-                    ProgressView("正在读取书源…")
-                } else if filteredSources.isEmpty {
-                    Text("没有匹配的书源")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(filteredSources) { source in
-                        VStack(alignment: .leading, spacing: AppSpacing.small) {
-                            VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
-                                Text(source.name)
-                                    .foregroundStyle(.primary)
-                                Text(source.alias)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                Text(source.sourceURL)
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(1)
-                            }
-                            HStack(spacing: 10) {
-                                Button {
-                                    replayTargetSource = source
-                                } label: {
-                                    Label("四步回放", systemImage: "play.rectangle")
-                                }
-                                .buttonStyle(.borderless)
-
-                                Button {
-                                    Task { ruleTargetSource = await sourceViewModel.loadSource(source) }
-                                } label: {
-                                    Label("规则清单", systemImage: "curlybraces")
-                                }
-                                .buttonStyle(.borderless)
-
-                                Button {
-                                    Task {
-                                        await sourceViewModel.runRuleTrace(
-                                            sourceAlias: source.alias,
-                                            keyword: keywordDraft,
-                                            breakpointText: ruleBreakpointText,
-                                            pauseEveryRule: pauseEveryRule
-                                        )
-                                        selectedRuleTraceEventID = sourceViewModel.ruleTraceEvents.first?.id
-                                    }
-                                } label: {
-                                    Label("逐条规则", systemImage: "list.bullet.rectangle")
-                                }
-                                .buttonStyle(.borderless)
-                                .disabled(sourceViewModel.isTracingRules)
-                            }
-                        }
-                        .padding(.vertical, 3)
-                    }
-                }
-            }
-
-            if sourceViewModel.isTracingRules {
-                Section("逐条规则调试") {
-                    HStack(spacing: AppSpacing.small) {
-                        ProgressView()
-                        Text(sourceViewModel.pausedRuleTraceEvent == nil ? String(localized: "正在执行规则并采集输入输出…") : String(localized: "已在断点暂停"))
-                    }
-                    if let paused = sourceViewModel.pausedRuleTraceEvent {
-                        SourceRuleTraceEventRow(event: paused, initiallyExpanded: true)
-                        TextEditor(text: $ruleOutputOverrideText)
-                            .font(.system(.caption, design: .monospaced))
-                            .frame(minHeight: 80)
-                            .overlay(alignment: .topLeading) {
-                                if ruleOutputOverrideText.isEmpty {
-                                    Text("覆盖输出，每行一个结果；留空则使用原输出")
-                                        .font(.caption)
-                                        .foregroundStyle(.tertiary)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, AppSpacing.small)
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                        TextEditor(text: $ruleVariableOverrideText)
-                            .font(.system(.caption, design: .monospaced))
-                            .frame(minHeight: 64)
-                            .overlay(alignment: .topLeading) {
-                                if ruleVariableOverrideText.isEmpty {
-                                    Text("@put/@get 变量覆盖：每行 key=value")
-                                        .font(.caption)
-                                        .foregroundStyle(.tertiary)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, AppSpacing.small)
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                        HStack {
-                            Button {
-                                sourceViewModel.resumeRuleTrace()
-                                clearRuleTraceOverrides()
-                            } label: {
-                                Label("继续", systemImage: "play.fill")
-                            }
-                            Button {
-                                sourceViewModel.resumeRuleTrace(
-                                    outputOverrideText: ruleOutputOverrideText,
-                                    variableOverrideText: ruleVariableOverrideText
-                                )
-                                clearRuleTraceOverrides()
-                            } label: {
-                                Label("覆盖并继续", systemImage: "wand.and.stars")
-                            }
-                            .disabled(
-                                ruleOutputOverrideText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    && ruleVariableOverrideText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            )
-                            Spacer()
-                            Button(role: .destructive) {
-                                sourceViewModel.stopRuleTrace()
-                                clearRuleTraceOverrides()
-                            } label: {
-                                Label("不再暂停", systemImage: "stop.fill")
-                            }
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                }
-            } else if !sourceViewModel.ruleTraceEvents.isEmpty {
-                Section("逐条规则调试") {
-                    if let report = sourceViewModel.ruleTraceReport {
-                        Text("流程结果：\(report.overallOutcome.rawValue)，共 \(sourceViewModel.ruleTraceEvents.count) 条规则事件")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text("回放过滤会复用上方断点关键词。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    SourceRuleStepDebugger(
-                        events: filteredRuleTraceEvents,
-                        selectedID: $selectedRuleTraceEventID
-                    )
-                    ForEach(filteredRuleTraceEvents) { event in
-                        SourceRuleTraceEventRow(event: event)
-                    }
-                }
-            }
-        }
-        .appReadableListWidth()
-        .inkScrollBackground()
-        .navigationTitle("书源调试器")
-        .task {
-            await sourceViewModel.loadSources()
-        }
-        .sheet(item: $replayTargetSource) { source in
-            SourceReplayWorkflowView(
-                source: source,
-                viewModel: sourceViewModel,
-                keywordDraft: $keywordDraft
-            )
-        }
-        .sheet(item: $ruleTargetSource) { source in
-            SourceRuleInspectorView(source: source)
-        }
-        .onChangeCompat(of: sourceViewModel.ruleTraceEvents.map(\.id)) { ids in
-            if selectedRuleTraceEventID == nil || !ids.contains(selectedRuleTraceEventID!) {
-                selectedRuleTraceEventID = ids.first
-            }
-        }
-        .onChangeCompat(of: sourceViewModel.pausedRuleTraceEvent?.id) { _ in
-            clearRuleTraceOverrides()
-        }
-        .pageLifecycleLog("SourceDebuggerSettingsPage") {
-            "sources=\(sourceViewModel.sources.count) filter=\(searchText.count)"
-        }
-    }
-
-    private var filteredSources: [SourceSummary] {
-        if let sourceAlias { return sourceViewModel.sources.filter { $0.alias == sourceAlias } }
-        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return sourceViewModel.sources }
-        return sourceViewModel.sources.filter { source in
-            source.alias.localizedCaseInsensitiveContains(trimmed)
-                || source.name.localizedCaseInsensitiveContains(trimmed)
-                || source.sourceURL.localizedCaseInsensitiveContains(trimmed)
-        }
-    }
-
-    private var filteredRuleTraceEvents: [SourceRuleDebugTraceEvent] {
-        let trimmed = ruleBreakpointText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return sourceViewModel.ruleTraceEvents }
-        return sourceViewModel.ruleTraceEvents.filter { event in
-            event.actionID.localizedCaseInsensitiveContains(trimmed)
-                || event.ruleKind.localizedCaseInsensitiveContains(trimmed)
-                || event.rule.localizedCaseInsensitiveContains(trimmed)
-                || event.inputPreview.localizedCaseInsensitiveContains(trimmed)
-                || event.outputPreview.localizedCaseInsensitiveContains(trimmed)
-        }
-    }
-
-    private func clearRuleTraceOverrides() {
-        ruleOutputOverrideText = ""
-        ruleVariableOverrideText = ""
-    }
-}
-
-private struct SourceRuleStepDebugger: View {
-    let events: [SourceRuleDebugTraceEvent]
-    @Binding var selectedID: SourceRuleDebugTraceEvent.ID?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Button {
-                    moveSelection(by: -1)
-                } label: {
-                    Label("上一步", systemImage: "chevron.left")
-                }
-                .disabled(selectedIndex <= 0)
-
-                Spacer()
-
-                Text(stepLabel)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-
-                Spacer()
-
-                Button {
-                    moveSelection(by: 1)
-                } label: {
-                    Label("下一步", systemImage: "chevron.right")
-                }
-                .disabled(selectedIndex < 0 || selectedIndex >= events.count - 1)
-            }
-            .buttonStyle(.borderless)
-
-            if let event = selectedEvent {
-                SourceRuleTraceEventRow(event: event, initiallyExpanded: true)
-            } else {
-                Text("没有命中断点过滤条件。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.vertical, AppSpacing.xSmall)
-        .onAppear {
-            if selectedID == nil {
-                selectedID = events.first?.id
-            }
-        }
-        .onChangeCompat(of: events.map(\.id)) { ids in
-            guard !ids.isEmpty else {
-                selectedID = nil
-                return
-            }
-            if let selectedID, ids.contains(selectedID) {
-                return
-            }
-            self.selectedID = ids.first
-        }
-    }
-
-    private var selectedEvent: SourceRuleDebugTraceEvent? {
-        guard let selectedID else { return events.first }
-        return events.first { $0.id == selectedID } ?? events.first
-    }
-
-    private var selectedIndex: Int {
-        guard let selectedEvent else { return -1 }
-        return events.firstIndex { $0.id == selectedEvent.id } ?? -1
-    }
-
-    private var stepLabel: String {
-        guard selectedIndex >= 0 else { return "0 / \(events.count)" }
-        return "\(selectedIndex + 1) / \(events.count)"
-    }
-
-    private func moveSelection(by delta: Int) {
-        let nextIndex = selectedIndex + delta
-        guard events.indices.contains(nextIndex) else { return }
-        selectedID = events[nextIndex].id
-    }
-}
-
-private struct SourceRuleTraceEventRow: View {
-    let event: SourceRuleDebugTraceEvent
-    @State private var expanded = false
-
-    init(event: SourceRuleDebugTraceEvent, initiallyExpanded: Bool = false) {
-        self.event = event
-        _expanded = State(initialValue: initiallyExpanded)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.small) {
-            Button {
-                expanded.toggle()
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: AppSpacing.small) {
-                    Text(event.actionID.isEmpty ? "rule" : event.actionID)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text(event.ruleKind)
-                        .font(.caption2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
-                    Spacer()
-                    Text("\(event.outputCount)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Text(event.rule)
-                .font(.system(.caption, design: .monospaced))
-                .lineLimit(expanded ? nil : 2)
-                .textSelection(.enabled)
-
-            if expanded {
-                traceBlock(String(localized: "输入"), text: event.inputPreview)
-                traceBlock(String(localized: "输出"), text: event.outputPreview.isEmpty ? String(localized: "空") : event.outputPreview)
-                Text("耗时 \(event.elapsedMs)ms")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.vertical, AppSpacing.xSmall)
-    }
-
-    private func traceBlock(_ title: String, text: String) -> some View {
-        VStack(alignment: .leading, spacing: AppSpacing.xSmall) {
-            Text(title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(text)
-                .font(.system(.caption2, design: .monospaced))
-                .textSelection(.enabled)
-                .padding(AppSpacing.small)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: AppRadius.small))
-        }
-    }
-}
-
-private struct SourceRuleInspectorView: View {
-    let source: StoredSource
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        CompatibleNavigationRoot {
-            List {
-                Section("书源") {
-                    ruleRow("sourceName", value: source.source.sourceName)
-                    ruleRow("sourceUrl", value: source.source.sourceUrl)
-                    ruleRow("alias", value: source.alias)
-                }
-
-                if let legado = source.source.legadoSource {
-                    Section("Legado 入口") {
-                        ruleRow("searchUrl", value: legado.searchUrl)
-                        ruleRow("exploreUrl", value: legado.exploreUrl)
-                        ruleRow("bookSourceGroup", value: legado.bookSourceGroup)
-                    }
-                    ruleSection("ruleSearch", value: legado.ruleSearch)
-                    ruleSection("ruleBookInfo", value: legado.ruleBookInfo)
-                    ruleSection("ruleToc", value: legado.ruleToc)
-                    ruleSection("ruleContent", value: legado.ruleContent)
-                    ruleSection("ruleExplore", value: legado.ruleExplore)
-                } else {
-                    ruleSection("searchBook", value: source.source.searchBook)
-                    ruleSection("bookDetail", value: source.source.bookDetail)
-                    ruleSection("chapterList", value: source.source.chapterList)
-                    ruleSection("chapterContent", value: source.source.chapterContent)
-                    if let bookWorld = source.source.bookWorld, !bookWorld.isEmpty {
-                        ForEach(bookWorld.keys.sorted(), id: \.self) { key in
-                            if let action = bookWorld[key] {
-                                ruleSection("bookWorld.\(key)", value: action)
-                            }
-                        }
-                    }
-                }
-            }
-            .appReadableListWidth()
-            .inkScrollBackground()
-            .navigationTitle("规则清单")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func ruleSection<T: Encodable>(_ title: String, value: T?) -> some View {
-        if let value {
-            let fields = encodedFields(value)
-            Section(title) {
-                if fields.isEmpty {
-                    Text("无可显示字段")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(fields) { field in
-                        ruleRow(field.key, value: field.value)
-                    }
-                }
-            }
-        }
-    }
-
-    private func ruleRow(_ title: String, value: String?) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(nonEmpty(value) ?? String(localized: "空"))
-                .font(.system(.caption, design: .monospaced))
-                .textSelection(.enabled)
-                .foregroundStyle((nonEmpty(value) == nil) ? .secondary : .primary)
-        }
-        .padding(.vertical, 2)
-        .contextMenu {
-            if let value, !value.isEmpty {
-                Button {
-                    UIPasteboard.general.string = value
-                } label: {
-                    Label("复制规则", systemImage: "doc.on.doc")
-                }
-            }
-        }
-    }
-
-    private func encodedFields<T: Encodable>(_ value: T) -> [SourceRuleField] {
-        guard let data = try? JSONEncoder().encode(value),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return []
-        }
-        return object.compactMap { key, value in
-            guard let text = nonEmpty(stringify(value)) else { return nil }
-            return SourceRuleField(key: key, value: text)
-        }
-        .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
-    }
-
-    private func nonEmpty(_ value: String?) -> String? {
-        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private func stringify(_ value: Any) -> String? {
-        if value is NSNull {
-            return nil
-        }
-        if let string = value as? String {
-            return string
-        }
-        if let number = value as? NSNumber {
-            return number.stringValue
-        }
-        if let dictionary = value as? [String: Any] {
-            guard let data = try? JSONSerialization.data(withJSONObject: dictionary, options: [.prettyPrinted]),
-                  let text = String(data: data, encoding: .utf8) else { return nil }
-            return text
-        }
-        if let array = value as? [Any] {
-            guard let data = try? JSONSerialization.data(withJSONObject: array, options: [.prettyPrinted]),
-                  let text = String(data: data, encoding: .utf8) else { return nil }
-            return text
-        }
-        return String(describing: value)
-    }
-}
-
-private struct SourceRuleField: Identifiable, Hashable {
-    var id: String { key }
-    let key: String
-    let value: String
 }
 
 private struct CacheManagementPage: View {
@@ -1793,6 +1277,8 @@ private struct DisclaimerSheet: View {
 private struct AppearanceSettingsSection: View {
     @ObservedObject var store: AppSkinStore
     let premiumGate: PremiumGate
+    /// iOS 16.x path 根栈上的二级页面出口；为 nil 时沿用页面内 NavigationLink。
+    var openExtraRoute: ((MeExtraRoute) -> Void)? = nil
     @AppStorage(AppHaptics.userDefaultsKey) private var hapticsEnabled = true
     @AppStorage(HomeDockSettings.modeKey) private var homeDockModeRaw = HomeDockSettings.defaultMode.rawValue
     @AppStorage(HomeDockLayout.orderKey) private var dockOrderRaw = HomeDockLayout.defaultOrderRaw
@@ -1857,7 +1343,19 @@ private struct AppearanceSettingsSection: View {
         }
     }
 
+    private var themePlazaRowLabel: some View {
+        HStack(spacing: 12) {
+            Text("主题广场")
+            Spacer(minLength: 8)
+            if store.isReadingImport { ProgressView() }
+            else if !store.installed.isEmpty { Text("已导入 \(store.installed.count) 个").foregroundStyle(.secondary) }
+        }
+    }
+
+    private var appIconRowLabel: some View { HStack { Text("应用图标"); PremiumFeatureBadge() } }
+
     var body: some View {
+        let usesRootRoute = RootNavigationMechanism.usesPathDrivenStack && openExtraRoute != nil
         Section {
             Picker("界面风格", selection: Binding(
                 get: { store.theme.id },
@@ -1893,30 +1391,10 @@ private struct AppearanceSettingsSection: View {
                 YelanAppearanceSettings()
             }
 
-            NavigationLink {
-                ThemeManagerView(store: store)
-            } label: {
-                HStack(spacing: 12) {
-                    Text("主题广场")
-                    Spacer(minLength: 8)
-                    if store.isReadingImport {
-                        ProgressView()
-                    } else if !store.installed.isEmpty {
-                        Text("已导入 \(store.installed.count) 个").foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .accessibilityIdentifier("app.theme.installed")
-
-            NavigationLink {
-                AppIconSettingsView(gate: premiumGate)
-            } label: {
-                HStack {
-                    Text("应用图标")
-                    PremiumFeatureBadge()
-                }
-            }
-            .accessibilityIdentifier("settings.appIcons")
+            MeRouteRow(usesRootRoute: usesRootRoute, identifier: "app.theme.installed", action: { openExtraRoute?(.themeManager) },
+                       label: { themePlazaRowLabel }, destination: { ThemeManagerView(store: store) })
+            MeRouteRow(usesRootRoute: usesRootRoute, identifier: "settings.appIcons", action: { openExtraRoute?(.appIconSettings) },
+                       label: { appIconRowLabel }, destination: { AppIconSettingsView(gate: premiumGate) })
 
             Picker("悬浮导航栏", selection: $homeDockModeRaw) {
                 ForEach(HomeDockMode.allCases, id: \.rawValue) { mode in

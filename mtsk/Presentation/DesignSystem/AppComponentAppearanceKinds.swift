@@ -144,6 +144,21 @@ enum DiscoverAppearanceKind: Equatable {
     /// 书源控件弹窗里的下拉成对排列（灯下）。
     var pairsExploreControls: Bool { self == .dengxia }
 
+    /// 设置、筛选入口留在书源行里（灯下）；其余主题把入口并进频道栏或精选标签行。
+    var keepsActionsInSourceRow: Bool { self == .dengxia }
+
+    /// 分类筛选按维度分行（经典、纸墨）；灯下、夜阑把各维度折成一块文字流。
+    var usesGroupedCategoryFlow: Bool { self == .classic || self == .ink }
+
+    /// 选中的分类加粗并垫朱砂浅胶囊底（纸墨）；其余主题只换文字强调色。
+    var highlightsSelectedCategory: Bool { self == .ink }
+
+    /// 精选大卡按卡片宽度铺开封面（夜阑）；其余主题是立着封面的书卡。
+    var usesSpreadHeroCard: Bool { self == .yelan }
+
+    /// 进入入口后的合集列表页使用悬浮顶栏：灯下、夜阑用半透明圆片按钮，经典、纸墨用「‹ 返回」与强调色图标。
+    var usesCircularCollectionTopBarButtons: Bool { self == .dengxia || self == .yelan }
+
 }
 
 // MARK: - 书籍详情 bookDetail（PR-T7）
@@ -204,6 +219,24 @@ enum BookDetailAppearanceKind: Equatable {
     var heroCoverShadowY: CGFloat { self == .dengxia ? 6 : 10 }
 
     var usesDengxiaTitleStyle: Bool { self == .dengxia }
+
+    // MARK: 书名安全范围（书名太长时先缩字、再增行，完整显示不截断）
+
+    /// 书名首选行数：在这个行数内换行并允许缩到下限字号，保持各主题头部的常规布局。
+    var titlePreferredLines: Int {
+        switch self {
+        case .classic, .dengxia, .yelan: return 2
+        case .ink: return 3
+        }
+    }
+
+    /// 书名字号下限（相对设计字号的比例）：首选行数内最多缩到这里，仍放不下就增加行数完整显示。
+    var titleScaleFloor: CGFloat {
+        switch self {
+        case .classic, .ink: return 0.75
+        case .dengxia, .yelan: return 0.7
+        }
+    }
 
     // MARK: 详情强调色（操作按钮形状与布局见 BookDetailActionLayouts.swift）
 

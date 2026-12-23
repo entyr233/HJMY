@@ -135,14 +135,6 @@ indirect enum SourceScalar: Codable, Hashable, Sendable {
     }
 }
 
-struct BookSourceEnvelope: Identifiable, Codable, Hashable {
-    var id: String { alias }
-
-    let alias: String
-    let source: BookSource
-    let rawJSON: String
-}
-
 struct BookSource: Codable, Hashable {
     let sourceName: String
     let sourceUrl: String

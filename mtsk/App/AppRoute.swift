@@ -16,22 +16,37 @@ enum AppRoute: Hashable, Codable, Sendable {
     case announcement
     case about
     case shelfGroups
+    case drawerMenuEditor
     case search(query: String? = nil, scopeID: String? = nil)
     case discoverSourcePicker
     case bookDetail(sourceID: String, detailURL: String, bookID: String? = nil)
     case chapterList(sourceID: String, detailURL: String, bookID: String? = nil)
     case reader(bookID: String, sourceID: String, locator: ReaderLocator? = nil)
+    // 以下是根栈内二级页面在 iOS 16.x（path 驱动）上的值注册入口：
+    // 这些系统上页面内的隐藏 NavigationLink 与 NavigationStack 混用不受支持，
+    // 二级 push 改为由 `RootNavigationCoordinator.push` 追加到根路径，由根路由统一渲染。
+    case discoverCollectionList(entry: DiscoverFilterEntry)
+    case readerSourceSwitch(item: BookshelfItemViewData)
+    case historyTrialReader(item: ReadingHistoryItem)
+    case historyDetail(item: ReadingHistoryItem)
+    case readingStats
+    /// 设置页内的二级页面（iOS 16.x path 驱动根栈上的值注册入口）。
+    case meDestination(MeDestination)
+    case meExtra(MeExtraRoute)
 
     private enum CodingKeys: String, CodingKey {
         case kind
         case alias
         case meDestination
+        case extraRoute
         case query
         case scopeID
         case sourceID
         case detailURL
         case bookID
         case locator
+        case entry
+        case item
     }
 
     private enum Kind: String, Codable {
@@ -43,11 +58,19 @@ enum AppRoute: Hashable, Codable, Sendable {
         case announcement
         case about
         case shelfGroups
+        case drawerMenuEditor
         case search
         case discoverSourcePicker
         case bookDetail
         case chapterList
         case reader
+        case discoverCollectionList
+        case readerSourceSwitch
+        case historyTrialReader
+        case historyDetail
+        case readingStats
+        case meRouteDestination
+        case meExtra
     }
 
     init(from decoder: Decoder) throws {
@@ -79,6 +102,8 @@ enum AppRoute: Hashable, Codable, Sendable {
             self = .about
         case .shelfGroups:
             self = .shelfGroups
+        case .drawerMenuEditor:
+            self = .drawerMenuEditor
         case .search:
             let query = try container.decodeIfPresent(String.self, forKey: .query)
             let scopeID = try container.decodeIfPresent(String.self, forKey: .scopeID)
@@ -100,7 +125,31 @@ enum AppRoute: Hashable, Codable, Sendable {
             let sourceID = try container.decode(String.self, forKey: .sourceID)
             let locator = try container.decodeIfPresent(ReaderLocator.self, forKey: .locator)
             self = .reader(bookID: bookID, sourceID: sourceID, locator: locator)
+        case .discoverCollectionList:
+            let entry = try container.decode(DiscoverFilterEntry.self, forKey: .entry)
+            self = .discoverCollectionList(entry: entry)
+        case .readerSourceSwitch:
+            let item = try container.decode(BookshelfItemViewData.self, forKey: .item)
+            self = .readerSourceSwitch(item: item)
+        case .historyTrialReader:
+            let item = try container.decode(ReadingHistoryItem.self, forKey: .item)
+            self = .historyTrialReader(item: item)
+        case .historyDetail:
+            let item = try container.decode(ReadingHistoryItem.self, forKey: .item)
+            self = .historyDetail(item: item)
+        case .readingStats:
+            self = .readingStats
+        case .meRouteDestination:
+            self = .meDestination(try Self.decodeRaw(MeDestination.self, from: container, forKey: .meDestination, label: "设置页目的地"))
+        case .meExtra:
+            self = .meExtra(try Self.decodeRaw(MeExtraRoute.self, from: container, forKey: .extraRoute, label: "设置页二级页面"))
         }
+    }
+
+    private static func decodeRaw<T: RawRepresentable>(_ type: T.Type, from container: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys, label: String) throws -> T where T.RawValue == String {
+        let raw = try container.decode(String.self, forKey: key)
+        guard let value = T(rawValue: raw) else { throw DecodingError.dataCorruptedError(forKey: key, in: container, debugDescription: "未知的\(label)：\(raw)") }
+        return value
     }
 
     func encode(to encoder: Encoder) throws {
@@ -124,6 +173,8 @@ enum AppRoute: Hashable, Codable, Sendable {
             try container.encode(Kind.about, forKey: .kind)
         case .shelfGroups:
             try container.encode(Kind.shelfGroups, forKey: .kind)
+        case .drawerMenuEditor:
+            try container.encode(Kind.drawerMenuEditor, forKey: .kind)
         case .search(let query, let scopeID):
             try container.encode(Kind.search, forKey: .kind)
             try container.encodeIfPresent(query, forKey: .query)
@@ -145,6 +196,24 @@ enum AppRoute: Hashable, Codable, Sendable {
             try container.encode(bookID, forKey: .bookID)
             try container.encode(sourceID, forKey: .sourceID)
             try container.encodeIfPresent(locator, forKey: .locator)
+        case .discoverCollectionList(let entry):
+            try container.encode(Kind.discoverCollectionList, forKey: .kind)
+            try container.encode(entry, forKey: .entry)
+        case .readerSourceSwitch(let item):
+            try container.encode(Kind.readerSourceSwitch, forKey: .kind)
+            try container.encode(item, forKey: .item)
+        case .historyTrialReader(let item):
+            try container.encode(Kind.historyTrialReader, forKey: .kind)
+            try container.encode(item, forKey: .item)
+        case .historyDetail(let item):
+            try container.encode(Kind.historyDetail, forKey: .kind)
+            try container.encode(item, forKey: .item)
+        case .readingStats:
+            try container.encode(Kind.readingStats, forKey: .kind)
+        case .meDestination(let destination):
+            try container.encode(Kind.meRouteDestination, forKey: .kind); try container.encode(destination.rawValue, forKey: .meDestination)
+        case .meExtra(let route):
+            try container.encode(Kind.meExtra, forKey: .kind); try container.encode(route.rawValue, forKey: .extraRoute)
         }
     }
 

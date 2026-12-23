@@ -490,6 +490,14 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         }
     }
 
+    /// 书名：供「书名（每章首页）」页眉/页脚模块使用，随书源切换更新。
+    public var bookTitle: String = "" {
+        didSet {
+            guard oldValue != bookTitle else { return }
+            pageContainer?.bookTitle = bookTitle
+        }
+    }
+
     // 当前章节数据
     var onInlineAction: ((String, String, String, String) -> Void)?
     private(set) var currentMediaHTML = ""
@@ -929,6 +937,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             page.widgetInsets = widgetInsets
             page.pageInfoSnapshot = pageInfoSnapshot
             page.totalChapterCount = totalChapterCount
+            page.bookTitle = bookTitle
             page.annotationProvider = { [weak self] model in
                 guard let self else { return ([], []) }
                 let left = self.slicedAnnotations(

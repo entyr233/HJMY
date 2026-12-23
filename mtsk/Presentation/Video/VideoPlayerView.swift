@@ -332,11 +332,12 @@ struct VideoPlayerView: View {
     private var rateMenu: some View {
         Menu {
             ForEach(VideoPlayerViewModel.rates.reversed(), id: \.self) { rate in
-                Button {
+                Toggle(isOn: .radio(isOn: rate == viewModel.rate) {
+                    guard rate != viewModel.rate else { return }
                     viewModel.rate = rate
                     scheduleAutoHide()
-                } label: {
-                    if rate == viewModel.rate { Label(Self.rateText(rate), systemImage: "checkmark") } else { Text(Self.rateText(rate)) }
+                }) {
+                    Text(Self.rateText(rate))
                 }
             }
         } label: {

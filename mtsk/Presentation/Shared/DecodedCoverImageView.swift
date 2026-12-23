@@ -195,8 +195,6 @@ struct DecodedCoverImageView<Placeholder: View>: View {
         }
     }
 
-    private static var recentImages: NSCache<NSString, UIImage> { RecentCoverImages.cache }
-
     private static func recentKey(sourceID: String, coverURL: String?, localPath: String?, width: CGFloat, height: CGFloat) -> String {
         RecentCoverImages.key(sourceID: sourceID, coverURL: coverURL, localPath: localPath, width: width, height: height)
     }

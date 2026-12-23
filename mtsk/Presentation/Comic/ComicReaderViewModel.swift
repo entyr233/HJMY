@@ -59,6 +59,35 @@ struct ComicChapterDescriptor: Sendable, Equatable {
     }
 }
 
+extension ComicChapterDescriptor {
+    /// 通用章节条目 → 漫画章节描述；`bookURL` / `tocURL` 为条目缺省时的回退地址。
+    init(chapter: ChapterItem, bookURL: String?, tocURL: String?) {
+        self.init(
+            index: chapter.index,
+            id: chapter.id,
+            url: chapter.url,
+            title: chapter.title,
+            bookURL: chapter.bookUrl ?? bookURL,
+            tocURL: chapter.baseUrl ?? chapter.detailUrl ?? tocURL,
+            ruleVariables: chapter.ruleVariables
+        )
+    }
+
+    /// 漫画章节描述 → 通用章节条目（复用 CatalogPageView 的目录页）。
+    func chapterItem(sourceID: String, fallbackBookURL: String?) -> ChapterItem {
+        ChapterItem(
+            sourceID: sourceID,
+            title: title,
+            url: url,
+            baseUrl: tocURL,
+            detailUrl: tocURL,
+            bookUrl: bookURL ?? fallbackBookURL,
+            index: index,
+            ruleVariables: ruleVariables
+        )
+    }
+}
+
 /// 图片源包：构造管线请求所需的书源侧信息。
 /// legadoSource 为空表示非 Legado 系书源：跳过脚本解码（按原文直接加载）。
 struct ComicImageSourceBundle: Sendable {
@@ -358,6 +387,26 @@ final class ComicReaderViewModel: ObservableObject {
         return Array(orderedIndices[range])
     }
 
+    /// 桥接层判定「窗口内容是否需要重建」的签名：清单修订 / 页数或加载态变化时改变。
+    func windowContentSignature(_ indices: [Int], tracksLoadState: Bool) -> String {
+        indices.map { index in
+            if let manifest = manifests[index] {
+                return "\(index):\(manifest.revision):\(manifest.pages.count)"
+            }
+            return tracksLoadState ? "\(index):\(chapterLoadState(at: index))" : "\(index):none"
+        }.joined(separator: "|")
+    }
+
+    /// 窗口内已就绪章节的线性页表（单页引擎装配用）。
+    func bufferedPages(in indices: [Int]) -> [(chapterIndex: Int, page: ComicPage)] {
+        var pages: [(chapterIndex: Int, page: ComicPage)] = []
+        for index in indices {
+            guard let manifest = manifests[index] else { continue }
+            pages += manifest.pages.map { (index, $0) }
+        }
+        return pages
+    }
+
     private func defaultScrollBufferRange(around chapterIndex: Int) -> Range<Int>? {
         guard let position = orderedIndices.firstIndex(of: chapterIndex) else { return nil }
         let end = min(orderedIndices.count, max(0, position - 1) + 3)
@@ -380,14 +429,6 @@ final class ComicReaderViewModel: ObservableObject {
         } else {
             scrollBufferRange = required.lowerBound..<min(orderedIndices.count, required.lowerBound + 4)
         }
-    }
-
-    /// 连续滚动到缓冲边缘只补清单；可见图片决定进度，不触发跳章定位。
-    func loadAdjacentChapter(forward: Bool) async {
-        guard let position = orderedIndices.firstIndex(of: currentChapterIndex) else { return }
-        let adjacent = position + (forward ? 1 : -1)
-        guard orderedIndices.indices.contains(adjacent) else { return }
-        await ensureChapter(orderedIndices[adjacent])
     }
 
     /// Loading a scroll boundary never changes the reading position or skips a chapter.

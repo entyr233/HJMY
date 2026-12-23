@@ -176,6 +176,14 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         }
     }
 
+    /// 书名：用于「书名（每章首页）」页眉/页脚模块，由容器下发。
+    public var bookTitle: String = "" {
+        didSet {
+            guard oldValue != bookTitle else { return }
+            applyChromeContent()
+        }
+    }
+
     /// 时钟与电量。由 SwiftUI 表层下发，本类不自起 timer、不读 UIDevice。
     public var pageInfoSnapshot = ReaderPageInfoSnapshot(clockText: "", batteryLevel: nil) {
         didSet {
@@ -214,6 +222,9 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
     public let progressLabel = UILabel()
     public let batteryLabel = UILabel()
     let batteryIndicator = MTSKBatteryIndicatorView()
+    /// 模块化页眉 / 页脚栏：按 `ReaderPageBarLayoutSolver` 排布左右槽位模块。
+    let headerBarView = ReaderPageBarUIKitView()
+    let footerBarView = ReaderPageBarUIKitView()
 
     // 选词交互组件
     private var selectionOverlay: ReaderSelectionOverlayController?
@@ -321,6 +332,12 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         batteryIndicator.targetSize = pageInfoVisibility.footerStyle.batterySize
         footerWidget.addSubview(batteryIndicator)
 
+        // 旧版固定页眉/页脚控件由模块化栏取代：实例保留以兼容旧引用，不再显示。
+        titleLabel.isHidden = true
+        footerWidget.isHidden = true
+        view.addSubview(headerBarView)
+        view.addSubview(footerBarView)
+
         applyThemeTextColor()
 
         // 选区浮层（左右水滴光标 + 放大镜 + 深色胶囊菜单）
@@ -350,6 +367,7 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         progressLabel.textColor = color
         batteryLabel.textColor = color
         batteryIndicator.tint = color
+        configureBars()
     }
 
 
@@ -423,18 +441,13 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
             height: layout.body.height)
         let maxHeadingHeight = max(columnSize.height, 0)
 
-        applyHeaderTitleVisibility(maxHeadingHeight: maxHeadingHeight)
-        titleLabel.frame = layout.title
-
-        if !titleMediaButton.isHidden, let media = titleMediaButton.media {
-            let size = media.size(fontSize: CGFloat(pageInfoVisibility.headerStyle.fontSize), maxWidth: 44, maxHeight: layout.title.height)
-            titleLabel.frame.size.width = max(0, titleLabel.frame.width - size.width - 6)
-            let titleWidth = min(titleLabel.frame.width, titleLabel.sizeThatFits(titleLabel.frame.size).width)
-            titleMediaButton.frame = CGRect(x: titleLabel.frame.minX + titleWidth + 6, y: titleLabel.frame.midY - size.height / 2, width: size.width, height: size.height)
-        }
-
-        footerWidget.frame = layout.footer
-        layoutFooterItems()
+        // 模块化页眉 / 页脚：位置沿用 viewportLayout 的 title / footer 矩形
+        titleLabel.isHidden = true
+        footerWidget.isHidden = true
+        titleMediaButton.isHidden = true
+        headerBarView.frame = layout.title
+        footerBarView.frame = layout.footer
+        configureBars()
 
         // 章首页：标题块按实际文字高度与上下间距布局，正文从总高度下方开始（切页时第一页已按同样高度少排）。
         let showsChapterHeading = pageModel?.displaysChapterHeading(maxHeadingHeight: maxHeadingHeight) == true
@@ -537,69 +550,108 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
     /// 不做任何兜底回退。分页模式下 SwiftUI 外层状态栏已整体关闭，因此不会有
     /// 第二套 UI 与这里重复。
     private func applyChromeContent() {
-        let model = pageModel
-        titleLabel.font = pageInfoVisibility.headerStyle.font
+        titleLabel.isHidden = true
+        footerWidget.isHidden = true
+        configureBars()
+        viewIfLoaded?.setNeedsLayout()
+    }
+
+    /// 模块化页眉 / 页脚：按当前页所属章节页序解析模块（含首页书名与标题去重），
+    /// 交由 `ReaderPageBarLayoutSolver` 排布后写入 UIKit 栏视图。
+    private func configureBars() {
+        let textColor = themeSubTextColor ?? themeTextColor.withAlphaComponent(0.6)
+        let bars = pageInfoVisibility.pageInfoBars
+        let headerStyle = pageInfoVisibility.headerStyle
         let footerStyle = pageInfoVisibility.footerStyle
-        let footerFont = footerStyle.font
-        timeLabel.font = footerFont
-        batteryLabel.font = footerFont
-        progressLabel.font = footerFont
-        batteryIndicator.targetSize = footerStyle.batterySize
-        viewIfLoaded?.setNeedsLayout()
-
-        // 顶部章节标题（章首页显示有效大标题时自动去重隐藏，从第二页起恢复）
-        applyHeaderTitleVisibility()
-
-        // 页脚右侧进度：章节页进度 / 全书百分比，两个开关都关则为空。
-        // 两项都取自这一页自己的 model —— 阅读容器会为转场预加载目标页，
-        // 目标页必须显示自己的页序与自己的百分比，而不是源页那一份。
-        let chapterPageText = model.map {
-            ReaderPageInfoText.chapterPage(pageIndex: $0.pageIndex, totalPages: $0.totalPages)
-        } ?? ""
-        let bookProgressText = model.map {
-            ReaderPageInfoText.bookProgress(
-                chapterIndex: $0.chapterIndex,
-                pageIndex: $0.pageIndex,
-                totalPages: $0.totalPages,
-                chapterCount: totalChapterCount
+        guard let model = pageModel else {
+            headerBarView.configure(
+                result: ReaderPageBarLayoutSolver.empty(fontSize: CGFloat(headerStyle.fontSize), fontWeight: headerStyle.fontWeight),
+                textColor: textColor, batteryLevel: pageInfoSnapshot.batteryLevel,
+                accessibilityTitleIdentifier: true, accessibilityProgressIdentifier: false
             )
-        } ?? ""
-        let progressText = ReaderPageInfoText.progress(
-            chapterPageText: chapterPageText,
-            bookProgressText: bookProgressText,
-            visibility: pageInfoVisibility
+            footerBarView.configure(
+                result: ReaderPageBarLayoutSolver.empty(fontSize: CGFloat(footerStyle.fontSize), fontWeight: footerStyle.fontWeight),
+                textColor: textColor, batteryLevel: pageInfoSnapshot.batteryLevel,
+                accessibilityTitleIdentifier: false, accessibilityProgressIdentifier: true
+            )
+            headerBarView.isHidden = true
+            footerBarView.isHidden = true
+            return
+        }
+        let chapterPageText = ReaderPageInfoText.chapterPage(pageIndex: model.pageIndex, totalPages: model.totalPages)
+        let chapterProgressText = ReaderPageInfoText.chapterProgress(pageIndex: model.pageIndex, totalPages: model.totalPages)
+        let bookProgressText = ReaderPageInfoText.bookProgress(
+            chapterIndex: model.chapterIndex,
+            pageIndex: model.pageIndex,
+            totalPages: model.totalPages,
+            chapterCount: totalChapterCount
         )
-        progressLabel.text = progressText.isEmpty ? nil : progressText
-        progressLabel.isHidden = progressText.isEmpty
+        let isFirstPage = model.pageIndex == 0
+        let maxHeadingHeight: CGFloat = viewportLayout.map { max($0.columnSize.height, 0) } ?? .greatestFiniteMagnitude
+        let headingShown = model.displaysChapterHeading(maxHeadingHeight: maxHeadingHeight)
 
-        // 页脚左侧：时间 / 电池图标 / 电量，三个独立开关。
-        // 时钟与电量由 SwiftUI 表层下发（唯一来源），本类不自起 timer。
-        if pageInfoVisibility.showTime, !pageInfoSnapshot.clockText.isEmpty {
-            timeLabel.text = pageInfoSnapshot.clockText
-            timeLabel.isHidden = false
-        } else {
-            timeLabel.text = nil
-            timeLabel.isHidden = true
+        func resolved(
+            leading: [ReaderPageInfoModuleKind],
+            trailing: [ReaderPageInfoModuleKind]
+        ) -> (leading: [ReaderPageBarResolvedModule], trailing: [ReaderPageBarResolvedModule]) {
+            let raw = ReaderPageBarLayoutSolver.resolve(
+                leading: leading,
+                trailing: trailing,
+                isChapterFirstPage: isFirstPage,
+                bookTitle: bookTitle,
+                chapterTitle: model.chapterTitle,
+                chapterPageText: chapterPageText,
+                chapterProgressText: chapterProgressText,
+                bookProgressText: bookProgressText,
+                bookPageText: nil,
+                snapshot: pageInfoSnapshot
+            )
+            // 既有规则兼容：栏内没有「书名」模块时，章首页有效大标题可见则隐藏章节标题，避免重复
+            let hasBookTitle = (leading + trailing).contains(.bookTitle)
+            if isFirstPage, headingShown, !hasBookTitle {
+                return (
+                    raw.leading.filter { $0.kind != .chapterTitle },
+                    raw.trailing.filter { $0.kind != .chapterTitle }
+                )
+            }
+            return raw
         }
 
-        // 电量未知时不渲染图标与百分比：画一个 0% 的空电池比不画更容易误导。
-        if let level = pageInfoSnapshot.batteryLevel {
-            batteryIndicator.level = level
-            batteryLabel.text = ReaderPageInfoText.batteryLevel(level)
-        } else {
-            batteryLabel.text = nil
-        }
+        let headerWidth = max(0, headerBarView.bounds.width > 0 ? headerBarView.bounds.width : (viewportLayout?.title.width ?? view.bounds.width))
+        let headerResolved = resolved(leading: bars.headerLeading, trailing: bars.headerTrailing)
+        let headerResult = ReaderPageBarLayoutSolver.layout(
+            leading: headerResolved.leading,
+            trailing: headerResolved.trailing,
+            availableWidth: headerWidth,
+            styleFontSize: CGFloat(headerStyle.fontSize),
+            styleFontWeight: headerStyle.fontWeight
+        )
+        headerBarView.configure(
+            result: headerResult,
+            textColor: textColor,
+            batteryLevel: pageInfoSnapshot.batteryLevel,
+            accessibilityTitleIdentifier: true,
+            accessibilityProgressIdentifier: false
+        )
+        headerBarView.isHidden = headerResult.isEmpty
 
-        batteryIndicator.isHidden = !pageInfoVisibility.showBattery || pageInfoSnapshot.batteryLevel == nil
-        batteryLabel.isHidden = !pageInfoVisibility.showBatteryLevel
-            || pageInfoSnapshot.batteryLevel == nil
-            || (batteryLabel.text ?? "").isEmpty
-
-        // 页脚全空时整块不渲染。
-        footerWidget.isHidden = !pageInfoVisibility.showsFooter
-            || (timeLabel.isHidden && batteryIndicator.isHidden && batteryLabel.isHidden && progressLabel.isHidden)
-
-        viewIfLoaded?.setNeedsLayout()
+        let footerWidth = max(0, footerBarView.bounds.width > 0 ? footerBarView.bounds.width : (viewportLayout?.footer.width ?? view.bounds.width))
+        let footerResolved = resolved(leading: bars.footerLeading, trailing: bars.footerTrailing)
+        let footerResult = ReaderPageBarLayoutSolver.layout(
+            leading: footerResolved.leading,
+            trailing: footerResolved.trailing,
+            availableWidth: footerWidth,
+            styleFontSize: CGFloat(footerStyle.fontSize),
+            styleFontWeight: footerStyle.fontWeight
+        )
+        footerBarView.configure(
+            result: footerResult,
+            textColor: textColor,
+            batteryLevel: pageInfoSnapshot.batteryLevel,
+            accessibilityTitleIdentifier: false,
+            accessibilityProgressIdentifier: true
+        )
+        footerBarView.isHidden = footerResult.isEmpty
     }
 
     private func applyHeaderTitleVisibility(maxHeadingHeight: CGFloat? = nil) {

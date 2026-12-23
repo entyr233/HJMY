@@ -472,7 +472,8 @@ struct BackupPackage: Codable, Sendable {
             if setting.key == BookReadingModeOverrideStore.storageKey {
                 return BookReadingModeOverrideStore.isValidBackupJSON(setting.value)
             }
-            if setting.key == BookshelfRowCustomizationStore.storageKey {
+            if setting.key == BookshelfRowCustomizationStore.storageKey
+                || setting.key == BookshelfRowCustomizationStore.coverStorageKey {
                 return BookshelfRowCustomizationStore.isValidImportRecord(setting.value)
             }
             if setting.key == "discover.displayMode" {
@@ -681,6 +682,11 @@ enum MeDestination: String, CaseIterable, Identifiable, Hashable, Codable, Senda
             return "chart.bar"
         }
     }
+}
+
+/// 设置页二级页面（iOS 16.x 根栈 path 驱动时经根路由值注册推入；混用隐藏 NavigationLink 会布局环 / 卡死）。
+enum MeExtraRoute: String, Hashable, Codable, Sendable {
+    case themeManager, appIconSettings, ttsConfig, readerInteraction, voicePackManager, configTransfer
 }
 
 /// 「缓存管理」里两块图片缓存的统计与清理（漫画页图、正文 imageDecode 结果）。

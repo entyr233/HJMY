@@ -287,7 +287,6 @@ struct ReaderLayoutPresetPickerSheet: View {
                                 presetStore: presetStore,
                                 deviceClass: deviceClass,
                                 currentFontSize: currentDraft.fontSize,
-                                showsCloseButton: false,
                                 onRenameCustom: { preset in
                                     dismiss()
                                     onRenameCustom(preset)
@@ -900,13 +899,11 @@ struct ReaderLayoutPresetManagerView: View {
     @ObservedObject var presetStore: ReaderLayoutPresetStore
     let deviceClass: ReaderLayoutPreset.DeviceClass
     let currentFontSize: Double
-    var showsCloseButton: Bool = true
     let onRenameCustom: (ReaderCustomLayoutPreset) -> Void
     let onExportEntry: (ReaderLayoutPresetEntry) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
-    @State private var editMode: EditMode = .active
     @State private var pendingDeletePreset: ReaderCustomLayoutPreset?
     @State private var errorMessage: String?
 
@@ -915,55 +912,42 @@ struct ReaderLayoutPresetManagerView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            AppChromeBar(
-                title: String(localized: "管理方案"),
-                leading: {
-                    Button(showsCloseButton ? "关闭" : "返回") { dismiss() }
-                        .buttonStyle(AppPressableButtonStyle())
-                        .appChromeFont(size: 16, weight: .regular)
-                        .foregroundStyle(XiangseStyle.accent)
-                        .frame(minWidth: 44, minHeight: AppControlMetrics.minimumTouchTarget)
-                        .accessibilityIdentifier("reader.layoutPresetManager.close")
-                },
-                trailing: {
-                    Button(editMode == .active ? "完成排序" : "排序") {
-                        editMode = (editMode == .active) ? .inactive : .active
-                    }
-                    .buttonStyle(AppPressableButtonStyle())
-                    .appChromeFont(size: 15, weight: .medium)
-                    .foregroundStyle(XiangseStyle.accent)
-                    .frame(minWidth: 44, minHeight: AppControlMetrics.minimumTouchTarget)
-                    .accessibilityIdentifier("reader.layoutPresetManager.toggleReorder")
+        List {
+            Section {
+                ForEach(entries) { entry in
+                    managerRow(entry)
                 }
-            )
-
-            List {
-                Section {
-                    ForEach(entries) { entry in
-                        managerRow(entry)
+                .onMove { source, destination in
+                    do {
+                        try presetStore.move(
+                            fromOffsets: source,
+                            toOffset: destination,
+                            deviceClass: deviceClass
+                        )
+                    } catch {
+                        errorMessage = error.localizedDescription
                     }
-                    .onMove { source, destination in
-                        do {
-                            try presetStore.move(
-                                fromOffsets: source,
-                                toOffset: destination,
-                                deviceClass: deviceClass
-                            )
-                        } catch {
-                            errorMessage = error.localizedDescription
-                        }
-                    }
-                } footer: {
-                    Text("拖动右侧手柄可调整方案显示顺序。内置方案支持排序、复制与导出，不可重命名、覆盖或删除。")
                 }
+            } footer: {
+                Text("拖动右侧手柄可调整方案显示顺序。内置方案支持排序、复制与导出，不可重命名、覆盖或删除。")
             }
-            .listStyle(.insetGrouped)
-            .environment(\.editMode, $editMode)
-            .tint(XiangseStyle.accent)
+        }
+        .listStyle(.insetGrouped)
+        .environment(\.editMode, .constant(.active))
+        .tint(XiangseStyle.accent)
+        .navigationTitle(String(localized: "管理方案"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("关闭") { dismiss() }
+                    .accessibilityIdentifier("reader.layoutPresetManager.close")
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("完成") { dismiss() }
+                    .accessibilityIdentifier("reader.layoutPresetManager.done")
+            }
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .hidesNavigationBarCompat(isNavigationRoot: showsCloseButton)
         .alert(
             "删除排版方案",
             isPresented: Binding(

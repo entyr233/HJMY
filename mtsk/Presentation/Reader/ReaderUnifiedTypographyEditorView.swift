@@ -36,6 +36,7 @@ struct ReaderUnifiedTypographyEditorView: View {
     @State private var previewMode: ReaderLivePreviewMode = .actualSize
     @State private var activeGuide: ReaderPreviewGuideKind?
     @State private var isFullscreenPreview = false
+    @State private var didFinishEditor = false
 
     @State private var previewHeightRatio: CGFloat = 0.45
     @State private var dragStartRatio: CGFloat?
@@ -301,23 +302,35 @@ struct ReaderUnifiedTypographyEditorView: View {
 
     var body: some View {
         ZStack {
-            VStack(spacing: 0) {
-                topBar
-
-                if let banner = missingFontBannerText {
-                    missingFontBanner(banner)
-                }
-
-                GeometryReader { proxy in
-                    let isLandscapeSplit = proxy.size.width >= 700 && proxy.size.width >= proxy.size.height
-                    if isLandscapeSplit {
-                        landscapeBody(in: proxy.size)
-                    } else {
-                        portraitBody(in: proxy.size)
+            CompatibleNavigationRoot {
+                editorMainColumn
+                    .background(chromeBackground.ignoresSafeArea())
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { cancelEditor() }
+                                .accessibilityIdentifier("reader.typographyEditor.cancel")
+                        }
+                        ToolbarItem(placement: .principal) {
+                            VStack(spacing: 0) {
+                                Text("排版设置")
+                                    .font(.headline)
+                                    .lineLimit(1)
+                                Text(session.scopeBadgeText)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .accessibilityIdentifier("reader.typographyEditor.scope")
+                            }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { handleCommitTap() }
+                                .font(.body.weight(.semibold))
+                                .accessibilityIdentifier("reader.typographyEditor.done")
+                        }
                     }
-                }
             }
-            .background(chromeBackground.ignoresSafeArea())
+            .tint(chromeAccent)
 
             if isFullscreenPreview {
                 ReaderFullscreenPreviewOverlay(
@@ -434,63 +447,30 @@ struct ReaderUnifiedTypographyEditorView: View {
         .onDisappear {
             inputCoordinator.cancelActiveField()
             bannerDismissTask?.cancel()
+            if !didFinishEditor {
+                didFinishEditor = true
+                onDidCancel?()
+            }
         }
+        .readerNativeSheetPresentation(.large)
     }
 
-    // MARK: - Top Bar
+    // MARK: - Main Column
 
-    private var topBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                inputCoordinator.cancelActiveField()
-                AppHaptics.light()
-                onDidCancel?()
-                dismiss()
-            } label: {
-                Text("取消")
-                    .appChromeFont(size: 16, weight: .regular)
-                    .foregroundStyle(chromeTextPrimary)
-                    .frame(minWidth: 56, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("reader.typographyEditor.cancel")
-
-            Spacer(minLength: 8)
-
-            VStack(spacing: 1) {
-                Text("排版设置")
-                    .appChromeFont(size: 16, weight: .semibold)
-                    .foregroundStyle(chromeTextPrimary)
-                    .lineLimit(1)
-
-                Text(session.scopeBadgeText)
-                    .appChromeFont(size: 11.5, weight: .medium)
-                    .foregroundStyle(chromeTextSecondary)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("reader.typographyEditor.scope")
+    private var editorMainColumn: some View {
+        VStack(spacing: 0) {
+            if let banner = missingFontBannerText {
+                missingFontBanner(banner)
             }
 
-            Spacer(minLength: 8)
-
-            Button {
-                handleCommitTap()
-            } label: {
-                Text("完成")
-                    .appChromeFont(size: 16, weight: .semibold)
-                    .foregroundStyle(chromeAccent)
-                    .frame(minWidth: 56, minHeight: 44, alignment: .trailing)
-                    .contentShape(Rectangle())
+            GeometryReader { proxy in
+                let isLandscapeSplit = proxy.size.width >= 700 && proxy.size.width >= proxy.size.height
+                if isLandscapeSplit {
+                    landscapeBody(in: proxy.size)
+                } else {
+                    portraitBody(in: proxy.size)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("reader.typographyEditor.done")
-        }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 50)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(chromeHairline)
-                .frame(height: 0.75)
         }
     }
 
@@ -805,6 +785,25 @@ struct ReaderUnifiedTypographyEditorView: View {
     // MARK: - Sheet Routing
 
     @ViewBuilder
+    private var presetManagerSheet: some View {
+        CompatibleNavigationRoot {
+            ReaderLayoutPresetManagerView(
+                presetStore: presetStore,
+                deviceClass: deviceClass,
+                currentFontSize: session.draft.fontSize,
+                onRenameCustom: { preset in
+                    activeSheet = nil
+                    enqueueSheet(.savePreset(.rename(preset)))
+                },
+                onExportEntry: { entry in
+                    activeSheet = nil
+                    enqueueExport(entry)
+                }
+            )
+        }
+    }
+
+    @ViewBuilder
     private func sheetContent(for sheet: ActiveSheet) -> some View {
         switch sheet {
         case .presetPicker:
@@ -850,24 +849,10 @@ struct ReaderUnifiedTypographyEditorView: View {
                     }
                 }
             )
+            .readerNativeSheetPresentation(.half)
 
         case .presetManager:
-            CompatibleNavigationRoot {
-                ReaderLayoutPresetManagerView(
-                    presetStore: presetStore,
-                    deviceClass: deviceClass,
-                    currentFontSize: session.draft.fontSize,
-                    showsCloseButton: true,
-                    onRenameCustom: { preset in
-                        activeSheet = nil
-                        enqueueSheet(.savePreset(.rename(preset)))
-                    },
-                    onExportEntry: { entry in
-                        activeSheet = nil
-                        enqueueExport(entry)
-                    }
-                )
-            }
+            presetManagerSheet.readerNativeSheetPresentation(.half)
 
         case .savePreset(let mode):
             ReaderLayoutPresetSaveSheet(
@@ -889,6 +874,7 @@ struct ReaderUnifiedTypographyEditorView: View {
                     }
                 }
             )
+            .readerNativeSheetPresentation(.large)
 
         case .importDocumentPicker:
             LocalDocumentImportPicker(
@@ -920,6 +906,7 @@ struct ReaderUnifiedTypographyEditorView: View {
                     }
                 }
             )
+            .readerNativeSheetPresentation(.large)
         }
     }
 
@@ -1054,6 +1041,14 @@ struct ReaderUnifiedTypographyEditorView: View {
         }
     }
 
+    private func cancelEditor() {
+        inputCoordinator.cancelActiveField()
+        AppHaptics.light()
+        didFinishEditor = true
+        onDidCancel?()
+        dismiss()
+    }
+
     private func handleCommitTap() {
         guard inputCoordinator.commitActiveField() else {
             return
@@ -1061,6 +1056,7 @@ struct ReaderUnifiedTypographyEditorView: View {
         do {
             try preferences.commitLayoutEditSession(session)
             AppHaptics.light()
+            didFinishEditor = true
             onDidCommit?(session.draft.validated())
             dismiss()
         } catch {

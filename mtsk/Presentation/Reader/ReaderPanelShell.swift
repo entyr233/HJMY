@@ -13,6 +13,8 @@ struct ReaderPanelShell<Content: View>: View {
     var trailingAccessory: AnyView? = nil
     /// 内容区理想高度（不含 44pt 标题栏）。
     let idealContentHeight: CGFloat
+    /// 为 true 时按实际内容高度分配面板高度（阅读设置用），刚好露出底部最后一项，不留大片空白。
+    var fitsContentHeight: Bool = false
     let isVisible: Bool
     let reduceMotion: Bool
     var horizontalInsets: EdgeInsets = EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
@@ -21,15 +23,20 @@ struct ReaderPanelShell<Content: View>: View {
     var toolbarHeight: CGFloat = 0
     /// 卡片底边再上抬的距离。
     var bottomOffset: CGFloat = 0
-    let animation: Animation
     var cardAccessibilityIdentifier: String? = nil
     var contentAccessibilityIdentifier: String? = "reader.panel.content"
     @ViewBuilder let content: () -> Content
 
+    @State private var dragOffset: CGFloat = 0
+    @State private var measuredContentHeight: CGFloat = 0
+
     var body: some View {
         GeometryReader { proxy in
+            let resolvedIdeal = fitsContentHeight && measuredContentHeight > 0
+                ? measuredContentHeight
+                : idealContentHeight
             let allocation = ReaderPanelLayoutPolicy.allocate(
-                idealContentHeight: idealContentHeight,
+                idealContentHeight: resolvedIdeal,
                 containerHeight: proxy.size.height,
                 safeBottom: safeBottomInset,
                 toolbarHeight: toolbarHeight,
@@ -44,25 +51,66 @@ struct ReaderPanelShell<Content: View>: View {
                         trailingAccessory: trailingAccessory,
                         onClose: onClose
                     )
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(panelDismissGesture)
                     ScrollView(.vertical, showsIndicators: true) {
                         content()
                             .frame(maxWidth: .infinity, alignment: .top)
+                            .background(
+                                GeometryReader { contentProxy in
+                                    Color.clear.preference(
+                                        key: ReaderPanelContentHeightKey.self,
+                                        value: contentProxy.size.height
+                                    )
+                                }
+                            )
                     }
                     .frame(height: allocation.contentHeight, alignment: .top)
                     .clipped()
                     .optionalAccessibilityIdentifier(contentAccessibilityIdentifier)
                 }
+                .padding(.bottom, ReaderPanelMotion.seamOverlap)
                 .modifier(InkPanelCardShell())
+                .offset(y: dragOffset)
                 .optionalAccessibilityIdentifier(cardAccessibilityIdentifier)
                 .padding(.leading, horizontalInsets.leading)
                 .padding(.trailing, horizontalInsets.trailing)
                 .padding(.bottom, bottomOffset)
             }
-            .animation(animation, value: allocation.outerHeight)
             .clipped()
         }
         .ignoresSafeArea(edges: .bottom)
+        .onPreferenceChange(ReaderPanelContentHeightKey.self) { height in
+            guard fitsContentHeight, height > 0, abs(height - measuredContentHeight) > 0.5 else { return }
+            measuredContentHeight = height
+        }
         .transition(reduceMotion ? .opacity : .offset(y: idealContentHeight + 44 + bottomOffset + safeBottomInset + 32))
+    }
+
+    private var panelDismissGesture: some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .onChanged { value in
+                guard isVisible else { return }
+                let downward = max(0, value.translation.height)
+                dragOffset = downward
+            }
+            .onEnded { value in
+                guard isVisible else {
+                    dragOffset = 0
+                    return
+                }
+                let shouldDismiss = value.translation.height > 72
+                    || value.predictedEndTranslation.height > 160
+                if shouldDismiss {
+                    AppHaptics.light()
+                    dragOffset = 0
+                    onClose()
+                } else {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
+                        dragOffset = 0
+                    }
+                }
+            }
     }
 
     private func movingPanel<PanelContent: View>(height: CGFloat, @ViewBuilder content: () -> PanelContent) -> some View {
@@ -74,5 +122,12 @@ struct ReaderPanelShell<Content: View>: View {
             .ignoresSafeArea(edges: .bottom)
             .allowsHitTesting(isVisible)
             .accessibilityHidden(!isVisible)
+    }
+}
+
+private struct ReaderPanelContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }

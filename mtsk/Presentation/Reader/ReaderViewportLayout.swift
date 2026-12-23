@@ -254,8 +254,9 @@ struct ReaderViewportLayout: Equatable {
         let footerBottom = resolvedFooterBottom(widgetInsets.bottom, safeAreaBottom: safeAreaInsets.bottom)
         var top = safeAreaInsets.top + 8
         var bottom = safeAreaInsets.bottom + 8
-        if visibility.showChapterTitle {
-            top = max(top, titleTop + visibility.headerStyle.height + ReaderPageLayout.titleToBodySpacing)
+        // 模块化页眉：任意页眉模块（含仅书名）都需要为页眉预留顶部空间。
+        if !visibility.pageInfoBars.headerIsEmpty || visibility.showChapterTitle {
+            top = max(top, titleTop + visibility.headerStyle.height + ReaderPageLayout.titleToBodySpacing + widgetInsets.titleBottom)
         }
         // Scroll mode has SwiftUI-owned widgets in the same absolute positions.
         if visibility.showsFooter {
@@ -263,7 +264,7 @@ struct ReaderViewportLayout: Equatable {
                 resolvedFooterHeight(for: visibility, availableWidth: $0)
             } ?? visibility.footerStyle.singleLineHeight
             if dynamicFooterHeight > 0 {
-                bottom = max(bottom, footerBottom + dynamicFooterHeight + 8)
+                bottom = max(bottom, footerBottom + dynamicFooterHeight + 8 + widgetInsets.top)
             }
         }
         return (top, bottom)
@@ -321,30 +322,33 @@ struct ReaderViewportLayout: Equatable {
         let titleTop = Self.resolvedTitleTop(widgetInsets.titleTop, safeAreaTop: safeAreaInsets.top)
         let footerBottom = Self.resolvedFooterBottom(widgetInsets.bottom, safeAreaBottom: safeAreaInsets.bottom)
 
-        // Guard extreme horizontal widget margins so header/footer rects retain a usable width
-        // even on narrow screens when a user enters large left/right widget offsets.
-        let minSafeLeft: CGFloat = safeAreaInsets.left > 0 ? safeAreaInsets.left + 8 : 0
-        let minSafeRight: CGFloat = safeAreaInsets.right > 0 ? safeAreaInsets.right + 8 : 0
-        let safeSpanWidth = max(0, bounds.width - minSafeLeft - minSafeRight)
-        let minimumWidgetWidth = min(safeSpanWidth, max(80, min(120, safeSpanWidth * 0.5)))
-        let maxFooterExtraHorizontal = max(0, safeSpanWidth - minimumWidgetWidth)
-
-        let rawWidgetLeft = widgetInsets.left.isFinite ? max(widgetInsets.left, minSafeLeft) : minSafeLeft
-        let rawWidgetRight = widgetInsets.right.isFinite ? max(widgetInsets.right, minSafeRight) : minSafeRight
-        let requestedExtraLeft = max(0, rawWidgetLeft - minSafeLeft)
-        let requestedExtraRight = max(0, rawWidgetRight - minSafeRight)
-        let requestedExtraSum = requestedExtraLeft + requestedExtraRight
-        let footerHorizontalScale: CGFloat = requestedExtraSum > maxFooterExtraHorizontal && requestedExtraSum > 0
-            ? (maxFooterExtraHorizontal / requestedExtraSum)
-            : 1
-        let widgetLeft = minSafeLeft + requestedExtraLeft * footerHorizontalScale
-        let widgetRight = minSafeRight + requestedExtraRight * footerHorizontalScale
+        // 左右边距以 0 为基准：正值向内收，负值向屏幕外延伸（由页面边界裁剪）。
+        // 仍保护最小可用宽度：仅在总宽度不足时按比例压缩正向边距，负值保持原值。
+        let minimumWidgetWidth = min(max(0, bounds.width), max(80, min(120, bounds.width * 0.5)))
+        func resolvedHorizontalInsets(leading: CGFloat, trailing: CGFloat) -> (leading: CGFloat, trailing: CGFloat) {
+            var l = leading.isFinite ? leading : 0
+            var r = trailing.isFinite ? trailing : 0
+            let width = bounds.width - l - r
+            if width < minimumWidgetWidth {
+                let overflow = minimumWidgetWidth - width
+                let positiveSum = max(0, l) + max(0, r)
+                if positiveSum > 0 {
+                    let scale = max(0, positiveSum - overflow) / positiveSum
+                    if l > 0 { l *= scale }
+                    if r > 0 { r *= scale }
+                }
+            }
+            return (l, r)
+        }
+        let (widgetLeft, widgetRight) = resolvedHorizontalInsets(
+            leading: widgetInsets.left, trailing: widgetInsets.right
+        )
         let footerWidth = max(0, bounds.width - widgetLeft - widgetRight)
 
-        let rawTitleLeft = widgetInsets.titleLeft.isFinite ? max(widgetInsets.titleLeft, minSafeLeft) : minSafeLeft
-        let maxTitleExtraLeft = max(0, safeSpanWidth - minimumWidgetWidth - (widgetRight - minSafeRight))
-        let titleLeft = minSafeLeft + min(max(0, rawTitleLeft - minSafeLeft), maxTitleExtraLeft)
-        let titleWidth = max(0, bounds.width - titleLeft - widgetRight)
+        let (titleLeft, titleRight) = resolvedHorizontalInsets(
+            leading: widgetInsets.titleLeft, trailing: widgetInsets.titleRight
+        )
+        let titleWidth = max(0, bounds.width - titleLeft - titleRight)
 
         let dynamicFooterHeight = Self.resolvedFooterHeight(for: visibility, availableWidth: footerWidth)
         title = CGRect(x: bounds.minX + titleLeft, y: bounds.minY + titleTop,
@@ -377,17 +381,23 @@ struct ReaderViewportLayout: Equatable {
         bottom = min(bottom, max(0, bounds.height - top))
         body = CGRect(x: safe.minX + horizontal, y: bounds.minY + top,
                       width: max(0, safe.width - horizontal * 2), height: max(0, bounds.height - top - bottom))
-        let resolvedHeadingBaseline = bounds.minY + min(
+        let rawHeadingBaseline = bounds.minY + min(
             max(0, bounds.height),
             Self.chapterHeadingTopBaseline(safeAreaTop: safeAreaInsets.top)
         )
+        // 章首页大标题原先与页眉同高；页眉可见时（如首页显示书名）改为从页眉下方开始，避免相互遮挡。
+        let hasHeaderArea = !visibility.pageInfoBars.headerIsEmpty || visibility.showChapterTitle
+        let resolvedHeadingBaseline = hasHeaderArea
+            ? min(bounds.maxY, max(rawHeadingBaseline, title.maxY + ReaderPageLayout.titleToBodySpacing))
+            : rawHeadingBaseline
         if isScroll {
             chapterHeadingBaselineY = body.minY
             maxTitleUpwardShift = 0
             titleSpacingReferenceHeight = body.height
         } else {
             chapterHeadingBaselineY = resolvedHeadingBaseline
-            maxTitleUpwardShift = max(0, resolvedHeadingBaseline - bounds.minY)
+            let upwardFloor = hasHeaderArea ? title.maxY + 4 : bounds.minY
+            maxTitleUpwardShift = max(0, resolvedHeadingBaseline - upwardFloor)
             titleSpacingReferenceHeight = max(
                 0,
                 bounds.height - (resolvedHeadingBaseline - bounds.minY) - max(0, safeAreaInsets.bottom)

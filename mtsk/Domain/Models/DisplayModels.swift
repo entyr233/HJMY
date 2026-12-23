@@ -251,6 +251,9 @@ struct BookshelfItemViewData: Codable, Hashable, Identifiable {
 
     var id: String { bookID }
 
+    /// 阅读模式自动识别查缓存时用的 URL 候选：详情地址 + 已缓存的目录地址（书架打开、续读卡、历史共用）。
+    var readingModeLookupURLs: [String?] { [detailURL, cachedChapterListURL] }
+
     mutating func attachCachedChapters(_ chapters: [ChapterItem]) {
         cachedChapters = chapters
         guard comicChapterFinished != nil || BookSourceKind.isComic(sourceType) else { return }

@@ -97,7 +97,9 @@
 
 ## 开发与交流
 
-[GitHub 源码仓库](https://github.com/cloudmantou/mtsk-open-source) · [加入红笺墨语开发交流群（QQ）](https://qm.qq.com/q/izSWsOvSv0) · [开发者 X](https://x.com/cloud8813942671) · [墨点无痕的个人空间 · 哔哩哔哩](https://bili2233.cn/EQjJDx3)
+**协作开发** 请先阅读[贡献指南](CONTRIBUTING.md)，按[应用架构与开发规范](docs/App整体架构与开发规范.md)定位模块，查阅[公共组件与服务复用清单](docs/公共组件与服务复用清单.md)。使用 AI 辅助开发时请先读 [AGENTS.md](AGENTS.md)，提交变更时按 [PR 模板](.github/pull_request_template.md)记录影响范围和验证结果。
+
+[GitHub 源码仓库](https://github.com/cloudmantou/mtsk-open-source) · [加入红笺墨语交流群（QQ）](https://qm.qq.com/q/jjXsObH9du) · [开发者 X](https://x.com/cloud8813942671) · [墨点无痕的个人空间 · 哔哩哔哩](https://bili2233.cn/EQjJDx3)
 
 ### 本地构建
 

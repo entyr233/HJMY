@@ -86,14 +86,10 @@ struct TTSAudioArtifact: Sendable {
     }
 }
 
-typealias TTSAudioResult = TTSAudioArtifact
-
 enum TTSSynthesisOutput: Sendable {
     case audio(TTSAudioArtifact)
     case system(text: String, voiceIdentifier: String, speed: Double, pitch: Double)
 }
-
-typealias TTSPlaybackSource = TTSSynthesisOutput
 
 struct TTSVoice: Identifiable, Hashable, Sendable {
     let id: String

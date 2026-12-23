@@ -1,5 +1,31 @@
 import Foundation
 
+/// 书架自定义的两种目标：列表行与书封卡片。两套配置、样式库与存储键彼此独立。
+enum ShelfCustomizationMode: String, CaseIterable, Identifiable, Sendable {
+    case list, cover
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .list: return String(localized: "列表")
+        case .cover: return String(localized: "书封")
+        }
+    }
+}
+
+enum ShelfFieldAlignment: String, CaseIterable, Codable, Sendable {
+    case left, center, right
+
+    var title: String {
+        switch self {
+        case .left: return String(localized: "靠左")
+        case .center: return String(localized: "居中")
+        case .right: return String(localized: "靠右")
+        }
+    }
+}
+
 enum ShelfCustomField: String, CaseIterable, Codable, Identifiable, Sendable {
     case title, author, percentage, readingPosition, latestChapter, unreadCount, updateStatus, bookType
 
@@ -22,17 +48,58 @@ enum ShelfCustomField: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .readingPosition: return String(localized: "读到")
         case .latestChapter: return String(localized: "最新")
+        case .percentage: return String(localized: "读到")
         default: return nil
         }
     }
 
-    var defaultStyle: ShelfFieldStyle {
+    /// 书封模式下允许设置「最多行数 1–3」的文本字段。
+    var supportsMaxLines: Bool {
+        switch self {
+        case .title, .author, .readingPosition, .latestChapter, .updateStatus: return true
+        case .percentage, .unreadCount, .bookType: return false
+        }
+    }
+
+    /// 列表模式默认样式（保持不变）。
+    var defaultStyle: ShelfFieldStyle { defaultStyle(for: .list) }
+
+    func defaultStyle(for mode: ShelfCustomizationMode) -> ShelfFieldStyle {
+        switch mode {
+        case .list: return listDefaultStyle
+        case .cover: return coverDefaultStyle
+        }
+    }
+
+    private var listDefaultStyle: ShelfFieldStyle {
         switch self {
         case .title: return ShelfFieldStyle(fontSize: 17, isBold: true, color: .primary)
-        case .percentage: return ShelfFieldStyle(fontSize: 14, isBold: true, color: .accent)
+        case .percentage: return ShelfFieldStyle(fontSize: 14, color: .accent, showsPrefix: false)
         case .unreadCount, .updateStatus: return ShelfFieldStyle(fontSize: 12, color: .accent)
         case .author, .readingPosition, .latestChapter: return ShelfFieldStyle(fontSize: 13)
         case .bookType: return ShelfFieldStyle(fontSize: 12)
+        }
+    }
+
+    /// 书封模式默认样式：14pt 半粗书名（默认 1 行）+ 11pt 次文字信息；未读章数默认次文字色。
+    private var coverDefaultStyle: ShelfFieldStyle {
+        switch self {
+        case .title:
+            return ShelfFieldStyle(fontSize: 14, isBold: true, color: .primary, maxLines: 1)
+        case .readingPosition:
+            return ShelfFieldStyle(fontSize: 11, showsPrefix: false)
+        case .latestChapter:
+            return ShelfFieldStyle(fontSize: 11, showsPrefix: false)
+        case .percentage:
+            return ShelfFieldStyle(fontSize: 11, showsPrefix: false)
+        case .author:
+            return ShelfFieldStyle(fontSize: 11)
+        case .unreadCount:
+            return ShelfFieldStyle(fontSize: 11, color: .secondary)
+        case .updateStatus:
+            return ShelfFieldStyle(fontSize: 11, color: .accent)
+        case .bookType:
+            return ShelfFieldStyle(fontSize: 10)
         }
     }
 }
@@ -99,11 +166,17 @@ struct ShelfFieldStyle: Codable, Equatable, Sendable {
     var customColorHex: String
     var showsPrefix: Bool
     var percentageFractionDigits: Int
+    /// 书封模式下的字段水平对齐；列表模式忽略。
+    var align: ShelfFieldAlignment
+    /// 书封模式下文本字段最多显示的行数（1…3），默认 1 行。
+    var maxLines: Int
+    static let maxLinesRange = 1...3
 
     init(fontSize: Int = 15, fontName: String = "", isBold: Bool = false,
          weightDelta: Int = 0, isItalic: Bool = false, color: ShelfFieldColor = .secondary,
          customColorHex: String = ShelfHexColor.fallback,
-         showsPrefix: Bool = true, percentageFractionDigits: Int = 1) {
+         showsPrefix: Bool = true, percentageFractionDigits: Int = 1,
+         align: ShelfFieldAlignment = .left, maxLines: Int = 1) {
         self.fontSize = fontSize
         self.fontName = fontName
         self.isBold = isBold
@@ -113,6 +186,8 @@ struct ShelfFieldStyle: Codable, Equatable, Sendable {
         self.customColorHex = customColorHex
         self.showsPrefix = showsPrefix
         self.percentageFractionDigits = percentageFractionDigits
+        self.align = align
+        self.maxLines = maxLines
     }
 
     /// `ReaderFontWeightResolver` 使用的相对字重：0 常规、2 半粗、3 加粗。
@@ -124,11 +199,12 @@ struct ShelfFieldStyle: Codable, Equatable, Sendable {
         fontName = fontName.trimmingCharacters(in: .whitespacesAndNewlines)
         customColorHex = ShelfHexColor.normalized(customColorHex) ?? ShelfHexColor.fallback
         percentageFractionDigits = min(max(percentageFractionDigits, 0), 2)
+        maxLines = min(max(maxLines, Self.maxLinesRange.lowerBound), Self.maxLinesRange.upperBound)
     }
 
     enum CodingKeys: String, CodingKey {
         case fontSize, fontName, isBold, weightDelta, isItalic, color, customColorHex, showsPrefix,
-             percentageFractionDigits
+             percentageFractionDigits, align, maxLines
     }
 
     init(from decoder: Decoder) throws {
@@ -142,6 +218,8 @@ struct ShelfFieldStyle: Codable, Equatable, Sendable {
         customColorHex = (try? container.decode(String.self, forKey: .customColorHex)) ?? ShelfHexColor.fallback
         showsPrefix = (try? container.decode(Bool.self, forKey: .showsPrefix)) ?? true
         percentageFractionDigits = (try? container.decode(Int.self, forKey: .percentageFractionDigits)) ?? 1
+        align = (try? container.decode(ShelfFieldAlignment.self, forKey: .align)) ?? .left
+        maxLines = (try? container.decode(Int.self, forKey: .maxLines)) ?? 1
         normalize()
     }
 }
@@ -200,20 +278,66 @@ enum ShelfLayoutPreset: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// 书封模式内置预设（顺序即样式条顺序）：作者 / 读到 / 进度 / 追更。每行单字段，适配窄卡片。
+enum ShelfCoverLayoutPreset: String, CaseIterable, Identifiable, Sendable {
+    case author, readTo, progress, updates
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .author: return String(localized: "作者")
+        case .readTo: return String(localized: "读到")
+        case .progress: return String(localized: "进度")
+        case .updates: return String(localized: "追更")
+        }
+    }
+
+    var lines: [ShelfLine] {
+        switch self {
+        case .author: return [ShelfLine([.title]), ShelfLine([.author])]
+        case .readTo: return [ShelfLine([.title]), ShelfLine([.readingPosition])]
+        case .progress: return [ShelfLine([.title]), ShelfLine([.percentage])]
+        case .updates: return [ShelfLine([.title]), ShelfLine([.unreadCount]), ShelfLine([.latestChapter])]
+        }
+    }
+}
+
 struct BookshelfRowCustomizationConfiguration: Codable, Equatable, Sendable {
     static let spacingRange = 0...16
+    static let booksPerRowRange = 1...5
 
     var lines: [ShelfLine]
     var separator: ShelfFieldSeparator
     var lineSpacing: Int
     /// 固定按 `ShelfCustomField.allCases` 的顺序保存，隐藏字段后样式仍然保留。
     var styles: [ShelfFieldStyle]
+    /// 仅书封模式使用：每行显示几本书（1…5），块宽 = 可用宽度 ÷ 本数（扣列间距）。
+    var booksPerRow: Int
 
     init() {
-        lines = ShelfLayoutPreset.daily.lines
-        separator = .dot
-        lineSpacing = 3
-        styles = ShelfCustomField.allCases.map(\.defaultStyle)
+        self.init(mode: .list)
+    }
+
+    init(mode: ShelfCustomizationMode) {
+        switch mode {
+        case .list:
+            lines = ShelfLayoutPreset.daily.lines
+            separator = .dot
+            lineSpacing = 3
+        case .cover:
+            lines = ShelfCoverLayoutPreset.readTo.lines
+            separator = .dot
+            lineSpacing = 2
+        }
+        styles = ShelfCustomField.allCases.map { $0.defaultStyle(for: mode) }
+        booksPerRow = 3
+    }
+
+    /// 个人样式只比较字段排列、分隔、行距与字段样式；每行书籍量属于书架排版偏好，不随样式保存 / 匹配。
+    func hasSameStyle(as other: BookshelfRowCustomizationConfiguration) -> Bool {
+        lines == other.lines && separator == other.separator && lineSpacing == other.lineSpacing
+            && styles == other.styles
     }
 
     func style(for field: ShelfCustomField) -> ShelfFieldStyle {
@@ -247,6 +371,7 @@ struct BookshelfRowCustomizationConfiguration: Codable, Equatable, Sendable {
         cleanLines()
         if lines.isEmpty { lines = [ShelfLine([.title])] }
         lineSpacing = min(max(lineSpacing, Self.spacingRange.lowerBound), Self.spacingRange.upperBound)
+        booksPerRow = min(max(booksPerRow, Self.booksPerRowRange.lowerBound), Self.booksPerRowRange.upperBound)
         let currentStyles = styles
         styles = ShelfCustomField.allCases.enumerated().map { index, field in
             var style = currentStyles.indices.contains(index) ? currentStyles[index] : field.defaultStyle
@@ -314,7 +439,7 @@ struct BookshelfRowCustomizationConfiguration: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case lines, separator, lineSpacing, styles
+        case lines, separator, lineSpacing, styles, booksPerRow
     }
 
     init(from decoder: Decoder) throws {
@@ -323,6 +448,7 @@ struct BookshelfRowCustomizationConfiguration: Codable, Equatable, Sendable {
         separator = (try? container.decode(ShelfFieldSeparator.self, forKey: .separator)) ?? .dot
         lineSpacing = (try? container.decode(Int.self, forKey: .lineSpacing)) ?? 3
         styles = (try? container.decode([ShelfFieldStyle].self, forKey: .styles)) ?? []
+        booksPerRow = (try? container.decode(Int.self, forKey: .booksPerRow)) ?? 3
         normalize()
     }
 }
@@ -344,8 +470,12 @@ struct ShelfCustomRowValues: Equatable, Sendable {
         case .author: raw = author
         case .readingPosition: raw = readingPosition
         case .percentage:
-            return ShelfProgressTextFormatter.percentage(fraction: percentage,
-                                                        digits: style.percentageFractionDigits)
+            let value = ShelfProgressTextFormatter.percentage(fraction: percentage,
+                                                              digits: style.percentageFractionDigits)
+            guard !value.isEmpty else { return "" }
+            guard style.showsPrefix, let prefix = ShelfCustomField.percentage.prefix,
+                  value != String(localized: "已读完"), !value.hasPrefix(prefix) else { return value }
+            return "\(prefix) \(value)"
         case .latestChapter: raw = latestChapter
         case .unreadCount:
             guard let unreadCount, unreadCount > 0 else { return "" }

@@ -196,8 +196,13 @@ struct DengxiaHeroCard: View {
                 Text(title)
                     .dengxiaTitle(size: 24, bold: true)
                     .foregroundStyle(InkPaper.ink)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.75)
+                    .modifier(AppTitleSafeRange(
+                        text: title,
+                        designSize: 24,
+                        weight: .semibold,
+                        preferredLines: 2,
+                        scaleFloor: 0.75
+                    ))
                     .padding(.top, 6)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)

@@ -178,6 +178,7 @@ enum AppSettingRegistry {
 
         // 外观与漫画设置（comicAndAppearanceSettings）
         .init("app.skin", .string, owner: .comicAndAppearanceSettings),
+        .init("drawer.menu.configuration.v1", .string, owner: .comicAndAppearanceSettings),
         .init("yelan.appearance", .string, owner: .comicAndAppearanceSettings),
         .init("app.haptics.enabled", .bool, owner: .comicAndAppearanceSettings),
         .init("cr_pageType", .string, owner: .comicAndAppearanceSettings),
@@ -194,6 +195,7 @@ enum AppSettingRegistry {
         // 书架和首页设置（bookshelfAndHomeSettings）
         .init("bs_sortType", .string, owner: .bookshelfAndHomeSettings),
         .init("bs_shelfRowCustomization", .string, owner: .bookshelfAndHomeSettings),
+        .init("bs_shelfCoverCustomization", .string, owner: .bookshelfAndHomeSettings),
         .init("bs_updateType", .string, owner: .bookshelfAndHomeSettings),
         .init("bs_showUpdateBadge", .bool, owner: .bookshelfAndHomeSettings),
         .init("home.showReadingStatsTab", .bool, owner: .bookshelfAndHomeSettings),

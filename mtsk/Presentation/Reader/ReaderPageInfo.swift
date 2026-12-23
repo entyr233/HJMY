@@ -539,7 +539,223 @@ public struct ReaderPageFooterLayoutMetrics: Equatable, Sendable {
     }
 }
 
-/// 页内信息可见性。六个开关与「设置 → 页内信息」一一对应。
+public enum ReaderPageInfoBarKind: String, Hashable, Sendable {
+    case header, footer
+}
+
+/// 页眉 / 页脚四个槽位（编辑器与拖拽用）。
+public enum ReaderPageInfoSlot: String, CaseIterable, Hashable, Sendable, Identifiable {
+    case headerLeading, headerTrailing, footerLeading, footerTrailing
+
+    public var id: String { rawValue }
+
+    public var bar: ReaderPageInfoBarKind {
+        switch self {
+        case .headerLeading, .headerTrailing: return .header
+        case .footerLeading, .footerTrailing: return .footer
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .headerLeading: return "页眉左侧"
+        case .headerTrailing: return "页眉右侧"
+        case .footerLeading: return "页脚左侧"
+        case .footerTrailing: return "页脚右侧"
+        }
+    }
+}
+
+public extension ReaderPageInfoBars {
+    subscript(slot: ReaderPageInfoSlot) -> [ReaderPageInfoModuleKind] {
+        get {
+            switch slot {
+            case .headerLeading: return headerLeading
+            case .headerTrailing: return headerTrailing
+            case .footerLeading: return footerLeading
+            case .footerTrailing: return footerTrailing
+            }
+        }
+        set {
+            switch slot {
+            case .headerLeading: headerLeading = newValue
+            case .headerTrailing: headerTrailing = newValue
+            case .footerLeading: footerLeading = newValue
+            case .footerTrailing: footerTrailing = newValue
+            }
+        }
+    }
+}
+
+/// 页眉 / 页脚可自由摆放的模块类型。原始值写入排版快照，解码时忽略未知值。
+public enum ReaderPageInfoModuleKind: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
+    case bookTitle
+    case chapterTitle
+    case time
+    case batteryIcon
+    case batteryLevel
+    case chapterPage
+    case chapterProgress
+    case bookPage
+    case bookProgress
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .bookTitle: return "书名"
+        case .chapterTitle: return "章节标题"
+        case .time: return "时间"
+        case .batteryIcon: return "电池图标"
+        case .batteryLevel: return "电量"
+        case .chapterPage: return "章节页码"
+        case .chapterProgress: return "章节进度"
+        case .bookPage: return "全书页码"
+        case .bookProgress: return "全书进度"
+        }
+    }
+}
+
+/// 页眉 / 页脚四个槽位（页眉左、页眉右、页脚左、页脚右）的模块排列。
+/// 规则：同一侧同种模块只保留一个；左右两侧、页眉与页脚之间允许重复。
+public struct ReaderPageInfoBars: Codable, Equatable, Hashable, Sendable {
+    public var headerLeading: [ReaderPageInfoModuleKind]
+    public var headerTrailing: [ReaderPageInfoModuleKind]
+    public var footerLeading: [ReaderPageInfoModuleKind]
+    public var footerTrailing: [ReaderPageInfoModuleKind]
+
+    public init(
+        headerLeading: [ReaderPageInfoModuleKind] = [.bookTitle, .chapterTitle],
+        headerTrailing: [ReaderPageInfoModuleKind] = [],
+        footerLeading: [ReaderPageInfoModuleKind] = [],
+        footerTrailing: [ReaderPageInfoModuleKind] = [.chapterPage, .bookProgress]
+    ) {
+        self.headerLeading = headerLeading
+        self.headerTrailing = headerTrailing
+        self.footerLeading = footerLeading
+        self.footerTrailing = footerTrailing
+    }
+
+    /// 由旧版 6 个页内信息开关迁移得到，保证默认外观与旧版一致。
+    public init(
+        legacyShowingChapterTitle showChapterTitle: Bool,
+        showTime: Bool,
+        showBatteryView: Bool,
+        showBatteryLabel: Bool,
+        showChapterProgress: Bool,
+        showBookProgress: Bool
+    ) {
+        self.init(
+            // 默认排版：页眉左侧启用书名（每章首页显示）与章节标题（其余页显示）
+            headerLeading: showChapterTitle ? [.bookTitle, .chapterTitle] : [],
+            headerTrailing: [],
+            footerLeading: [
+                showTime ? .time : nil,
+                showBatteryView ? .batteryIcon : nil,
+                showBatteryLabel ? .batteryLevel : nil
+            ].compactMap { $0 },
+            footerTrailing: [
+                showChapterProgress ? .chapterPage : nil,
+                showBookProgress ? .bookProgress : nil
+            ].compactMap { $0 }
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case headerLeading, headerTrailing, footerLeading, footerTrailing
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        func decodeSide(_ key: CodingKeys) -> [ReaderPageInfoModuleKind] {
+            let raw = (try? container.decodeIfPresent([String].self, forKey: key)) ?? []
+            return raw.compactMap(ReaderPageInfoModuleKind.init(rawValue:))
+        }
+        self.init(
+            headerLeading: decodeSide(.headerLeading),
+            headerTrailing: decodeSide(.headerTrailing),
+            footerLeading: decodeSide(.footerLeading),
+            footerTrailing: decodeSide(.footerTrailing)
+        )
+        self = normalized()
+    }
+
+    /// 同一侧去重（保留首次出现顺序）。
+    public func normalized() -> ReaderPageInfoBars {
+        func dedupe(_ list: [ReaderPageInfoModuleKind]) -> [ReaderPageInfoModuleKind] {
+            var seen = Set<ReaderPageInfoModuleKind>()
+            return list.filter { seen.insert($0).inserted }
+        }
+        return ReaderPageInfoBars(
+            headerLeading: dedupe(headerLeading),
+            headerTrailing: dedupe(headerTrailing),
+            footerLeading: dedupe(footerLeading),
+            footerTrailing: dedupe(footerTrailing)
+        )
+    }
+
+    public var headerIsEmpty: Bool { headerLeading.isEmpty && headerTrailing.isEmpty }
+    public var footerIsEmpty: Bool { footerLeading.isEmpty && footerTrailing.isEmpty }
+
+    /// 旧版外观/配置键使用的 6 个布尔值，始终由槽位内容推导，保持与旧代码兼容。
+    public var legacyFlags: (
+        showChapterTitle: Bool,
+        showTime: Bool,
+        showBattery: Bool,
+        showBatteryLevel: Bool,
+        showChapterProgress: Bool,
+        showBookProgress: Bool
+    ) {
+        let header = headerLeading + headerTrailing
+        let footer = footerLeading + footerTrailing
+        return (
+            showChapterTitle: header.contains(.chapterTitle),
+            showTime: footer.contains(.time),
+            showBattery: footer.contains(.batteryIcon),
+            showBatteryLevel: footer.contains(.batteryLevel),
+            showChapterProgress: footer.contains(.chapterPage),
+            showBookProgress: footer.contains(.bookProgress)
+        )
+    }
+
+    /// 6 个兼容布尔值是否与另一份配置一致（用于旧键配置导入后判定是否沿用存储槽位）。
+    public func legacyFlagsMatch(_ other: ReaderPageInfoBars) -> Bool {
+        let a = legacyFlags, b = other.legacyFlags
+        return a.showChapterTitle == b.showChapterTitle
+            && a.showTime == b.showTime
+            && a.showBattery == b.showBattery
+            && a.showBatteryLevel == b.showBatteryLevel
+            && a.showChapterProgress == b.showChapterProgress
+            && a.showBookProgress == b.showBookProgress
+    }
+}
+
+/// 某一栏（页眉或页脚）在指定页面上实际会显示的模块。
+/// 规则：书名仅在章节首页显示；同一栏存在书名时，章节首页隐藏章节标题，保证首页只出现书名。
+public enum ReaderPageInfoModuleResolver {
+    public static func visibleKinds(
+        leading: [ReaderPageInfoModuleKind],
+        trailing: [ReaderPageInfoModuleKind],
+        isChapterFirstPage: Bool,
+        hasBatteryLevel: Bool,
+        hasBookPage: Bool
+    ) -> (leading: [ReaderPageInfoModuleKind], trailing: [ReaderPageInfoModuleKind]) {
+        let hasBookTitle = (leading + trailing).contains(.bookTitle)
+        func isVisible(_ kind: ReaderPageInfoModuleKind) -> Bool {
+            switch kind {
+            case .bookTitle: return isChapterFirstPage
+            case .chapterTitle: return !(isChapterFirstPage && hasBookTitle)
+            case .batteryIcon, .batteryLevel: return hasBatteryLevel
+            case .bookPage: return hasBookPage
+            default: return true
+            }
+        }
+        return (leading.filter(isVisible), trailing.filter(isVisible))
+    }
+}
+
+/// 页内信息可见性。保留旧版 6 个开关以兼容现有渲染与配置键；
+/// 新代码应通过 `pageInfoBars`（四槽位模块）读取或写入页眉/页脚内容。
 public struct ReaderPageInfoVisibility: Equatable, Hashable, Sendable {
     public var showChapterTitle: Bool
     public var showChapterProgress: Bool
@@ -549,6 +765,8 @@ public struct ReaderPageInfoVisibility: Equatable, Hashable, Sendable {
     public var showBatteryLevel: Bool
     public var headerStyle: ReaderPageHeaderStyle
     public var footerStyle: ReaderPageFooterStyle
+    /// 四槽位模块配置。旧调用未传时由上面 6 个开关自动推导。
+    public var pageInfoBars: ReaderPageInfoBars
 
     public init(
         showChapterTitle: Bool = true,
@@ -558,7 +776,8 @@ public struct ReaderPageInfoVisibility: Equatable, Hashable, Sendable {
         showBattery: Bool = true,
         showBatteryLevel: Bool = true,
         headerStyle: ReaderPageHeaderStyle = ReaderPageHeaderStyle(),
-        footerStyle: ReaderPageFooterStyle = ReaderPageFooterStyle()
+        footerStyle: ReaderPageFooterStyle = ReaderPageFooterStyle(),
+        pageInfoBars: ReaderPageInfoBars? = nil
     ) {
         self.showChapterTitle = showChapterTitle
         self.showChapterProgress = showChapterProgress
@@ -568,6 +787,14 @@ public struct ReaderPageInfoVisibility: Equatable, Hashable, Sendable {
         self.showBatteryLevel = showBatteryLevel
         self.headerStyle = headerStyle
         self.footerStyle = footerStyle
+        self.pageInfoBars = (pageInfoBars ?? ReaderPageInfoBars(
+            legacyShowingChapterTitle: showChapterTitle,
+            showTime: showTime,
+            showBatteryView: showBattery,
+            showBatteryLabel: showBatteryLevel,
+            showChapterProgress: showChapterProgress,
+            showBookProgress: showBookProgress
+        )).normalized()
     }
 
     /// 页脚左侧（时间 / 电池图标 / 电量）是否有任何一项要显示。
@@ -580,9 +807,16 @@ public struct ReaderPageInfoVisibility: Equatable, Hashable, Sendable {
         showChapterProgress || showBookProgress
     }
 
-    /// 页脚整体是否有内容。全关时整个 footer 不占位、不渲染。
+    /// 页脚整体是否有内容。全空时整个 footer 不占位、不渲染。
     public var showsFooter: Bool {
-        showsFooterLeadingItems || showsFooterProgress
+        if !pageInfoBars.footerIsEmpty { return true }
+        return showsFooterLeadingItems || showsFooterProgress
+    }
+
+    /// 页眉整体是否有内容（任一槽位有模块即保留占位）。
+    public var showsHeader: Bool {
+        if !pageInfoBars.headerIsEmpty { return true }
+        return showChapterTitle
     }
 }
 
@@ -603,21 +837,33 @@ public struct ReaderPageWidgetInsets: Equatable, Hashable, Sendable {
     public var bottom: CGFloat
     /// 顶部章节标题左边距。
     public var titleLeft: CGFloat
+    /// 顶部章节标题右边距（右侧模块的右边距）。
+    public var titleRight: CGFloat
     /// 顶部章节标题上边距；负值从安全基准向上移动。
     public var titleTop: CGFloat
+    /// 页眉下边距：页眉与正文之间的额外留白（0 为默认）。
+    public var titleBottom: CGFloat
+    /// 页脚上边距：正文与页脚之间的额外留白（0 为默认）。
+    public var top: CGFloat
 
     public init(
         left: CGFloat = 20,
         right: CGFloat = 20,
         bottom: CGFloat = 0,
         titleLeft: CGFloat = 20,
-        titleTop: CGFloat = 0
+        titleTop: CGFloat = 0,
+        titleRight: CGFloat = 20,
+        titleBottom: CGFloat = 0,
+        top: CGFloat = 0
     ) {
         self.left = left
         self.right = right
         self.bottom = bottom
         self.titleLeft = titleLeft
         self.titleTop = titleTop
+        self.titleRight = titleRight
+        self.titleBottom = titleBottom
+        self.top = top
     }
 }
 
@@ -714,6 +960,45 @@ enum ReaderPageInfoText {
         let currentChapterRatio = Double(max(pageIndex + 1, 1)) / Double(max(totalPages, 1))
         let ratio = (completedChapters + currentChapterRatio) / Double(max(chapterCount, 1))
         return ratio.formatted(.percent.precision(.fractionLength(1)))
+    }
+
+    /// 章节进度百分比，例："16.7%"。
+    static func chapterProgress(pageIndex: Int, totalPages: Int) -> String {
+        let ratio = Double(max(pageIndex + 1, 1)) / Double(max(totalPages, 1))
+        return ratio.formatted(.percent.precision(.fractionLength(1)))
+    }
+
+    /// 全书页码，例："37/420"；总页数未估算出时只给页序 "第 37 页"；页序未就绪返回 nil（模块不显示）。
+    static func bookPage(ordinal: Int?, totalPages: Int?) -> String? {
+        guard let ordinal, ordinal > 0 else { return nil }
+        guard let totalPages, totalPages >= ordinal else { return "第 \(ordinal) 页" }
+        return "\(ordinal)/\(totalPages)"
+    }
+
+    /// 解析单个模块的展示文案；电池图标由渲染层绘制，返回 nil；数据未就绪时返回 nil（该模块不参与排版）。
+    static func moduleText(
+        for kind: ReaderPageInfoModuleKind,
+        bookTitle: String,
+        chapterTitle: String,
+        chapterPageText: String,
+        chapterProgressText: String,
+        bookProgressText: String,
+        bookPageText: String?,
+        snapshot: ReaderPageInfoSnapshot
+    ) -> String? {
+        switch kind {
+        case .bookTitle: return bookTitle
+        case .chapterTitle: return chapterTitle
+        case .time: return snapshot.clockText
+        case .batteryIcon: return nil
+        case .batteryLevel:
+            guard let level = snapshot.batteryLevel else { return nil }
+            return batteryLevel(level)
+        case .chapterPage: return chapterPageText
+        case .chapterProgress: return chapterProgressText
+        case .bookPage: return bookPageText
+        case .bookProgress: return bookProgressText
+        }
     }
 
     /// 时间文案，例："15:53"。与 SwiftUI 外层状态栏保持同一格式。

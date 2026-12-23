@@ -23,28 +23,6 @@ final class TTFQuery: @unchecked Sendable {
         let maxContours: Int
     }
 
-    private struct SimpleGlyph {
-        let flags: [Int]
-        let xCoordinates: [Int]
-        let yCoordinates: [Int]
-    }
-
-    private struct CompositeGlyphComponent {
-        let flags: Int
-        let glyphIndex: Int
-        let argument1: Int
-        let argument2: Int
-        let xScale: Float
-        let scale01: Float
-        let scale10: Float
-        let yScale: Float
-    }
-
-    private enum Glyph {
-        case simple(SimpleGlyph)
-        case composite([CompositeGlyphComponent])
-    }
-
     private let unicodeToGlyph: [Int: String]
     private let glyphToUnicode: [String: Int]
     private let unicodeToGlyphID: [Int: Int]

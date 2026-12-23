@@ -16,12 +16,21 @@ struct SourceBrowserOptions: Sendable {
     var isHideable = true
     var dismissOnTouchOutside = true
     var initialScale: CGFloat?
+    var userAgent: String?
     var isCustom = false
 
     init(json: String = "") {
         guard let data = json.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        isCustom = !object.isEmpty
+        // Only layout/presentation keys switch to the custom sheet. Web-page
+        // configuration such as userAgent must keep the default presentation
+        // (system pageSheet / commentSheet) unchanged.
+        let layoutKeys: Set<String> = [
+            "heightPercentage", "setHalfExpandedRatio", "widthPercentage",
+            "maxWidth", "expandedCornersRadius", "isHideable",
+            "dismissOnTouchOutside", "webViewInitialScale"
+        ]
+        isCustom = object.keys.contains { layoutKeys.contains($0) }
         func number(_ key: String) -> CGFloat? {
             if let value = object[key] as? NSNumber { return CGFloat(value.doubleValue) }
             if let value = object[key] as? String, let number = Double(value) { return CGFloat(number) }
@@ -39,6 +48,10 @@ struct SourceBrowserOptions: Sendable {
         isHideable = flag("isHideable", default: true)
         dismissOnTouchOutside = flag("dismissOnTouchOutside", default: true)
         if let scale = number("webViewInitialScale"), scale > 0 { initialScale = min(5, max(0.25, scale / 100)) }
+        if let ua = (object["userAgent"] as? String) ?? (object["ua"] as? String),
+           !ua.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            userAgent = ua
+        }
         // A single resolved height matches skipCollapsed=true. A non-hideable
         // dialog has no dismissal gesture regardless of its Android state.
     }

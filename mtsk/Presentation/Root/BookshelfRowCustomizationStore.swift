@@ -1,23 +1,46 @@
 import Foundation
 import Combine
 
+/// 列表行与书封卡片各自持有一个 Store 实例：存储键、草稿键、默认样式库独立，逻辑完全共用。
 @MainActor
 final class BookshelfRowCustomizationStore: ObservableObject {
-    static let shared = BookshelfRowCustomizationStore()
     nonisolated static let storageKey = "bs_shelfRowCustomization"
-    /// 编辑页实时草稿单独保存；书架仍只读取 `storageKey` 中已应用的样式。
     nonisolated static let draftStorageKey = "bs_shelfRowCustomization.draft"
+    nonisolated static let coverStorageKey = "bs_shelfCoverCustomization"
+    nonisolated static let coverDraftStorageKey = "bs_shelfCoverCustomization.draft"
+
+    /// 列表模式：沿用原有存储与默认样式。
+    static let shared = BookshelfRowCustomizationStore(
+        storageKey: storageKey,
+        draftKey: draftStorageKey,
+        defaultLibrary: ShelfLayoutLibrary(mode: .list)
+    )
+    /// 书封模式：独立配置、独立样式库，与列表互不相通（决策 D：暂定）。
+    static let forCover = BookshelfRowCustomizationStore(
+        storageKey: coverStorageKey,
+        draftKey: coverDraftStorageKey,
+        defaultLibrary: ShelfLayoutLibrary(mode: .cover)
+    )
 
     @Published private(set) var library: ShelfLayoutLibrary
 
     var configuration: BookshelfRowCustomizationConfiguration { library.current }
 
     private let defaults: UserDefaults
+    private let appliedKey: String
+    private let draftKey: String
+    private let defaultLibrary: ShelfLayoutLibrary
     private var defaultsObserver: NSObjectProtocol?
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard,
+         storageKey: String = BookshelfRowCustomizationStore.storageKey,
+         draftKey: String = BookshelfRowCustomizationStore.draftStorageKey,
+         defaultLibrary: ShelfLayoutLibrary = ShelfLayoutLibrary()) {
         self.defaults = defaults
-        self.library = Self.load(from: defaults)
+        self.appliedKey = storageKey
+        self.draftKey = draftKey
+        self.defaultLibrary = defaultLibrary
+        self.library = Self.load(from: defaults, storageKey: storageKey, defaultLibrary: defaultLibrary)
         defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: defaults,
@@ -37,22 +60,26 @@ final class BookshelfRowCustomizationStore: ObservableObject {
 
     /// 备份恢复等外部写入会直接改 UserDefaults，这里同步回内存中的发布状态。
     private func reloadFromDefaultsIfNeeded() {
-        let next = Self.load(from: defaults)
+        let next = Self.load(from: defaults, storageKey: appliedKey, defaultLibrary: defaultLibrary)
         guard next != library else { return }
         library = next
         // 已应用样式被外部恢复/导入替换后，旧草稿不再适用，避免下次进入编辑页时显示过期内容。
-        defaults.removeObject(forKey: Self.draftStorageKey)
+        defaults.removeObject(forKey: draftKey)
     }
 
     nonisolated static func loadDraft(from defaults: UserDefaults) -> ShelfLayoutLibrary? {
-        guard let raw = defaults.string(forKey: draftStorageKey) else { return nil }
+        loadDraft(from: defaults, key: draftStorageKey)
+    }
+
+    nonisolated static func loadDraft(from defaults: UserDefaults, key: String) -> ShelfLayoutLibrary? {
+        guard let raw = defaults.string(forKey: key) else { return nil }
         return decode(raw)
     }
 
     /// 编辑页进入时恢复实时保存的当前编辑配置；个人样式库以已保存的 `library.saved` 为准。
     func editingLibrary() -> ShelfLayoutLibrary {
         var result = library
-        if let draft = Self.loadDraft(from: defaults) {
+        if let draft = Self.loadDraft(from: defaults, key: draftKey) {
             result.current = draft.current
         }
         return result
@@ -64,8 +91,8 @@ final class BookshelfRowCustomizationStore: ObservableObject {
         draft.saved = library.saved
         draft.normalize()
         guard let encoded = Self.encode(draft) else { return }
-        if defaults.string(forKey: Self.draftStorageKey) != encoded {
-            defaults.set(encoded, forKey: Self.draftStorageKey)
+        if defaults.string(forKey: draftKey) != encoded {
+            defaults.set(encoded, forKey: draftKey)
         }
     }
 
@@ -79,7 +106,7 @@ final class BookshelfRowCustomizationStore: ObservableObject {
         guard next != library else { return true }
         guard let encoded = Self.encode(next) else { return false }
         library = next
-        defaults.set(encoded, forKey: Self.storageKey)
+        defaults.set(encoded, forKey: appliedKey)
         return true
     }
 
@@ -91,8 +118,8 @@ final class BookshelfRowCustomizationStore: ObservableObject {
         next.normalize()
         guard let encoded = Self.encode(next) else { return false }
         if next != library { library = next }
-        if defaults.string(forKey: Self.storageKey) != encoded {
-            defaults.set(encoded, forKey: Self.storageKey)
+        if defaults.string(forKey: appliedKey) != encoded {
+            defaults.set(encoded, forKey: appliedKey)
         }
         saveDraft(next)
         return true
@@ -117,9 +144,14 @@ final class BookshelfRowCustomizationStore: ObservableObject {
     }
 
     static func load(from defaults: UserDefaults) -> ShelfLayoutLibrary {
+        load(from: defaults, storageKey: storageKey, defaultLibrary: ShelfLayoutLibrary(mode: .list))
+    }
+
+    static func load(from defaults: UserDefaults, storageKey: String,
+                     defaultLibrary: ShelfLayoutLibrary) -> ShelfLayoutLibrary {
         guard let raw = defaults.string(forKey: storageKey),
               let decoded = decode(raw) else {
-            return ShelfLayoutLibrary()
+            return defaultLibrary
         }
         return decoded
     }
@@ -132,14 +164,14 @@ final class BookshelfRowCustomizationStore: ObservableObject {
         guard let encoded = Self.encode(normalized) else { return false }
         if normalized != library { library = normalized }
         // 即使内容等同于当前默认值，也在「应用」时落盘，并用新版格式替换旧备份字符串。
-        if defaults.string(forKey: Self.storageKey) != encoded {
-            defaults.set(encoded, forKey: Self.storageKey)
+        if defaults.string(forKey: appliedKey) != encoded {
+            defaults.set(encoded, forKey: appliedKey)
         }
         return true
     }
 
     @discardableResult
     func resetToDefault() -> Bool {
-        replace(with: ShelfLayoutLibrary())
+        replace(with: defaultLibrary)
     }
 }

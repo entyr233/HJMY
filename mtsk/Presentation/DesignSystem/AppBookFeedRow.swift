@@ -33,7 +33,13 @@ struct AppBookFeedRow: View {
                         .modifier(FeedRowTitleFont())
                         .foregroundStyle(InkPaper.primaryStyle)
                         .multilineTextAlignment(.leading)
-                        .lineLimit(2)
+                        .modifier(AppTitleSafeRange(
+                            text: item.bookName,
+                            designSize: AppBookFeedRowAppearanceKind.active.usesDengxiaTitleStyle ? 17 : 16.5,
+                            weight: .semibold,
+                            preferredLines: 2,
+                            scaleFloor: 0.75
+                        ))
 
                     if showsSourceName {
                         badgePill(text: item.sourceName)

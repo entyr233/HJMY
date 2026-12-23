@@ -13,17 +13,27 @@ extension DrawerSidebar {
     var dengxiaBody: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 24) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("红笺墨语").dengxiaTitle(size: 26, bold: true)
-                        .foregroundStyle(InkPaper.ink)
-                    Text("留一处，安放心中山海").dengxiaTitle(size: 13)
-                        .foregroundStyle(InkPaper.inkSecondary)
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("红笺墨语").dengxiaTitle(size: 26, bold: true)
+                            .foregroundStyle(InkPaper.ink)
+                        Text("留一处，安放心中山海").dengxiaTitle(size: 13)
+                            .foregroundStyle(InkPaper.inkSecondary)
+                    }
+                    Spacer(minLength: 8)
+                    DrawerMenuEditButton(
+                        foreground: InkPaper.ink,
+                        fill: InkPaper.surface.opacity(0.6),
+                        action: onEditMenu
+                    )
+                    .offset(y: -6)
                 }
                 .padding(.leading, 12)
                 .padding(.bottom, 4)
-                dengxiaMenuGroup(String(localized: "藏书"), items: shelfMenuItems)
-                dengxiaMenuGroup(String(localized: "工具"), items: toolMenuItems)
-                dengxiaMenuGroup(String(localized: "更多"), items: infoMenuItems)
+
+                ForEach(visibleMenuGroups) { group in
+                    dengxiaMenuGroup(group.section.title, items: group.items)
+                }
             }
             .padding(.horizontal, 12)
             .padding(.top, topSpacerHeight)
@@ -54,8 +64,6 @@ extension DrawerSidebar {
                             Text("\(count)").appFont(size: 12)
                         } else if isChecked(item) {
                             Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold))
-                        } else if item == .announcement, lastReadAnnouncementID != AppAnnouncements.current.id {
-                            Circle().fill(InkPaper.accent).frame(width: 5, height: 5)
                         }
                     }
                     .foregroundStyle(isChecked(item) ? InkPaper.accent : InkPaper.ink)

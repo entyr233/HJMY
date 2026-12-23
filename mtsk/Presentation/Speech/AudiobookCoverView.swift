@@ -289,20 +289,3 @@ struct GenerativeCoverView: View {
     }
 }
 
-/// 保留旧色盘辅助方法以兼容既有测试
-enum GenerativeCoverPalette {
-    static let palettes: [[Color]] = [
-        [Color(red: 0.08, green: 0.12, blue: 0.20), Color(red: 0.14, green: 0.22, blue: 0.32)],
-        [Color(red: 0.16, green: 0.12, blue: 0.22), Color(red: 0.26, green: 0.18, blue: 0.32)],
-        [Color(red: 0.10, green: 0.18, blue: 0.16), Color(red: 0.16, green: 0.26, blue: 0.22)],
-        [Color(red: 0.22, green: 0.12, blue: 0.12), Color(red: 0.32, green: 0.18, blue: 0.16)],
-        [Color(red: 0.22, green: 0.18, blue: 0.14), Color(red: 0.30, green: 0.26, blue: 0.20)],
-        [Color(red: 0.12, green: 0.13, blue: 0.15), Color(red: 0.20, green: 0.22, blue: 0.25)]
-    ]
-
-    static func palette(for title: String) -> [Color] {
-        let hash = abs(title.utf8.reduce(0) { ($0 &* 31) &+ Int($1) })
-        let index = hash % palettes.count
-        return palettes[index]
-    }
-}

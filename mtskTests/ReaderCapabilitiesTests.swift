@@ -16,6 +16,32 @@ struct ReaderCapabilitiesTests {
         #expect(!capabilities.showsOriginalLayout)
     }
 
+    @Test func comicKeepsCatalogPageTurnSettingsAndSourceSwitchOnly() {
+        let capabilities = ReaderCapabilities.comic
+
+        #expect(capabilities.showsSourceSwitch)
+        #expect(capabilities.showsPageTurnMenu)
+        #expect(!capabilities.showsBookmarks)
+        #expect(!capabilities.showsAnnotations)
+        #expect(!capabilities.showsCatalogRefresh)
+        #expect(!capabilities.showsChapterCache)
+        #expect(!capabilities.showsReadAloud)
+        #expect(!capabilities.showsOriginalLayout)
+
+        let items = ReaderBottomBar.makeItems(
+            capabilities: capabilities,
+            accessibilityIDPrefix: "comic.tab",
+            isSelected: { _ in false },
+            action: { _ in }
+        )
+        #expect(items.map(\.id) == ["catalog", "pageTurn", "settings", "sourceSwitch"])
+        #expect(items.map { $0.accessibilityID ?? "" } == [
+            "comic.tab.catalog", "comic.tab.pageTurn", "comic.tab.settings", "comic.tab.sourceSwitch"
+        ])
+        // 纸墨底栏图标统一由资源名经 InkReader.symbol(forAsset:) 解析；设置按钮保留文字 “A”。
+        #expect(items.map(\.inkSymbol) == ["list.bullet", "book.pages", nil, "arrow.triangle.2.circlepath"])
+    }
+
     @Test func localTextBooksHideNetworkEntries() {
         let txt = ReaderCapabilities.local(format: .txt, usesOriginalEPUB: false)
         let epub = ReaderCapabilities.local(format: .epub, usesOriginalEPUB: false)
@@ -41,7 +67,9 @@ struct ReaderCapabilitiesTests {
         #expect(!original.showsBookmarks)
         #expect(!original.showsAnnotations)
         #expect(original.showsOriginalLayout)
-        #expect(pdf.showsCatalogSearch)
+        // PDF 可朗读文字层，原始 EPUB 排版不提供听书入口。
+        #expect(pdf.showsReadAloud)
+        #expect(!original.showsReadAloud)
     }
 
     @Test func localCustomSwipeActionsMatchBookmarkCapabilityAndKeepReadAloudDecisionSeparate() {

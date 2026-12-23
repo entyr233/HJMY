@@ -53,6 +53,7 @@ struct BookshelfBatchExportPage: View {
                         Text(format.title).tag(format)
                     }
                 }
+                .pickerStyle(.menu)
 
                 DisclosureGroup(isExpanded: $exportSelectionExpanded) {
                     HStack {

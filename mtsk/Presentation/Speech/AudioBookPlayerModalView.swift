@@ -239,11 +239,10 @@ struct AudioBookPlayerModalView: View {
             Button {
                 sessionStore.setSleepTimer(item.option)
             } label: {
-                if sessionStore.sleepTimerOption == item.option {
-                    Label(item.title, systemImage: "checkmark")
-                } else {
-                    Text(item.title)
-                }
+                Label(
+                    item.title,
+                    systemImage: sessionStore.sleepTimerOption == item.option ? "checkmark.circle.fill" : "circle"
+                )
             }
         }
         Button("取消", role: .cancel) {}

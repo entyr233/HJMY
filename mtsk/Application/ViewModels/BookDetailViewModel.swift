@@ -341,13 +341,9 @@ final class BookDetailViewModel: ObservableObject {
             .filter { !$0.isVolume }
             .map {
                 ComicChapterDescriptor(
-                    index: $0.index,
-                    id: $0.id,
-                    url: $0.url,
-                    title: $0.title,
-                    bookURL: $0.bookUrl ?? detail.url ?? item.detailUrl,
-                    tocURL: $0.baseUrl ?? $0.detailUrl ?? detail.chapterListUrl,
-                    ruleVariables: $0.ruleVariables
+                    chapter: $0,
+                    bookURL: detail.url ?? item.detailUrl,
+                    tocURL: detail.chapterListUrl
                 )
             }
         guard !descriptors.isEmpty else {
@@ -961,36 +957,6 @@ final class BookDetailViewModel: ObservableObject {
         sourceSwitchConflict = nil
     }
 
-    /// 阅读器内已独立完成换源落库后，同步详情页所持书籍身份与目录快照。
-    func syncAfterReaderSourceSwitch(_ prepared: PreparedSourceSwitch) async {
-        let targetSourceType = await resolveSourceType(
-            sourceID: prepared.targetSourceID,
-            bookID: prepared.targetBookID,
-            urls: [prepared.targetDetail.chapterListUrl, prepared.targetDetail.url]
-        )
-        let targetProgress = try? await progressRepository.fetch(bookID: prepared.targetBookID)
-        let targetExtra = try? await bookExtraRepository.fetch(bookID: prepared.targetBookID)
-        let catalog = try? await ChapterCatalogSnapshot.prepare(chapters: prepared.targetChapters)
-        _ = nextReadingModeResolutionVersion()
-        self.currentSourceType = targetSourceType
-        self.detail = prepared.targetDetail
-        self.bookID = prepared.targetBookID
-        self.readingModeOverride = currentStoredReadingModeOverride()
-        self.report = prepared.reports.first
-        self.currentProgress = targetProgress
-        self.isInBookshelf = targetProgress?.isInBookshelf == true || targetExtra != nil
-        self.bookExtra = isInBookshelf ? (targetExtra ?? BookExtraEntry(bookID: prepared.targetBookID)) : nil
-        prepareChapterListViewModel(
-            for: prepared.targetDetail,
-            initialChapters: prepared.targetChapters,
-            initialCatalogSnapshot: catalog,
-            initialProgress: currentProgress,
-            isPersistedBookshelfEntry: isInBookshelf
-        )
-        await persistCachedDetailSnapshot(prepared.targetDetail)
-        availableSources.removeAll { $0.sourceID == prepared.targetSourceID }
-    }
-
     /// 书架里已有这本书、但封面/作者原本是空的：详情页现在有了就补上（封面下载放后台，不挡详情页）。
     private func backfillShelfMetadata(from detail: BookDetailModel) {
         guard isInBookshelf else { return }
@@ -1419,7 +1385,8 @@ final class BookDetailViewModel: ObservableObject {
         initialProgress: ReadingProgressEntry? = nil,
         isPersistedBookshelfEntry: Bool? = nil
     ) {
-        guard supportsTextReader || supportsAudioPlayer else {
+        // 漫画同样准备目录视图模型：详情页目录卡片与目录页复用小说的同一套（InkDetailCatalogCard / ChapterListView）。
+        guard supportsTextReader || supportsAudioPlayer || supportsComicReader else {
             chapterListPrefetchTask?.cancel()
             chapterListPrefetchTask = nil
             chapterListViewModel = nil
@@ -1864,35 +1831,10 @@ final class BookDetailViewModel: ObservableObject {
         guard supportsTextReader else { return }
         let tocURL = resolvedChapterListURL(for: detail)
         let urls = [detail.chapterListUrl, detail.url, item.detailUrl, tocURL]
-        let kinds = runtimeKindStore
-        if kinds.sourceType(sourceID: sourceID, bookID: bookID, urls: urls) == nil,
-           !kinds.wasChecked(sourceID: sourceID, urls: urls) {
-            guard let stored = try? await sourceRepository.fetchSource(alias: sourceID),
-                  let rule = stored.normalized.legadoSource?.ruleToc?.chapterList,
-                  rule.contains("book.type") else { return }
-            let useCase = fetchChapterListUseCase
-            let bookContext = legadoBookContext(from: detail, url: tocURL)
-            let join = Task {
-                try? await useCase.readerOpeningCatalogResult(
-                    sourceID: sourceID, chapterListURL: tocURL, bookContext: bookContext
-                ).1
-            }
-            let recorded = await withTaskCancellationHandler {
-                await kinds.waitForRecord(sourceID: sourceID, urls: urls, orCompletionOf: join)
-            } onCancel: {
-                join.cancel()
-            }
-            if !recorded, !Task.isCancelled, let report = await join.value {
-                // 脚本跑过却没设类型就是文字书；失败的不算确认过，下次打开再判定。
-                var checked = report.runtimeEngine != "cache"
-                if !checked {
-                    checked = (try? await useCase.openingHead(
-                        sourceID: sourceID, chapterListURL: tocURL, bookContext: bookContext, limit: 1
-                    )) != nil
-                }
-                if checked { kinds.markChecked(sourceID: sourceID, urls: urls) }
-            }
-        }
+        await BookMediaTypeAutoResolver(sourceRepository: sourceRepository, fetchChapterListUseCase: fetchChapterListUseCase,
+                                        runtimeKindStore: runtimeKindStore)
+            .detectScriptDeclaredTypeIfNeeded(sourceID: sourceID, bookID: bookID, urls: urls, chapterListURL: tocURL,
+                                              bookContext: legadoBookContext(from: detail, url: tocURL))
         let version = nextReadingModeResolutionVersion()
         let resolved = await resolveSourceType(sourceID: sourceID)
         guard readingModeResolutionVersion == version,

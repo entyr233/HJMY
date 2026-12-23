@@ -10,17 +10,29 @@ extension DrawerSidebar {
     var yelanBody: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("我的书架").dengxiaTitle(size: 22, bold: true).foregroundStyle(InkPaper.ink)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("\(defaultShelfCount + customShelfCounts.values.reduce(0, +)) 本藏书")
-                        .appFont(size: 12).foregroundStyle(InkPaper.inkSecondary)
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("我的书架").dengxiaTitle(size: 22, bold: true).foregroundStyle(InkPaper.ink)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("\(defaultShelfCount + customShelfCounts.values.reduce(0, +)) 本藏书")
+                            .appFont(size: 12).foregroundStyle(InkPaper.inkSecondary)
+                    }
+                    Spacer(minLength: 8)
+                    DrawerMenuEditButton(
+                        foreground: InkPaper.ink,
+                        fill: InkPaper.surface.opacity(0.6),
+                        action: onEditMenu
+                    )
+                    .offset(y: -6)
                 }
                 .padding(.horizontal, 12)
-                yelanMenuGroup(String(localized: "书架分组"), items: shelfMenuItems)
-                yelanMenuGroup(String(localized: "阅读工具"), items: toolMenuItems)
-                Rectangle().fill(InkPaper.drawerHairline).frame(height: 0.5).padding(.horizontal, 12)
-                yelanMenuGroup(nil, items: infoMenuItems)
+
+                ForEach(visibleMenuGroups) { group in
+                    if group.section == .more {
+                        Rectangle().fill(InkPaper.drawerHairline).frame(height: 0.5).padding(.horizontal, 12)
+                    }
+                    yelanMenuGroup(group.section.title, items: group.items)
+                }
             }
             .padding(.horizontal, 20).padding(.top, topSpacerHeight).padding(.bottom, 40)
         }
@@ -44,9 +56,6 @@ extension DrawerSidebar {
                         Text(menuTitle(for: item)).appFont(size: 15).lineLimit(1)
                         Spacer(minLength: 4)
                         if let count = menuCount(for: item) { Text("\(count)").appFont(size: 12) }
-                        if item == .announcement, lastReadAnnouncementID != AppAnnouncements.current.id {
-                            Circle().fill(InkPaper.accent).frame(width: 5, height: 5)
-                        }
                     }
                     .foregroundStyle(isChecked(item) ? InkPaper.accent : InkPaper.ink)
                     .padding(.horizontal, 12).frame(minHeight: 48)

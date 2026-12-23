@@ -21,13 +21,13 @@ enum SearchSourceTypeFilter: String, CaseIterable, Identifiable, Codable {
         case .all:
             return "全部(不推荐)"
         case .text:
-            return "文本/小说"
+            return "小说"
         case .comic:
-            return "图片/漫画/壁纸"
+            return "漫画"
         case .audio:
-            return "音频/音乐/听书"
+            return "音频"
         case .video:
-            return "视频/电影/电视剧"
+            return "视频"
         }
     }
 
@@ -278,15 +278,10 @@ struct SearchBooksUseCase {
     /// 获取所有启用书源中出现过的可用分组列表
     func fetchAvailableGroups() async throws -> [String] {
         let enabledSources = try await sourceRepository.fetchSummaries().filter(\.isEnabled)
-        let separators = CharacterSet(charactersIn: ",，;；|")
         var seen = Set<String>()
         var groups: [String] = []
         for source in enabledSources {
-            let raw = source.group ?? ""
-            let parts = raw.components(separatedBy: separators)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-            for part in parts where seen.insert(part).inserted {
+            for part in SourceGroupTags.parse(source.group) where seen.insert(part).inserted {
                 groups.append(part)
             }
         }
@@ -714,12 +709,8 @@ struct SearchBooksUseCase {
             return sources
         case .group(let groupName):
             let target = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let separators = CharacterSet(charactersIn: ",，;；|")
             let matched = sources.filter { source in
-                let raw = source.group ?? ""
-                let parts = raw.components(separatedBy: separators)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                return parts.contains(target)
+                SourceGroupTags.parse(source.group).contains(target)
             }
             guard !matched.isEmpty else {
                 throw ReaderError.invalidSource("分组“\(groupName)”下没有可用书源")
@@ -1668,11 +1659,9 @@ struct SourceCheckService {
 }
 
 enum SourceCheckGroupUpdater {
-    private static let separators = CharacterSet(charactersIn: ",，;；|")
-
     static func updatedGroup(_ rawGroup: String?, failureGroup: String?,
                              validatedStages: Set<String>? = nil, mode: SourceCheckMode = .full) -> String {
-        var groups = split(rawGroup)
+        var groups = SourceGroupTags.parse(rawGroup)
             .filter { group in
                 guard let validatedStages else { return !isInvalidGroup(group) }
                 let stageGroups: [String: Set<String>] = [
@@ -1688,17 +1677,10 @@ enum SourceCheckGroupUpdater {
                    ["网站失效", "js失效", "目录失效", "正文失效", "校验超时", "需要登录/验证"].contains(group) { return false }
                 return true
             }
-        for failure in split(failureGroup) where !groups.contains(failure) {
+        for failure in SourceGroupTags.parse(failureGroup) where !groups.contains(failure) {
             groups.append(failure)
         }
         return groups.joined(separator: ",")
-    }
-
-    private static func split(_ rawGroup: String?) -> [String] {
-        (rawGroup ?? "")
-            .components(separatedBy: separators)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
     }
 
     private static func isInvalidGroup(_ group: String) -> Bool {

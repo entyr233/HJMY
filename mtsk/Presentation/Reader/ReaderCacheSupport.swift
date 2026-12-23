@@ -191,12 +191,6 @@ actor RichTextCache {
     }
 }
 
-enum ReaderCatalogScrollTarget {
-    static func rowID(chapterID: String) -> String {
-        "catalog-chapter-\(chapterID)"
-    }
-}
-
 struct ReaderPageRange: Hashable, Sendable {
     let location: Int
     let length: Int
@@ -221,74 +215,6 @@ struct ReaderPageRange: Hashable, Sendable {
         let range = clamped(to: source.length)
         guard range.length > 0 else { return "" }
         return source.substring(with: NSRange(location: range.location, length: range.length))
-    }
-}
-
-struct ReaderPageLayoutSignature: Hashable, Sendable {
-    let bookID: String
-    let chapterID: String
-    let chapterIndex: Int
-    let textFingerprint: String
-    let richTextFingerprint: String
-    let width: Int
-    let height: Int
-    let fontName: String
-    let fontSize: Int
-    let lineSpacing: Int
-    let alignment: Int
-    let typographySignature: String
-    let showsChapterTitle: Bool
-    let firstPageReservedHeight: Int
-
-    init(
-        bookID: String,
-        chapterID: String,
-        chapterIndex: Int,
-        textFingerprint: String,
-        richTextFingerprint: String = "plain",
-        width: Int,
-        height: Int,
-        fontName: String,
-        fontSize: Int,
-        lineSpacing: Int,
-        alignment: Int,
-        typographySignature: String = ReaderTypographySettings.standardReader.cacheSignature,
-        showsChapterTitle: Bool,
-        firstPageReservedHeight: Int
-    ) {
-        self.bookID = bookID
-        self.chapterID = chapterID
-        self.chapterIndex = chapterIndex
-        self.textFingerprint = textFingerprint
-        self.richTextFingerprint = richTextFingerprint
-        self.width = width
-        self.height = height
-        self.fontName = fontName
-        self.fontSize = fontSize
-        self.lineSpacing = lineSpacing
-        self.alignment = alignment
-        self.typographySignature = typographySignature
-        self.showsChapterTitle = showsChapterTitle
-        self.firstPageReservedHeight = firstPageReservedHeight
-    }
-
-    var cacheKey: String {
-        [
-            bookID,
-            chapterID,
-            String(chapterIndex),
-            textFingerprint,
-            richTextFingerprint,
-            "\(width)x\(height)",
-            fontName,
-            String(fontSize),
-            String(lineSpacing),
-            String(alignment),
-            typographySignature,
-            showsChapterTitle ? "title" : "notitle",
-            String(firstPageReservedHeight),
-            "dtcoretext-layout-v1"
-        ].joined(separator: "|")
     }
 }
 

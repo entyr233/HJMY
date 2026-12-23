@@ -4,7 +4,7 @@
 //
 //  PR-6：漫画离线下载。与阅读预加载分离的独立任务：
 //  - 按章跟踪每页状态（待定/完成/失败），中断后重进只补缺页；
-//  - 取消粒度到章/书；失败页可单独重试；
+//  - 取消粒度到章；失败页可单独重试；
 //  - 完成度以磁盘有效字节复检为准，全部通过才算“已缓存完成”；
 //  - 章节完成后执行容量裁剪（保护正在读的书）。
 //
@@ -369,25 +369,6 @@ actor ComicOfflineManager {
         }
     }
 
-    /// 取消整书下载状态（不删已缓存数据，删数据用 removeBook）。
-    func cancelBook(bookID: String) {
-        let prefix = "\(bookID)#"
-        for (key, worker) in workerTasks where key.hasPrefix(prefix) {
-            activeGenerations.removeValue(forKey: key)
-            worker.task.cancel()
-            runningTasks.remove(key)
-            if var task = tasks[key] {
-                task.isRunning = false
-                for (idx, state) in task.pages {
-                    if state != .done {
-                        task.pages[idx] = .pending
-                    }
-                }
-                tasks[key] = task
-            }
-        }
-    }
-
     /// 重试失败页（显式触发）。
     func retryFailed(
         manifest: ComicChapterManifest,
@@ -409,13 +390,6 @@ actor ComicOfflineManager {
 
     func isRunning(bookID: String, chapterIndex: Int) -> Bool {
         tasks[Self.taskKey(bookID: bookID, chapterIndex: chapterIndex)]?.isRunning ?? false
-    }
-
-    /// Diagnostic snapshot, also used to synchronize shared-caller cancellation tests.
-    func waiterCount(bookID: String, chapterIndex: Int) -> Int {
-        let key = Self.taskKey(bookID: bookID, chapterIndex: chapterIndex)
-        guard let generation = activeGenerations[key] else { return 0 }
-        return workerWaiters[generation]?.count ?? 0
     }
 
     /// 完整性复检：每页磁盘字节有效才算数（“已缓存完成”的唯一依据）。

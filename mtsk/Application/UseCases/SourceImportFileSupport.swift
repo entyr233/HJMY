@@ -2,10 +2,22 @@ import Foundation
 import UniformTypeIdentifiers
 
 enum SourceImportFileTypes {
-    /// Keep both source pickers consistent. Data/text remain available for legacy source formats.
+    /// 香色书源包（与导出侧、Info.plist 的 `xsreader.config.xbs` 是同一个类型标识）。
+    static let xbs = SourceExportBuilder.xbsType
+
+    /// 书源管理的文件选择器。Data/text remain available for legacy source formats.
     static var contentTypes: [UTType] {
-        var types: [UTType] = [.json, .javaScript, .plainText, .data]
-        if let xbs = UTType(filenameExtension: "xbs") { types.append(xbs) }
+        [.json, .javaScript, .plainText, .data, xbs]
+    }
+
+    /// 书架右上角「导入书籍或书源」：本地书格式 + 书源格式（JSON / Legado 单文件 JS / 香色 XBS）。
+    /// 保留 `.data`：微信、QQ、网盘转存来的 `.xbs` 常拿不到声明的类型，只列具体类型会被置灰选不了；
+    /// 选中后统一交给 `ExternalFileImportKind` 按扩展名分流，不支持的格式会提示。
+    static var bookOrSourceContentTypes: [UTType] {
+        var types = LocalBook.importTypes
+        for type in contentTypes where !types.contains(type) {
+            types.append(type)
+        }
         return types
     }
 }
@@ -95,6 +107,117 @@ enum ExternalFileImportKind: Equatable, Sendable {
             }
             self = .voicePack
         default: return nil
+        }
+    }
+}
+
+/// 外部文件导入队列：集中管理「下一个处理哪个文件、哪些书源要并成一批」以及出队本身。
+/// 调用方不再自己 removeFirst，避免同一文件被重复出队（多选两个 xbs 时曾因此在空队列上 removeFirst 闪退）。
+struct ExternalFileImportQueue {
+    struct Entry: Equatable, Sendable {
+        let url: URL
+        let didAccess: Bool
+    }
+
+    enum Step {
+        /// 分类结果为空：不支持的格式。
+        case unsupported(Entry)
+        /// 单个非书源文件。
+        case single(Entry, ExternalFileImportKind)
+        /// 队首书源加上紧随其后的其它书源文件（至少 1 个）；非书源文件按原顺序留在队列里。
+        case sourceBatch([Entry])
+
+        fileprivate var consumedEntries: [Entry] {
+            switch self {
+            case .unsupported(let entry), .single(let entry, _):
+                return [entry]
+            case .sourceBatch(let batch):
+                return batch
+            }
+        }
+    }
+
+    private(set) var entries: [Entry]
+
+    init(_ entries: [Entry] = []) {
+        self.entries = entries
+    }
+
+    var isEmpty: Bool { entries.isEmpty }
+    var count: Int { entries.count }
+
+    func contains(_ url: URL) -> Bool {
+        entries.contains { $0.url == url }
+    }
+
+    mutating func append(url: URL, didAccess: Bool) {
+        entries.append(Entry(url: url, didAccess: didAccess))
+    }
+
+    /// 根据队列当前内容规划下一个待处理步骤，每个文件只分类一次。
+    /// 纯读取、不改队列：异步分类期间不会占用队列的独占访问，分类期间新追加的文件也不受影响。
+    func planNext(
+        classify: (Entry) async -> ExternalFileImportKind?
+    ) async -> Step? {
+        guard let first = entries.first else { return nil }
+        guard let kind = await classify(first) else { return .unsupported(first) }
+        guard kind == .source else { return .single(first, kind) }
+
+        var batch = [first]
+        for queued in entries.dropFirst() {
+            if await classify(queued) == .source {
+                batch.append(queued)
+            }
+        }
+        return .sourceBatch(batch)
+    }
+
+    /// 同步提交 `planNext` 的结果：移除已处理的文件，期间新追加的文件保留在原位置。
+    mutating func commit(_ step: Step) {
+        let consumed = step.consumedEntries
+        entries.removeAll { consumed.contains($0) }
+    }
+}
+
+/// 外部文件队列与书源导入预览之间的暂停 / 续接规则。
+/// 书源预览未确认 / 取消前（已弹出预览、正在解析或写库、外部预览待弹出）不得继续出队，
+/// 否则预览期间后入队的文件会被提前 `commit` 出去，随后被 `runImportPreview` 拒绝而丢失。
+enum ExternalSourceImportPreviewGate {
+    static func isBusy(hasPreview: Bool, isImporting: Bool, isExternalPreviewPending: Bool) -> Bool {
+        hasPreview || isImporting || isExternalPreviewPending
+    }
+
+    /// 预览成功打开（返回 true）后，本轮队列循环应停止并保留剩余条目，等待确认 / 取消后重新驱动。
+    static func shouldPauseQueue(afterPreviewOpened opened: Bool?) -> Bool {
+        opened == true
+    }
+
+    /// 预览 / 写入状态发布变化、队列仍有待处理项且导入通道空闲时，可以尝试续接队列。
+    static func shouldAttemptResume(hasPendingFiles: Bool, hasPreview: Bool, isImporting: Bool) -> Bool {
+        hasPendingFiles && !hasPreview && !isImporting
+    }
+
+    /// 当前是否可以继续规划下一批出队；书源预览占用导入通道期间只保留队列，不出队、不提交。
+    static func canDequeueNext(
+        hasPendingFiles: Bool,
+        hasPreview: Bool,
+        isImporting: Bool,
+        isExternalPreviewPending: Bool
+    ) -> Bool {
+        hasPendingFiles && !isBusy(
+            hasPreview: hasPreview,
+            isImporting: isImporting,
+            isExternalPreviewPending: isExternalPreviewPending
+        )
+    }
+
+    /// 把续接推迟到 `@Published` willSet 落值后的下一个主线程任务；
+    /// 任务进入时由调用方重新读取属性并检查全部门槛（发布回调里的值可能早于属性更新）。
+    @MainActor
+    static func scheduleResume(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        Task { @MainActor in
+            await Task.yield()
+            await operation()
         }
     }
 }

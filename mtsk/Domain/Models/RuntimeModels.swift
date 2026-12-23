@@ -1161,14 +1161,21 @@ struct SourceImportPreview: Hashable, Sendable {
             }
         }
 
-        let id: String
+        var id: String
         let alias: String
         let sourceName: String
         let sourceUrl: String
         let status: Status
         var inputAlias: String? = nil
         var format: SourceFormat = .legado
-        var selectionAlias: String { inputAlias ?? alias }
+        /// 多文件合并预览时该条目来自第几份文件（与待确认 payload 下标一致）及其来源文件名；单文件预览均为 nil。
+        var payloadIndex: Int? = nil
+        var sourceFileName: String? = nil
+        var selectionAlias: String {
+            let raw = inputAlias ?? alias
+            guard let index = payloadIndex else { return raw }
+            return "\(index)\(SourceImportPreview.batchSelectionSeparator)\(raw)"
+        }
     }
 
     /// 解析时被跳过、不会出现在列表里的书源，以及原因（例如 Release 构建不收 http 地址）。
@@ -1209,6 +1216,43 @@ struct SourceImportPreview: Hashable, Sendable {
 
     var unchangedCount: Int {
         items.filter { $0.status == .unchanged }.count
+    }
+}
+
+extension SourceImportPreview {
+    /// 多文件合并预览里「文件序号 + 文件内 alias」组合选中键的分隔符（单元分隔符，不会出现在 alias 里）。
+    static let batchSelectionSeparator: Character = "\u{1F}"
+
+    /// 多份书源文件的预览合并成一个批量预览：条目 id 与 `selectionAlias` 按文件序号加作用域，不同文件的同名 alias 可独立勾选。
+    static func merged(_ previews: [(preview: SourceImportPreview, fileName: String?)]) -> SourceImportPreview {
+        var items: [Item] = [], skipped: [Skipped] = []
+        for (index, entry) in previews.enumerated() {
+            items += entry.preview.items.map { original in
+                var item = original
+                item.id = "\(index)|\(original.id)"; item.payloadIndex = index; item.sourceFileName = entry.fileName
+                return item
+            }
+            skipped += entry.preview.skipped
+        }
+        return SourceImportPreview(items: items, skipped: skipped)
+    }
+
+    /// 把勾选的组合键拆回「文件序号 → 文件内 alias 集合」；不带作用域的键（单文件预览）归到第 0 份。
+    static func splitBatchSelection(_ selectedKeys: Set<String>) -> [Int: Set<String>] {
+        var grouped: [Int: Set<String>] = [:]
+        for key in selectedKeys {
+            let parts = key.split(separator: batchSelectionSeparator, maxSplits: 1, omittingEmptySubsequences: false)
+            if parts.count == 2, let index = Int(parts[0]) { grouped[index, default: []].insert(String(parts[1])) }
+            else { grouped[0, default: []].insert(key) }
+        }
+        return grouped
+    }
+}
+
+extension SourceImportReport {
+    func merging(_ other: SourceImportReport) -> SourceImportReport {
+        .init(importedCount: importedCount + other.importedCount, updatedCount: updatedCount + other.updatedCount,
+              failedCount: failedCount + other.failedCount, reports: reports + other.reports)
     }
 }
 

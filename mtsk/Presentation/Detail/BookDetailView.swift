@@ -334,7 +334,7 @@ struct BookDetailView: View {
                         startReading()
                     }
                 }
-                Button("换一个书源") { sourceSwitchPresentation = SourceSwitchPresentation() }
+                Button("换一个书源") { openSourceSwitchPage() }
                 Button("取消", role: .cancel) {}
             } else {
                 Button("知道了", role: .cancel) {}
@@ -402,6 +402,7 @@ struct BookDetailView: View {
                     .id(presentation.id)
             }
         }
+        .onDisappear { cancelInlineEditing() }
         .pageLifecycleLog("BookDetailView") {
             "bookID=\(viewModel.bookID) loading=\(viewModel.isLoading) hasDetail=\(viewModel.detail != nil)"
         }
@@ -526,8 +527,13 @@ struct BookDetailView: View {
                         .appFont(size: 32, weight: .heavy)
                         .foregroundStyle(YelanStyle.heroText)
                         .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.7)
+                        .modifier(AppTitleSafeRange(
+                            text: detail.displayTitle,
+                            designSize: 32,
+                            weight: .heavy,
+                            preferredLines: appearance.titlePreferredLines,
+                            scaleFloor: appearance.titleScaleFloor
+                        ))
                         .shadow(color: .black.opacity(0.62), radius: 26, x: 0, y: 2)
                         .accessibilityIdentifier("detail.yelan.title")
                         .modifier(titleAction(size: 32, weight: .heavy, color: YelanStyle.heroText, alignment: .center))
@@ -561,7 +567,7 @@ struct BookDetailView: View {
         return Group {
             if viewModel.isInBookshelf {
                 Button {
-                    showsCoverPicker = true
+                    openCoverPicker()
                 } label: {
                     image.contentShape(Rectangle())
                 }
@@ -711,8 +717,14 @@ struct BookDetailView: View {
                 .dengxiaTitle(size: 28, bold: true)
                 .foregroundStyle(InkPaper.ink)
                 .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .minimumScaleFactor(0.7)
+                .modifier(AppTitleSafeRange(
+                    text: detail.displayTitle,
+                    designSize: 28,
+                    weight: .semibold,
+                    kern: 2,
+                    preferredLines: appearance.titlePreferredLines,
+                    scaleFloor: appearance.titleScaleFloor
+                ))
                 .modifier(titleAction(size: 28, weight: .semibold, color: InkPaper.ink, alignment: .center, serif: true))
                 .padding(.top, 26)
             authorNameView(
@@ -775,19 +787,16 @@ struct BookDetailView: View {
         Menu {
             Section("书源阅读模式") {
                 ForEach(BookReadingModeOverride.allCases) { mode in
-                    Button {
+                    Toggle(isOn: .radio(isOn: viewModel.readingModeOverride == mode) {
+                        guard viewModel.readingModeOverride != mode else { return }
                         Task {
                             await viewModel.setReadingModeOverride(mode)
                             bookshelfNotice = mode == .auto
                                 ? String(localized: "当前书源已恢复自动识别")
                                 : String(localized: "当前书源已切换为\(mode.title)模式")
                         }
-                    } label: {
-                        if viewModel.readingModeOverride == mode {
-                            Label(mode.title, systemImage: "checkmark")
-                        } else {
-                            Text(mode.title)
-                        }
+                    }) {
+                        Text(mode.title)
                     }
                     .accessibilityIdentifier("detail.readingMode.\(mode.rawValue)")
                 }
@@ -833,8 +842,15 @@ struct BookDetailView: View {
                 Text(detail.displayTitle)
                     .modifier(DetailTitleFont(dengxia: appearance.usesDengxiaTitleStyle))
                     .foregroundStyle(InkPaper.ink)
-                    .lineLimit(3)
-                    .minimumScaleFactor(0.75)
+                    .modifier(AppTitleSafeRange(
+                        text: detail.displayTitle,
+                        designSize: appearance.usesDengxiaTitleStyle ? 25 : 28,
+                        weight: appearance.usesDengxiaTitleStyle ? .semibold : .bold,
+                        serif: !appearance.usesDengxiaTitleStyle,
+                        scalesWithDynamicType: appearance.usesDengxiaTitleStyle,
+                        preferredLines: appearance.titlePreferredLines,
+                        scaleFloor: appearance.titleScaleFloor
+                    ))
                     .modifier(titleAction(size: appearance.usesDengxiaTitleStyle ? 25 : 28, weight: .bold, color: InkPaper.ink, serif: true))
                 authorNameView(
                     displayText: displayAuthorText(for: detail),
@@ -922,14 +938,14 @@ struct BookDetailView: View {
         @ViewBuilder label: @escaping () -> Label
     ) -> some View {
         if let chapterListViewModel = viewModel.chapterListViewModel,
-           viewModel.supportsTextReader || viewModel.supportsAudioPlayer {
+           viewModel.supportsTextReader || viewModel.supportsAudioPlayer || viewModel.supportsComicReader {
             catalogLink(chapterListViewModel, cornerRadius: 12) {
                 label()
             }
             .disabled(waitingForPDFCatalog)
             .accessibilityLabel("目录")
             .accessibilityIdentifier("detail.hero.catalog.button")
-        } else if viewModel.detail != nil, viewModel.supportsComicReader || viewModel.supportsVideoReader {
+        } else if viewModel.detail != nil, viewModel.supportsVideoReader {
             mediaCatalogButton(.inkButton, cornerRadius: 12) {
                 label()
             }
@@ -1001,7 +1017,7 @@ struct BookDetailView: View {
     private func inkSourceRow(detail: BookDetailModel) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                sourceSwitchPresentation = SourceSwitchPresentation()
+                openSourceSwitchPage()
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "globe.asia.australia")
@@ -1088,6 +1104,7 @@ struct BookDetailView: View {
         _ source: MediaCatalogSource, cornerRadius: CGFloat, @ViewBuilder label: () -> Label
     ) -> some View {
         Button {
+            cancelInlineEditing()
             if AppZoomTransition.isSupported {
                 mediaCatalogPresentation = source
             } else {
@@ -1174,7 +1191,7 @@ struct BookDetailView: View {
         if waitingForPDFCatalog {
             inkCard(title: "目录") { pdfCatalogStatus }
         } else if let list = viewModel.chapterListViewModel,
-           viewModel.supportsTextReader || viewModel.supportsAudioPlayer {
+           viewModel.supportsTextReader || viewModel.supportsAudioPlayer || viewModel.supportsComicReader {
             catalogLink(list, cornerRadius: 22) {
                 InkDetailCatalogCard(list: list, progress: viewModel.currentProgress,
                                      latestTitle: detail.lastChapterTitle,
@@ -1294,7 +1311,13 @@ struct BookDetailView: View {
                 Text(detail.displayTitle)
                     .appFont(size: 18, weight: .semibold)
                     .foregroundStyle(.primary)
-                    .lineLimit(2)
+                    .modifier(AppTitleSafeRange(
+                        text: detail.displayTitle,
+                        designSize: 18,
+                        weight: .semibold,
+                        preferredLines: appearance.titlePreferredLines,
+                        scaleFloor: appearance.titleScaleFloor
+                    ))
                     .modifier(titleAction(size: 18, weight: .semibold, color: .primary))
                 authorNameView(
                     displayText: displayAuthorText(for: detail),
@@ -1377,7 +1400,7 @@ struct BookDetailView: View {
                 }
             } else {
                 Button {
-                    sourceSwitchPresentation = SourceSwitchPresentation()
+                    openSourceSwitchPage()
                 } label: {
                     detailNavigationRow(
                         title: "切换书源",
@@ -1440,7 +1463,7 @@ struct BookDetailView: View {
                     .appFont(size: 15)
                     .foregroundStyle(.secondary)
             }
-            if viewModel.supportsTextReader || viewModel.supportsAudioPlayer {
+            if viewModel.supportsTextReader || viewModel.supportsAudioPlayer || viewModel.supportsComicReader {
                 if let chapterListViewModel = viewModel.chapterListViewModel, !waitingForPDFCatalog {
                     catalogLink(chapterListViewModel, cornerRadius: BookDetailAppearanceKind.active.usesInkLayout ? 14 : 10) {
                         detailNavigationRow(
@@ -1455,7 +1478,7 @@ struct BookDetailView: View {
                         .appFont(size: 15)
                         .foregroundStyle(.secondary)
                 }
-            } else if viewModel.supportsComicReader || viewModel.supportsVideoReader {
+            } else if viewModel.supportsVideoReader {
                 let rowRadius: CGFloat = BookDetailAppearanceKind.active.usesInkLayout ? 14 : 10
                 mediaCatalogButton(.classicRow, cornerRadius: rowRadius) {
                     detailNavigationRow(
@@ -1542,7 +1565,21 @@ struct BookDetailView: View {
 
     private func openCoverPicker() {
         guard viewModel.isInBookshelf else { return }
+        cancelInlineEditing()
         showsCoverPicker = true
+    }
+
+    private func openSourceSwitchPage() {
+        cancelInlineEditing()
+        sourceSwitchPresentation = SourceSwitchPresentation()
+    }
+
+    /// 进入其他页面或离开本页前，取消未保存的内联编辑（书名/简介）并收起编辑窗口，避免回来仍停在编辑态。
+    private func cancelInlineEditing() {
+        guard let field = editingField else { return }
+        editingField = nil
+        editorScroll.end(field)
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     /// 加入 / 移出书架（经典与新版底栏共用）。
@@ -1598,6 +1635,7 @@ struct BookDetailView: View {
 
     private func openReviews() {
         if reviewContext != nil {
+            cancelInlineEditing()
             isReviewSheetPresented = true
             return
         }
@@ -1720,6 +1758,7 @@ struct BookDetailView: View {
     }
 
     private func beginReading(at chapter: ChapterItem?, assignReader: @escaping (ActiveReader) -> Void) {
+        cancelInlineEditing()
         if let localBook = viewModel.localBook {
             onOpenLocalReader?(localBook, chapter)
             return
@@ -1868,6 +1907,7 @@ struct BookDetailView: View {
 
     private func openAuthorSearch(_ author: String) {
         guard activeAuthorSearch == nil, activeReader == nil, sourceSwitchPresentation == nil else { return }
+        cancelInlineEditing()
         activeAuthorSearch = AuthorSearchPresentation(author: author)
     }
 
@@ -1908,6 +1948,7 @@ struct BookDetailView: View {
     }
 
     private func presentAuthLoginForDetail(reason: String) {
+        cancelInlineEditing()
         SourceAuthRecoveryLauncher.requestLoginAndResume(
             sourceID: viewModel.currentSourceID,
             reason: reason,
