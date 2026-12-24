@@ -114,24 +114,69 @@ final class ICloudBackupStore: ObservableObject {
                   url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL,
                   url.pathExtension == ICloudBackupPackage.fileExtension else { return nil }
             let directoryUploaded = item.value(forAttribute: NSMetadataUbiquitousItemIsUploadedKey) as? Bool ?? false
+            let uploadError = (item.value(forAttribute: NSMetadataUbiquitousItemUploadingErrorKey) as? Error)?.localizedDescription
             directoryUploads[url.lastPathComponent] = directoryUploaded
             return ICloudBackupRecord(
                 url: url,
                 modifiedAt: item.value(forAttribute: NSMetadataItemFSContentChangeDateKey) as? Date ?? .distantPast,
-                isUploaded: directoryUploaded && previous[url.lastPathComponent] == true,
-                uploadError: (item.value(forAttribute: NSMetadataUbiquitousItemUploadingErrorKey) as? Error)?.localizedDescription
+                isUploaded: uploadError == nil && previous[url.lastPathComponent] == true,
+                uploadError: uploadError
             )
         }.sorted { $0.modifiedAt > $1.modifiedAt }
         isSearching = false
         refreshUploadStates()
     }
 
-    nonisolated static func isUploadComplete(directoryUploaded: Bool, packageName: String, uploadedFiles: Set<String>) -> Bool {
-        directoryUploaded && ICloudBackupPackage.uploadPayloadNames(packageName: packageName).allSatisfy(uploadedFiles.contains)
+    nonisolated static func isUploadComplete(
+        directoryUploaded: Bool,
+        directoryIsRemotePlaceholder: Bool = false,
+        packageName: String,
+        uploadedFiles: Set<String>,
+        inspectedLocalFileCount: Int? = nil,
+        uploadError: String? = nil
+    ) -> Bool {
+        guard uploadError == nil else { return false }
+        let required = ICloudBackupPackage.uploadPayloadNames(packageName: packageName)
+        if required.allSatisfy(uploadedFiles.contains) {
+            return true
+        }
+        // 跨设备尚未拉取目录内容时，本机还没有载荷文件或占位项；此时目录本身已被 iCloud 确认即视为云端已上传。
+        if inspectedLocalFileCount == 0, directoryUploaded || directoryIsRemotePlaceholder {
+            return true
+        }
+        return false
     }
 
-    /// A directory may be uploaded before its payloads. Check each fixed payload
-    /// off the main actor; unknown metadata remains pending, never successful.
+    private nonisolated static func inspectPayloadFile(
+        named name: String,
+        in packageURL: URL
+    ) -> (foundOnDisk: Bool, isUploaded: Bool, uploadError: String?) {
+        let directURL = URL(fileURLWithPath: packageURL.appendingPathComponent(name).path)
+        let placeholderURL = URL(fileURLWithPath: packageURL.appendingPathComponent(".\(name).icloud").path)
+        let targetURL: URL
+        if FileManager.default.fileExists(atPath: directURL.path) {
+            targetURL = directURL
+        } else if FileManager.default.fileExists(atPath: placeholderURL.path) {
+            targetURL = placeholderURL
+        } else {
+            return (false, false, nil)
+        }
+        let keys: Set<URLResourceKey> = [
+            .ubiquitousItemIsUploadedKey,
+            .ubiquitousItemDownloadingStatusKey,
+            .ubiquitousItemUploadingErrorKey
+        ]
+        let values = try? targetURL.resourceValues(forKeys: keys)
+        let uploadError = values?.ubiquitousItemUploadingError?.localizedDescription
+        let isUploaded = uploadError == nil && (
+            values?.ubiquitousItemIsUploaded == true
+                || values?.ubiquitousItemDownloadingStatus == .notDownloaded
+        )
+        return (true, isUploaded, uploadError)
+    }
+
+    /// Plain iCloud directories may leave `NSMetadataUbiquitousItemIsUploadedKey` unset even after
+    /// all payloads upload. Inspect each fixed payload (and live directory values) off the main actor.
     private func refreshUploadStates() {
         uploadRefreshTask?.cancel()
         let candidates = records
@@ -140,20 +185,44 @@ final class ICloudBackupStore: ObservableObject {
         guard !candidates.isEmpty, let expectedAccount = accountID else { uploadRefreshTask = nil; return }
         uploadRefreshTask = Task { [weak self] in
             let work = Task.detached(priority: .utility) { () -> [ICloudBackupRecord]? in
+                let dirKeys: Set<URLResourceKey> = [
+                    .ubiquitousItemIsUploadedKey,
+                    .ubiquitousItemDownloadingStatusKey,
+                    .ubiquitousItemUploadingErrorKey
+                ]
                 var updated: [ICloudBackupRecord] = []
                 for record in candidates {
+                    guard !Task.isCancelled else { return nil }
+                    let dirURL = URL(fileURLWithPath: record.url.path)
+                    let dirValues = try? dirURL.resourceValues(forKeys: dirKeys)
+                    let directoryUploaded = directoryStates[record.id] == true
+                        || dirValues?.ubiquitousItemIsUploaded == true
+                    let directoryIsRemotePlaceholder = dirValues?.ubiquitousItemDownloadingStatus == .notDownloaded
+                    var uploadError = record.uploadError ?? dirValues?.ubiquitousItemUploadingError?.localizedDescription
                     var uploaded: Set<String> = []
-                    let uploadError = record.uploadError
+                    var inspectedCount = 0
                     for name in ICloudBackupPackage.uploadPayloadNames(packageName: record.id) {
                         guard !Task.isCancelled else { return nil }
-                        let url = URL(fileURLWithPath: record.url.appendingPathComponent(name).path)
-                        if (try? url.resourceValues(forKeys: [.ubiquitousItemIsUploadedKey]))?.ubiquitousItemIsUploaded == true {
-                            uploaded.insert(name)
+                        let state = Self.inspectPayloadFile(named: name, in: record.url)
+                        if state.foundOnDisk { inspectedCount += 1 }
+                        if state.isUploaded { uploaded.insert(name) }
+                        if uploadError == nil, let payloadError = state.uploadError {
+                            uploadError = payloadError
                         }
                     }
-                    updated.append(ICloudBackupRecord(url: record.url, modifiedAt: record.modifiedAt,
-                        isUploaded: Self.isUploadComplete(directoryUploaded: directoryStates[record.id] == true,
-                            packageName: record.id, uploadedFiles: uploaded), uploadError: uploadError))
+                    updated.append(ICloudBackupRecord(
+                        url: record.url,
+                        modifiedAt: record.modifiedAt,
+                        isUploaded: Self.isUploadComplete(
+                            directoryUploaded: directoryUploaded,
+                            directoryIsRemotePlaceholder: directoryIsRemotePlaceholder,
+                            packageName: record.id,
+                            uploadedFiles: uploaded,
+                            inspectedLocalFileCount: inspectedCount,
+                            uploadError: uploadError
+                        ),
+                        uploadError: uploadError
+                    ))
                 }
                 return updated
             }
@@ -184,6 +253,7 @@ final class ICloudBackupStore: ObservableObject {
         }
         try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
         guard accountProvider() == account else { throw ICloudBackupError.accountChanged }
+        collectResults()
     }
 
     func localCopy(of record: ICloudBackupRecord, to parent: URL) async throws -> URL {
