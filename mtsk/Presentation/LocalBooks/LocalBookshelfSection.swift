@@ -397,13 +397,8 @@ struct LocalBookshelfSection: View {
 
     /// 本地书封文字区：与在线书共用书封自定义配置和自适应缩放规则。
     private func localCoverPresentation(_ book: LocalBook, preset: AppBookCoverPreset) -> ShelfRowPresentation {
-        let appearance = ShelfCoverAppearanceKind.active
-        let referenceWidth = BookshelfCoverGridLayout.resolve(
-            viewportWidth: viewportWidth, appearance: appearance,
-            isAccessibilitySize: rowTypeSize.isAccessibilitySize, booksPerRow: 3
-        ).itemWidth
-        return ShelfCoverTextMetrics.presentation(
-            itemWidth: preset.width, referenceWidth: referenceWidth, size: rowTypeSize,
+        ShelfCoverTextMetrics.presentation(
+            viewportWidth: viewportWidth, appearance: .active, itemWidth: preset.width, size: rowTypeSize,
             configuration: coverCustomization.configuration,
             values: ShelfCustomRowValues(local: book)
         )

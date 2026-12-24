@@ -156,7 +156,7 @@ struct SearchBookCoversUseCase: Sendable {
 
     static func defaultIncludeDifferentAuthor(author: String?, sourceType: String?) -> Bool {
         if isUnknownAuthor(author) { return true }
-        return sourceType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "audio"
+        return BookSourceKind(stringValue: sourceType) == .audio
     }
 
     static func coverDeduplicationKey(sourceID: String, strippedURL: String) -> String {

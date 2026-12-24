@@ -1473,6 +1473,14 @@ final class BookDetailViewModel: ObservableObject {
                   self.currentStoredReadingModeOverride() == expectedMode else {
                 return
             }
+            // 目录脚本声明的类型可能只记在目录/重定向后的详情地址上：补挂到书籍自己的详情地址，
+            // 加入书架后书架行按详情地址查也能认出漫画/听书/视频。
+            if let detail = self.detail {
+                self.runtimeKindStore.aliasScriptDeclaredType(
+                    sourceID: sourceID,
+                    urls: [detail.chapterListUrl, detail.url, self.item.detailUrl, self.item.url]
+                )
+            }
             if resolved != self.currentSourceType {
                 self.currentSourceType = resolved
                 if let detail = self.detail {

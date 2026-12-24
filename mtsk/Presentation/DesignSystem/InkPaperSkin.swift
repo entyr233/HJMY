@@ -475,7 +475,10 @@ struct InkDrawerPushEffect: ViewModifier {
                 .overlay(Color.black.opacity(0.12 * progress).allowsHitTesting(false))
                 .clipShape(RoundedRectangle(cornerRadius: 30 * progress, style: .continuous))
                 .shadow(color: .black.opacity(0.28 * progress), radius: 28, x: -6, y: 0)
-                .scaleEffect(scale, anchor: .leading)
+                // 以左上角为锚点：左缘贴住抽屉边，顶缘原地不动，只有右缘和下缘向内收。
+                // 不能用 `.leading`（左中）：纵向以页面中线缩放，抽屉拉开途中整页会向下沉一段
+                // （灯下主题页面透明、山水底固定，下沉最明显）。
+                .scaleEffect(scale, anchor: .topLeading)
         } else {
             content
         }

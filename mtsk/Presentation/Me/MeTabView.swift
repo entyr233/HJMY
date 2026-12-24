@@ -1291,8 +1291,7 @@ private struct AppearanceSettingsSection: View {
     var openExtraRoute: ((MeExtraRoute) -> Void)? = nil
     @AppStorage(AppAppearanceMode.defaultsKey) private var appAppearanceRaw = AppAppearanceMode.system.rawValue
     @AppStorage(HomeDockSettings.modeKey) private var homeDockModeRaw = HomeDockSettings.defaultMode.rawValue
-    @AppStorage(HomeDockLayout.orderKey) private var dockOrderRaw = HomeDockLayout.defaultOrderRaw
-    @AppStorage(HomeDockLayout.displayModeKey) private var dockDisplayModeRaw = HomeDockDisplayMode.iconAndText.rawValue
+    @AppStorage(HomeDockConfiguration.dockConfigStorageKey) private var dockConfigRaw = ""
     @State private var isSwitching = false
     @State private var switchTask: Task<Void, Never>?
     @State private var applyError: String?
@@ -1311,13 +1310,6 @@ private struct AppearanceSettingsSection: View {
     }
 
     private var currentTitle: String { store.theme.title }
-
-    /// 设置页入口右侧摘要，例如「5 个 · 图标 + 文字」。
-    private var dockSummaryText: String {
-        let count = HomeDockLayout.decode(dockOrderRaw).count
-        let mode = HomeDockDisplayMode(rawValue: dockDisplayModeRaw) ?? .iconAndText
-        return "\(count) 个 · \(mode.title)"
-    }
 
     private var brokenThemes: [ThemeLibrary.Entry] { store.installed.filter { !$0.isUsable } }
 
@@ -1424,9 +1416,9 @@ private struct AppearanceSettingsSection: View {
                 HomeDockSettingsView()
             } label: {
                 HStack {
-                    Text("悬浮导航栏按键")
+                    Text("悬浮导航栏设置")
                     Spacer(minLength: 8)
-                    Text(dockSummaryText)
+                    Text("\(HomeDockConfiguration.decoded(from: dockConfigRaw).visibleCount) 个")
                         .foregroundStyle(.secondary)
                 }
             }
