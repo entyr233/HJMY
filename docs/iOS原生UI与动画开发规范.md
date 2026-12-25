@@ -6,7 +6,7 @@
 
 优先使用 iOS 系统交互和项目对系统能力的已有封装。先检查最低支持版本、控件语义、返回路径与主题差异。已有封装满足要求时直接调用，缺少可复用的参数时就地扩展。只有具体交互无法表达时才编写定制视图或转场。不要为视觉统一而把各主题改成相同布局。
 
-工程的主应用最低系统版本为 iOS 15。新 API 的可用性分支集中放在公共组件中，低版本保留相同操作和状态反馈。新增 SDK 依赖时同时核查工程配置与 Windows 自签工具链。本文以仓库现有实现为依据，不承诺各系统运行结果。
+工程的主应用最低系统版本为 iOS 15。新 API 的可用性分支集中放在公共组件中，低版本保留相同操作和状态反馈。新增 SDK 依赖时同时核查工程配置与构建工具链。本文以仓库现有实现为依据，不承诺各系统运行结果。
 
 | 场景 | 首选方案 | 保留定制的条件 |
 | --- | --- | --- |
@@ -20,7 +20,7 @@
 
 ## 2. 玻璃与可读性
 
-[AppGlass](../mtsk/Presentation/DesignSystem/AppGlass.swift) 提供 `appGlass(in:tint:fallback:interactive:)` 和 `AppGlassGroup`。当前实现通过版本判断在 iOS 26 及以上调用系统玻璃，较低版本使用传入的底色或系统材质。P0 扫描发现直接调用 `.appGlass(` 的文件包括 [BookDetailActionLayouts](../mtsk/Presentation/Detail/BookDetailActionLayouts.swift)、[DiscoverSourcePickerView](../mtsk/Presentation/Discover/DiscoverSourcePickerView.swift)、[LocalComicReaderView](../mtsk/Presentation/LocalBooks/LocalComicReaderView.swift) 和 [ReaderReturnToSpeechCapsule](../mtsk/Presentation/Reader/ReaderReturnToSpeechCapsule.swift)。直接命中数不能代表全部系统材质用量。
+[AppGlass](../mtsk/Presentation/DesignSystem/AppGlass.swift) 提供 `appGlass(in:tint:fallback:interactive:)` 和 `AppGlassGroup`。当前实现通过版本判断在 iOS 26 及以上调用系统玻璃，较低版本使用传入的底色或系统材质。P0 扫描发现直接调用 `.appGlass(` 的文件包括 [DiscoverSourcePickerView](../mtsk/Presentation/Discover/DiscoverSourcePickerView.swift)、[LocalComicReaderView](../mtsk/Presentation/LocalBooks/LocalComicReaderView.swift) 和 [ReaderReturnToSpeechCapsule](../mtsk/Presentation/Reader/ReaderReturnToSpeechCapsule.swift)。直接命中数不能代表全部系统材质用量。
 
 - 操作浮层、悬浮按钮、工具条可按主题选用玻璃。系统导航栏已经管理材质时先检查真实效果，避免叠加两层背景。只有可交互元素才启用交互效果。
 - 多个相邻玻璃按钮需要视觉组合时检查 `AppGlassGroup`。形状、点击区域、间距和无障碍名称分别验收。没有按钮的空位不应保留。
@@ -35,15 +35,9 @@
 
 使用 `AppHaptics` 检查应用反馈设置，临界点已反馈的手势在松手时避免重复触发。语音公告、对比度和触控范围复用 [AppAccessibility](../mtsk/Presentation/DesignSystem/AppAccessibility.swift)。交互区以至少 44 × 44 pt 为设计目标，小图标可外扩热区，检查相邻热区不会互相抢占。
 
-### 阅读器的独立策略
+### 阅读器翻页与辅助功能
 
-阅读器翻页由 [ReaderPageTurnPolicy](../mtsk/Presentation/Reader/ReaderPageTurnPolicy.swift) 的 `MotionPolicy` 和 [MTSKReadPageContainer](../mtsk/Presentation/Reader/Engine/MTSKReadPageContainer.swift) 决定。应用其他页面继续遵循系统辅助功能设置。下表为源码策略的验收预期。
-
-| 系统减弱动态效果 | 阅读器跟随系统 | 轻点动画 | 轻点默认行为 | 滑动行为 |
-| --- | --- | --- | --- | --- |
-| 关 | 任意 | 开／关 | 按轻点开关 | 选定的交互转场 |
-| 开 | 开 | 任意 | 无动画 | 保留无动画滑动翻页 |
-| 开 | 关 | 开／关 | 按轻点开关 | 请求选定的交互转场，实机验证系统行为 |
+阅读器的轻点和原生翻页手势由 [MTSKReadPageContainer](../mtsk/Presentation/Reader/Engine/MTSKReadPageContainer.swift) 协调。系统开启减弱动态效果时，容器会关闭原生翻页拖动并接入无动画替代手势。验证时分别检查轻点动画设置、系统开关和实际拖动。以下是需要实测的交互与视觉目标。
 
 显式请求无动画、应用非活动、连续滚动和媒体专用阅读器按各自路径验证。不要把轻点开关扩展为全局禁止拖动。降级后仍需保留单次翻页、回拖取消、跨章、选词和边缘退出能力。
 

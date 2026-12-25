@@ -110,6 +110,7 @@ final class ThemeWorkshopTests: XCTestCase {
         XCTAssertTrue(builtinSwipe.isEmpty)
         XCTAssertEqual(builtinMenu, [.duplicateAndEdit, .toggleFavorite, .sharePackage, .exportJSON])
     }
+
     func testSameIDReinstallPreservesLocalCatalogDismissDirectionAndManifestStaysLocalOnly() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = "ThemeWorkshopReinstall.\(UUID().uuidString)"

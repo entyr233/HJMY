@@ -16,6 +16,7 @@ def main():
         ("模块边界", "tools/check_module_boundaries.py", "--base", args.base),
         ("协作文档", "tools/check_architecture_docs.py"),
         ("主题边界", "tools/check_theme_boundaries.py"),
+        ("成员初始化顺序", "tools/local_static_check.py", "--memberwise-only"),
         ("检查脚本自测", "-m", "unittest", "discover", "-s", "tools/tests"),
     ]
     failures = []

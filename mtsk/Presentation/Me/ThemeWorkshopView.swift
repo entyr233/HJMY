@@ -267,7 +267,9 @@ struct ThemeWorkshopView: View {
                 Button("另存为副本") { save(copy: true) }
                 Button("取消", role: .cancel) {}
             }
-            .appErrorAlert("无法完成操作", message: $errorMessage)
+            .alert("无法完成操作", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: { Text(errorMessage ?? "") }
             .premiumPaywallSheet(feature: $paywall) { _ in save() }
         }
         .interactiveDismissDisabled()

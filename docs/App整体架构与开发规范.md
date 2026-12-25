@@ -15,26 +15,26 @@
 | 下一项做什么，怎样结束、回退和交接 | [全项目模块化重构计划](全项目模块化重构计划.md) |
 | 应验证哪些场景，哪些结论目前不能下 | [测试与回归验证规范](测试与回归验证规范.md) |
 
-主题任务同时读取[主题规范](主题架构与开发规范.md)。主题包开发另读[主题实施计划](主题广场与主题包V2实施计划.md)。本文 P0–P8 指全应用计划，与主题项目的同名阶段独立。文档中的后续工作不授予修改、构建、合并或发布权限。
+P0–P8 是供维护者讨论的分阶段建议。文档中的后续工作不授予修改、构建、合并或发布权限。
 
 ## 2. P0 源码基线
 
-源码统计基线为上游 `main` 的 `559b677`。下表统计目录内全部 `*.swift` 文本行，含空行和注释。它用于定位维护范围，不能推断实际参与编译的文件数、运行性能或测试覆盖率。
+审计基线为 `main` 的 `e3d8f98`。下表统计目录内全部 `*.swift` 文本行，含空行和注释。它用于定位维护范围，不能推断实际参与编译的文件数、运行性能或测试覆盖率。
 
 | 目录 | Swift 文件 | 行数 | 主要职责 |
 | --- | ---: | ---: | --- |
-| [mtsk/App](../mtsk/App) | 23 | 7,923 | 全局装配、导航、调度、系统入口 |
+| [mtsk/App](../mtsk/App) | 23 | 7,865 | 全局装配、导航、调度、系统入口 |
 | [Domain](../mtsk/Domain) | 26 | 7,928 | 数据模型、业务协议、阅读定位 |
-| [Application](../mtsk/Application) | 75 | 34,250 | 用例、会话、状态、协调器、权益 |
+| [Application](../mtsk/Application) | 75 | 33,852 | 用例、会话、状态、协调器、权益 |
 | [Core](../mtsk/Core) | 202 | 97,087 | 书源、解析、朗读、本地出版物、同步等 |
-| [Infrastructure](../mtsk/Infrastructure) | 57 | 17,732 | 网络、持久化、日志、凭据与网页运行环境 |
-| [Presentation](../mtsk/Presentation) | 279 | 107,882 | 页面、操作控件、主题、阅读排版与交互 |
-| [应用入口](../mtsk/mtskApp.swift) | 1 | 198 | 进程启动、偏好迁移、场景生命周期 |
-| 主应用合计 | 663 | 273,000 | 不含下列目录 |
+| [Infrastructure](../mtsk/Infrastructure) | 57 | 17,675 | 网络、持久化、日志、凭据与网页运行环境 |
+| [Presentation](../mtsk/Presentation) | 272 | 105,188 | 页面、操作控件、主题、阅读排版与交互 |
+| [应用入口](../mtsk/mtskApp.swift) | 1 | 197 | 进程启动、偏好迁移、场景生命周期 |
+| 主应用合计 | 656 | 269,792 | 不含下列目录 |
 
-另外，`WidgetShared` 与 `mtskWidgets` 各有 2 个 Swift 文件，`mtskTests` 有 57 个，`mtskUITests` 有 4 个。测试文件数包含辅助文件。第三方依赖和构建产物不计入主应用。
+另外，`WidgetShared` 与 `mtskWidgets` 各有 2 个 Swift 文件，`mtskTests` 有 56 个，`mtskUITests` 有 4 个。测试文件数包含辅助文件。第三方依赖和构建产物不计入主应用。
 
-[工程配置](../mtsk.xcodeproj/project.pbxproj)包含 `mtsk`、`mtskWidgets`、`mtskTests`、`mtskUITests` 四个原生目标。主应用目录采用文件系统同步组。工程引用本地 LibArchiveKit 及 DTCoreText、SwiftSoup、sherpa-onnx 等包。现有业务分层主要由目录和代码约定维持。移动文件前检查目标归属、同步组例外、资源查找和 [Windows 自签构建脚本](../tools/build-selfsigned-ipa.ps1)的源文件发现方式。
+[工程配置](../mtsk.xcodeproj/project.pbxproj)包含 `mtsk`、`mtskWidgets`、`mtskTests`、`mtskUITests` 四个原生目标。主应用目录采用文件系统同步组。工程引用本地 LibArchiveKit 及 DTCoreText、SwiftSoup、sherpa-onnx 等包。现有业务分层主要由目录和代码约定维持。移动文件前检查目标归属、同步组例外、资源查找和各个目标的构建设置。
 
 ## 3. 应用装配与目标依赖方向
 
@@ -67,10 +67,10 @@ App 入口与依赖装配 → 页面、应用用例、具体服务、系统适�
 
 | 已观察到的情况 | 建议处理方式 |
 | --- | --- |
-| [ReaderView](../mtsk/Presentation/Reader/ReaderView.swift) 与 [LocalBookReaderView](../mtsk/Presentation/LocalBooks/LocalBookReaderView.swift) 共享笔记导出文档生成，分别管理系统导出面板 | 按[阅读器方案](阅读器模块化实施方案.md)评估手势与面板，保留各自导航和内容提供方式 |
+| [ReaderView](../mtsk/Presentation/Reader/ReaderView.swift) 6,296 行，[LocalBookReaderView](../mtsk/Presentation/LocalBooks/LocalBookReaderView.swift) 3,814 行，两边均组装笔记导出和手势分派 | 先共享导出文档生成，再评估手势与面板，保留各自导航和内容提供方式 |
 | [ReaderViewModel](../mtsk/Application/ViewModels/ReaderViewModel.swift) 是 [ReaderStore](../mtsk/Application/Stores/ReaderStore.swift) 的类型别名，后者 4,007 行 | 先查看已存在的章节加载、目录和进度协调器，避免再建一层相同状态 |
-| [RootView](../mtsk/App/RootView.swift) 3,553 行，展示层 33 个文件文本出现 `DependencyContainer` | 先收窄叶子控件输入。文本命中只用于排查，不能按命中数强制替换 |
-| [MeViewModel](../mtsk/Application/ViewModels/MeViewModel.swift) 3,042 行，备份代码直接引用展示目录内的偏好和外观类型 | 先明确配置键、验证、迁移与通知归属，再分离数据模型 |
+| [RootView](../mtsk/App/RootView.swift) 3,495 行，展示层 33 个文件文本出现 `DependencyContainer` | 先收窄叶子控件输入。文本命中只用于排查，不能按命中数强制替换 |
+| [MeViewModel](../mtsk/Application/ViewModels/MeViewModel.swift) 3,014 行，备份代码直接引用展示目录内的偏好和外观类型 | 先明确配置键、验证、迁移与通知归属，再分离数据模型 |
 | [LegadoRuleEngine](../mtsk/Core/SourceEngine/LegadoRuleEngine.swift) 12,859 行、[JSRuntime](../mtsk/Core/JS/JSRuntime.swift) 6,764 行、[LegadoSourceActionRunner](../mtsk/Core/SourceEngine/LegadoSourceActionRunner.swift) 5,672 行 | 按书源协议和输入样例建立回归，最后逐段提取。不能只凭行数决定边界 |
 
-**P0 的交付物是基线、边界、复用入口和验证方法。** 后续阶段以用户明确选定的范围和可复核证据推进。若同步上游改动导致符号或目录变化，先核实当前实现，再同步相关条目。
+**P0 的交付物是基线、边界、复用入口和验证方法。** 后续阶段以用户明确选定的范围和可复核证据推进。若目标分支改动导致符号或目录变化，先核实当前实现，再同步相关条目。

@@ -11,6 +11,8 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 from check_architecture_docs import ENTRY_LINKS, local_links
 from check_module_boundaries import findings
+from check_pr_body import validate_pr_body
+import local_static_check
 
 
 class BoundaryRules(unittest.TestCase):
@@ -115,7 +117,72 @@ class RepositoryChecks(unittest.TestCase):
     def test_runner_reports_other_checks_after_failure(self):
         shutil.copyfile(TOOLS / "check_collaboration.py", self.root / "tools/check_collaboration.py")
         self.write("tools/check_theme_boundaries.py", "print('theme check reached')")
+        self.write("tools/local_static_check.py", "print('memberwise check reached')")
         self.write("tools/tests/test_example.py", "import unittest")
         output = self.run_check("check_collaboration.py", "--base", "missing-base", success=False)
         self.assertIn("theme check reached", output)
+        self.assertIn("memberwise check reached", output)
         self.assertIn("检查失败：模块边界、协作文档", output)
+
+    def test_memberwise_overloaded_inits_and_wrong_order(self):
+        good_file = self.root / "mtsk/Demo.swift"
+        self.write("mtsk/Demo.swift", """struct Overlay {
+    let title: String
+    let subtitle: String
+    let count: Int
+
+    init(title: String, subtitle: String, count: Int) {
+        self.title = title
+        self.subtitle = subtitle
+        self.count = count
+    }
+
+    init(title: String, count: Int, subtitle: String = "") {
+        self.init(title: title, subtitle: subtitle, count: count)
+    }
+}
+
+struct PlainModel {
+    let first: String
+    let second: Int
+}
+
+func ok() {
+    _ = Overlay(title: "a", subtitle: "b", count: 1)
+    _ = Overlay(title: "a", count: 1, subtitle: "b")
+    _ = PlainModel(first: "x", second: 2)
+}
+""")
+        orders, decl_files, decl_counts = local_static_check.collect_property_order([good_file])
+        self.assertEqual(local_static_check.check_memberwise_calls([good_file], orders, decl_files, decl_counts), 0)
+
+        bad_file = self.root / "mtsk/BadCall.swift"
+        self.write("mtsk/BadCall.swift", 'let m = PlainModel(second: 2, first: "x")\n')
+        orders2, decl_files2, decl_counts2 = local_static_check.collect_property_order([good_file, bad_file])
+        self.assertEqual(
+            local_static_check.check_memberwise_calls([good_file, bad_file], orders2, decl_files2, decl_counts2),
+            1,
+        )
+
+    def test_pr_body_validation_rules(self):
+        valid_body = """## 用户目标与范围
+- **关联 Issue**：无
+- **解决的问题 / 目标**：说明目标，示例代码里的 `【占位符】` 不应误报。
+
+## 影响与复用
+- **涉及模块与文件**：`tools/`
+
+## 验证证据
+| 检查项 | 环境与命令 | 实际结果 |
+| --- | --- | --- |
+| 静态检查 | python | 通过 |
+
+## 未验证项与评审重点
+- **未验证项**：无
+"""
+        self.assertEqual(validate_pr_body(valid_body), [])
+        self.assertTrue(validate_pr_body(""))
+        self.assertTrue(validate_pr_body("> 提交前请删除本提示\n" + valid_body))
+        self.assertTrue(validate_pr_body(valid_body + "\n- **补充**：【待填写】"))
+        self.assertTrue(validate_pr_body("## 用户目标与范围\n只有一节"))
+        self.assertEqual(validate_pr_body("## 用户目标与范围\n草稿", is_draft=True), [])
