@@ -67,13 +67,22 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Show Swift version
-        run: swift --version
+      - name: Show Swift version and ensure python3
+        shell: bash
+        run: |
+          swift --version
+          if ! command -v python3 >/dev/null 2>&1; then
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends python3
+          fi
+          python3 --version
 
       - name: Validate pure-Foundation test manifest
+        shell: bash
         run: python3 -X utf8 -B tools/run_pure_swift_tests.py --check-manifest
 
       - name: Run pure-Foundation SwiftPM unit tests
+        shell: bash
         env:
           PURE_SWIFT_FILTER: ${{ inputs.pure_swift_filter || '' }}
         run: |
