@@ -10,7 +10,10 @@
 //  提前耗尽的话，真正的间隙到来时就申请不到新任务了。
 //
 
+import Foundation
+#if canImport(UIKit)
 import UIKit
+#endif
 
 final class BackgroundPlaybackKeepAlive: @unchecked Sendable {
     /// 当前段还剩这么久就提前申请，盖住「播完回调 → 下一段起播」之间的挂起窗口。
@@ -36,6 +39,7 @@ final class BackgroundPlaybackKeepAlive: @unchecked Sendable {
         return wallDuration <= 1.5 ? wallRemaining <= leadTime : wallRemaining < leadTime
     }
 
+#if canImport(UIKit)
     private let lock = NSLock()
     private var taskID: UIBackgroundTaskIdentifier = .invalid
     /// beginBackgroundTask 返回前的占位。过期回调若在赋值前到达，end() 能认出并让 begin() 收尾。
@@ -127,4 +131,5 @@ final class BackgroundPlaybackKeepAlive: @unchecked Sendable {
         guard finished != pendingID else { return }
         endTask(finished)
     }
+#endif
 }

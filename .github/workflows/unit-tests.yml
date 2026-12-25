@@ -1,0 +1,289 @@
+name: Unit Tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Test suites to run (all, ios-only, or pure-swift-only)
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - ios-only
+          - pure-swift-only
+      scheme:
+        description: Xcode Scheme for iOS Simulator tests
+        required: true
+        default: mtsk-SelfSigned
+        type: choice
+        options:
+          - mtsk-SelfSigned
+          - mtsk
+      only_testing:
+        description: xcodebuild -only-testing target or suite (e.g. mtskTests or mtskTests/AudioBookPlaybackStateMachineTests)
+        required: false
+        default: mtskTests
+        type: string
+      pure_swift_filter:
+        description: Optional swift test --filter regex for pure-Foundation suites
+        required: false
+        default: ""
+        type: string
+      runner:
+        description: GitHub Actions macOS runner image for iOS Simulator tests
+        required: false
+        default: macos-26
+        type: choice
+        options:
+          - macos-26
+          - macos-15
+          - macos-latest
+      disable_build_cache:
+        description: Disable Xcode compilation cache (CAS) for a clean cold test run
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unit-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pure-swift-tests:
+    name: Pure-Foundation SwiftPM Tests (Linux)
+    if: ${{ (inputs.mode || 'all') != 'ios-only' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Validate pure-Foundation test manifest
+        run: python3 -X utf8 -B tools/run_pure_swift_tests.py --check-manifest
+
+      - name: Setup Swift
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.0"
+
+      - name: Run pure-Foundation SwiftPM unit tests
+        env:
+          PURE_SWIFT_FILTER: ${{ inputs.pure_swift_filter || '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PURE_SWIFT_FILTER" ]; then
+            python3 -X utf8 -B tools/run_pure_swift_tests.py --filter "$PURE_SWIFT_FILTER"
+          else
+            python3 -X utf8 -B tools/run_pure_swift_tests.py
+          fi
+          {
+            echo "### Pure-Foundation SwiftPM Tests (\`ubuntu-latest\`)"
+            echo ""
+            echo "- Status: passed"
+            if [ -n "$PURE_SWIFT_FILTER" ]; then
+              echo "- Filter: \`$PURE_SWIFT_FILTER\`"
+            fi
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  ios-unit-tests:
+    name: iOS Simulator Unit Tests (${{ inputs.only_testing || 'mtskTests' }})
+    if: ${{ (inputs.mode || 'all') != 'pure-swift-only' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 35
+
+    env:
+      SCHEME: ${{ inputs.scheme || 'mtsk-SelfSigned' }}
+      ONLY_TESTING: ${{ inputs.only_testing || 'mtskTests' }}
+      USE_BUILD_CACHE: ${{ inputs.disable_build_cache && 'false' || 'true' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Configure test paths
+        run: |
+          echo "SPM_DIR=$RUNNER_TEMP/SourcePackages" >> "$GITHUB_ENV"
+          echo "DERIVED_DATA_DIR=$RUNNER_TEMP/DerivedData" >> "$GITHUB_ENV"
+          echo "CAS_CACHE_DIR=$RUNNER_TEMP/CompilationCache.noindex" >> "$GITHUB_ENV"
+          echo "TEST_RESULT_BUNDLE=$RUNNER_TEMP/TestResults.xcresult" >> "$GITHUB_ENV"
+
+      - name: Show Xcode and Swift versions
+        id: xcode
+        run: |
+          CURRENT_XCODE_MAJOR=$(xcodebuild -version | awk '/^Xcode / {split($2, v, "."); print v[1]}')
+          if [ "${CURRENT_XCODE_MAJOR:-0}" -lt 26 ]; then
+            XCODE26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$XCODE26" ]; then
+              echo "Switching from Xcode ${CURRENT_XCODE_MAJOR} to $XCODE26"
+              sudo xcode-select -s "$XCODE26/Contents/Developer"
+            fi
+          fi
+          XCODE_VER=$(xcodebuild -version | awk '/^Xcode / {print $2}')
+          XCODE_BUILD=$(xcodebuild -version | awk '/^Build version / {print $3}')
+          XCODE_MAJOR="${XCODE_VER%%.*}"
+          echo "version=${XCODE_VER}-${XCODE_BUILD}" >> "$GITHUB_OUTPUT"
+          echo "XCODE_MAJOR=${XCODE_MAJOR:-0}" >> "$GITHUB_ENV"
+          if [ "${XCODE_MAJOR:-0}" -ge 26 ]; then
+            echo "cas_supported=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cas_supported=false" >> "$GITHUB_OUTPUT"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Cache Swift Package Manager dependencies
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.SPM_DIR }}
+          key: spm-${{ runner.os }}-${{ hashFiles('mtsk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'Vendor/**/Package.swift') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Cache Xcode compilation cache (CAS)
+        id: cas_cache
+        if: ${{ env.USE_BUILD_CACHE == 'true' && steps.xcode.outputs.cas_supported == 'true' }}
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.CAS_CACHE_DIR }}
+          key: xcode-test-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ env.SCHEME }}-${{ github.sha }}
+          restore-keys: |
+            xcode-test-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ env.SCHEME }}-
+            xcode-test-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-
+
+      - name: Prepare Xcode compilation cache (CAS)
+        if: ${{ env.USE_BUILD_CACHE == 'true' && steps.xcode.outputs.cas_supported == 'true' }}
+        run: |
+          MAX_CAS_MB=2500
+          if [ -d "$CAS_CACHE_DIR" ]; then
+            CAS_MB=$(du -sm "$CAS_CACHE_DIR" | awk '{print $1}')
+            echo "Restored CAS cache size: ${CAS_MB} MB (exact-hit=${{ steps.cas_cache.outputs.cache-hit || 'false' }})"
+            if [ "${CAS_MB:-0}" -gt "$MAX_CAS_MB" ]; then
+              echo "CAS cache exceeds ${MAX_CAS_MB} MB; resetting to avoid GitHub Actions cache bloat"
+              rm -rf "$CAS_CACHE_DIR"
+            fi
+          fi
+          mkdir -p "$CAS_CACHE_DIR"
+
+      - name: Resolve Swift Packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project mtsk.xcodeproj \
+            -scheme "$SCHEME" \
+            -clonedSourcePackagesDirPath "$SPM_DIR"
+
+      - name: Run unit tests (iOS Simulator)
+        run: |
+          set -o pipefail
+          SIM_UDID_FILE="$RUNNER_TEMP/sim-udid.txt"
+          SIM_UDID_FILE="$SIM_UDID_FILE" python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          data = json.loads(
+              subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
+          )
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "SimRuntime.iOS-" not in runtime:
+                  continue
+              ver_nums = tuple(int(x) for x in re.findall(r"\d+", runtime.split("SimRuntime.iOS-", 1)[1]))
+              for dev in devices:
+                  if not dev.get("isAvailable", False):
+                      continue
+                  name = dev.get("name", "")
+                  if "iPhone" not in name:
+                      continue
+                  is_se = 1 if "SE" in name else 0
+                  candidates.append((ver_nums, -is_se, name, dev["udid"]))
+          if not candidates:
+              raise SystemExit("No available iOS iPhone Simulator found")
+          candidates.sort(reverse=True)
+          best = candidates[0]
+          print(f"Selected simulator: {best[2]} ({best[3]})")
+          Path(os.environ["SIM_UDID_FILE"]).write_text(best[3], encoding="utf-8")
+          PY
+          SIM_UDID=$(cat "$SIM_UDID_FILE")
+          REPORT_DIR="$RUNNER_TEMP/test-report"
+          rm -rf "$TEST_RESULT_BUNDLE" "$REPORT_DIR"
+          mkdir -p "$REPORT_DIR"
+
+          set -- \
+            -project mtsk.xcodeproj \
+            -scheme "$SCHEME" \
+            -destination "id=$SIM_UDID" \
+            "-only-testing:$ONLY_TESTING" \
+            -derivedDataPath "$DERIVED_DATA_DIR" \
+            -clonedSourcePackagesDirPath "$SPM_DIR" \
+            -resultBundlePath "$TEST_RESULT_BUNDLE" \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            INDEX_ENABLE_DATA_STORE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf
+          if [ "${USE_BUILD_CACHE:-false}" = "true" ] && [ "${XCODE_MAJOR:-0}" -ge 26 ]; then
+            set -- "$@" \
+              "COMPILATION_CACHE_ENABLE_CACHING=YES" \
+              "COMPILATION_CACHE_CAS_PATH=$CAS_CACHE_DIR"
+          fi
+
+          set +e
+          xcodebuild test "$@" 2>&1 | tee "$REPORT_DIR/xcodebuild-test.log"
+          TEST_EXIT_CODE=$?
+          set -e
+
+          SUMMARY_FILE="$REPORT_DIR/test-summary.json"
+          if xcrun xcresulttool get test-results summary --path "$TEST_RESULT_BUNDLE" > "$SUMMARY_FILE" 2>/dev/null; then
+            SUMMARY_FILE="$SUMMARY_FILE" python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import os
+          from pathlib import Path
+
+          s = json.loads(Path(os.environ["SUMMARY_FILE"]).read_text(encoding="utf-8"))
+          print(f"### iOS Simulator Unit Tests (`{os.environ['ONLY_TESTING']}`)\n")
+          print(
+              f"- Result: `{s.get('result', 'unknown')}` "
+              f"(passed: {s.get('passedTests', 0)}, failed: {s.get('failedTests', 0)}, "
+              f"skipped: {s.get('skippedTests', 0)}, total: {s.get('totalTestCount', 0)})\n"
+          )
+          PY
+          else
+            {
+              echo "### iOS Simulator Unit Tests (\`$ONLY_TESTING\`)"
+              echo ""
+              if [ "$TEST_EXIT_CODE" -eq 0 ]; then
+                echo "- Result: passed (\`$SCHEME\` / \`$ONLY_TESTING\`)"
+              else
+                echo "- Result: failed with exit code \`$TEST_EXIT_CODE\` (\`$SCHEME\` / \`$ONLY_TESTING\`)"
+              fi
+              echo ""
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          exit "$TEST_EXIT_CODE"
+
+      - name: Upload unit test failure logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-tests-failure-logs
+          path: ${{ runner.temp }}/test-report
+          retention-days: 7
+          if-no-files-found: ignore

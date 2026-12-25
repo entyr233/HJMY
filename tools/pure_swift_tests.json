@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "moduleName": "mtsk",
+  "testTargetName": "mtskTests",
+  "swiftToolsVersion": "5.10",
+  "notes": "Curated zero-stub pure-Foundation subset compiled in an ephemeral SwiftPM package for fast cross-platform (Windows/Linux/macOS) verification without modifying mtsk.xcodeproj.",
+  "sources": [
+    "mtsk/Application/ViewModels/AudioBookPlaybackStateMachine.swift",
+    "mtsk/Core/CloudSync/ReadingSyncScheduler.swift",
+    "mtsk/Core/Speech/BackgroundPlaybackKeepAlive.swift",
+    "mtsk/Core/Speech/SpeechCueProgressEstimator.swift",
+    "mtsk/Domain/Models/SourceGroupTags.swift"
+  ],
+  "tests": [
+    {
+      "path": "mtskTests/AudioBookInterruptionStateTests.swift",
+      "framework": "xctest"
+    },
+    {
+      "path": "mtskTests/AudioBookPlaybackStateMachineTests.swift",
+      "framework": "xctest"
+    },
+    {
+      "path": "mtskTests/AudioStreamAutoRefreshPolicyTests.swift",
+      "framework": "xctest"
+    },
+    {
+      "path": "mtskTests/ReadingSyncSchedulerTests.swift",
+      "framework": "xctest"
+    },
+    {
+      "path": "mtskTests/SourceGroupTagsTests.swift",
+      "framework": "xctest"
+    },
+    {
+      "path": "mtskTests/Speech/SpeechCueHighlightTests.swift",
+      "framework": "swift-testing"
+    }
+  ]
+}
