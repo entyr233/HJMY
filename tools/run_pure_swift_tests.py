@@ -392,8 +392,11 @@ def discover_swift(explicit_swift: str | None = None, env: dict[str, str] | None
 
     for candidate in candidates:
         if candidate.is_file():
+            # Preserve argv[0] basename: on Linux /usr/bin/swift symlinks to swift-driver,
+            # which rejects being invoked as "swift-driver".
             resolved = candidate.resolve()
-            extra_bins = [str(resolved.parent)]
+            swift_exec = resolved if resolved.name.lower() == candidate.name.lower() else candidate.absolute()
+            extra_bins = [str(swift_exec.parent)]
             if os.name == "nt":
                 # Scoop/Windows Swift places DLLs in <swift_root>/Runtimes/usr/bin.
                 for parent in resolved.parents:
@@ -403,7 +406,7 @@ def discover_swift(explicit_swift: str | None = None, env: dict[str, str] | None
                         break
             existing_path = merged_env.get("PATH", "")
             merged_env["PATH"] = os.pathsep.join([*extra_bins, existing_path]) if existing_path else os.pathsep.join(extra_bins)
-            return resolved, merged_env
+            return swift_exec, merged_env
 
     raise FileNotFoundError(
         "未找到 swift 可执行文件。请安装 Swift 6.0+ 或通过 --swift / SWIFT_BIN 指定路径。"

@@ -112,5 +112,20 @@ let msg = String(localized: "跨平台漏网")
             self.assertIn(str(rt_bin.resolve()), env["PATH"])
 
 
+    def test_discover_swift_preserves_symlink_basename_for_swift_driver(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            driver = bin_dir / "swift-driver"
+            driver.write_text("", encoding="utf-8")
+            swift_link = bin_dir / "swift"
+            try:
+                swift_link.symlink_to(driver)
+            except OSError:
+                self.skipTest("Platform does not allow creating symlinks")
+            found, _ = runner.discover_swift(explicit_swift=str(swift_link), env={"PATH": ""})
+            self.assertEqual(found.name, "swift")
+
+
 if __name__ == "__main__":
     unittest.main()
