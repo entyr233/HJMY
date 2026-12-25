@@ -57,6 +57,8 @@ jobs:
     name: Pure-Foundation SwiftPM Tests (Linux)
     if: ${{ (inputs.mode || 'all') != 'ios-only' }}
     runs-on: ubuntu-latest
+    container:
+      image: swift:6.0-noble
     timeout-minutes: 10
     steps:
       - name: Checkout repository
@@ -65,13 +67,11 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Show Swift version
+        run: swift --version
+
       - name: Validate pure-Foundation test manifest
         run: python3 -X utf8 -B tools/run_pure_swift_tests.py --check-manifest
-
-      - name: Setup Swift
-        uses: swift-actions/setup-swift@v2
-        with:
-          swift-version: "6.0"
 
       - name: Run pure-Foundation SwiftPM unit tests
         env:
