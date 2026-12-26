@@ -201,8 +201,8 @@ enum XBSActionFormatter {
         return (title + "_" + component(writer)).replacingOccurrences(of: "/", with: "")
     }
 
-    /// 关键词匹配不分大小写、不分繁简。
+    /// 关键词匹配不分大小写、不分繁简；与结果过滤、去重梯队共用同一份归一规则。
     private static func normalizedForMatch(_ text: String) -> String {
-        ChineseConverter.traditionalToSimplified(text).lowercased()
+        TextMatchNormalizer.canonical(text)
     }
 }

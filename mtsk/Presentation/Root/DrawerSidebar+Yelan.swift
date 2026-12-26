@@ -29,7 +29,9 @@ extension DrawerSidebar {
 
                 ForEach(visibleMenuGroups) { group in
                     if group.section == .more {
-                        Rectangle().fill(InkPaper.drawerHairline).frame(height: 0.5).padding(.horizontal, 12)
+                        // 夜阑自己的分隔线取本主题的 hairline（墨 9% / 白 8%）；色板里的
+                        // inkDrawerHairline 已统一为新版默认抽屉的 7% 白，不再用于夜阑抽屉。
+                        Rectangle().fill(InkPaper.hairline).frame(height: 0.5).padding(.horizontal, 12)
                     }
                     yelanMenuGroup(group.section.title, items: group.items)
                 }
@@ -37,9 +39,6 @@ extension DrawerSidebar {
             .padding(.horizontal, 20).padding(.top, topSpacerHeight).padding(.bottom, 40)
         }
         .accessibilityIdentifier("drawer.menu.scroll")
-        // 抽屉透出液态玻璃质感。
-        .drawerGlassBackground()
-        .ignoresSafeArea()
     }
 
     private func yelanMenuGroup(_ heading: String?, items: [DrawerMenuItem]) -> some View {

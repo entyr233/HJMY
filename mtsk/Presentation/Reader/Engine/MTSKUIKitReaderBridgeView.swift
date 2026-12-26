@@ -24,6 +24,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
     let onInlineAction: ((String, String, String, String) -> Void)?
     let paragraphLayer: ReaderParagraphLayer?
     let inlineMediaViewFactory: ReaderInlineMediaViewFactory?
+    let chapterWindow: ((Int) -> ReaderChapterWindow)?
     let adjacentCandidates: [ReaderAdjacentChapterPageCandidate]
     let initialPage: Int
     let initialTextOffset: Int?
@@ -99,6 +100,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         chapterTitle: String,
         text: String,
         contentRevision: String = "",
+        chapterWindow: ((Int) -> ReaderChapterWindow)? = nil,
         adjacentCandidates: [ReaderAdjacentChapterPageCandidate] = [],
         initialPage: Int = 0,
         initialTextOffset: Int? = nil,
@@ -183,6 +185,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
         self.paragraphLayer = paragraphLayer
         self.inlineMediaViewFactory = inlineMediaViewFactory
         self.backgroundTheme = backgroundTheme
+        self.chapterWindow = chapterWindow
         self.adjacentCandidates = adjacentCandidates
         self.navigationRevision = navigationRevision
         self.initialTextOffset = initialTextOffset
@@ -492,6 +495,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
     }
 
     private func configureHost(_ host: MTSKReaderEngineHostViewController) {
+        host.chapterWindow = chapterWindow
         host.autoReadNavigation = autoReadNavigation
         autoReadNavigation?.session.attach(host)
         host.defersAdjacentPagination = defersAdjacentPagination
@@ -594,7 +598,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
             requestedChapter = RequestedChapter(bookID: parent.bookID, chapterID: parent.chapterID, index: parent.chapterIndex)
         }
 
-        func readerHost(
+        @MainActor func readerHost(
             _ host: MTSKReaderEngineHostViewController,
             didChangePage pageIndex: Int,
             inChapter chapterIndex: Int,
@@ -611,7 +615,6 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
             let bounds = host.view.bounds
             let sample = host.scrollViewportSample
             let displayedRevision = sample?.contentRevision ?? host.currentContentRevision
-            let identity = sample.map { ReaderViewportReader.identity(for: host, bookID: reportedBookID, sample: $0) }
             if let sample {
                 guard sample.chapterIndex == chapterIndex, sample.pageIndex == pageIndex, sample.totalPages == totalPages,
                       sample.chapterID.isEmpty || chapterID.isEmpty || sample.chapterID == chapterID else { return }
@@ -657,6 +660,8 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
                 let resolvedChapterTitle = !chapterTitle.isEmpty ? chapterTitle : self.parent.chapterTitle
                 let resolvedSourceID = !sourceID.isEmpty ? sourceID : self.parent.chapterSourceID
 
+                // ReaderViewportReader.identity 是 @MainActor 静态方法，须在主线程闭包内计算。
+                let identity = sample.map { ReaderViewportReader.identity(for: host, bookID: reportedBookID, sample: $0) }
                 let selection = ReaderVisiblePageSelection(
                     id: ReaderPageID(chapterID: resolvedChapterID, pageIndex: pageIndex),
                     bookID: self.parent.bookID,

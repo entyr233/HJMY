@@ -110,6 +110,88 @@ final class DetailExplicitChapterSelectionTests: XCTestCase {
         XCTAssertEqual(accepted, 80)
     }
 
+    func testWindowRetryDoesNotJumpAndRejectsChangedWindowCenter() async {
+        for leaveWindow in [false, true] {
+            let chapters = makeChapters(count: 5)
+            let failure = WindowContentFailure(url: chapters[1].url)
+            let store = makeStore(
+                chapter: chapters[0], chapters: chapters, initialCatalogNeedsRefresh: false,
+                runner: ExplicitSelectionRunner(chapters: chapters, failure: failure),
+                progressRepo: CapturingProgressRepo(initial: makeSavedProgress(chapter: chapters[0], updatedAt: .distantPast)),
+                restoreSavedProgress: false, chapterListLoader: { _, _ in chapters }
+            )
+            await store.load()
+            let offset = store.initialTextOffset
+            let loaded = await store.loadAdjacentChapterIntoWindow(previous: false, from: 0)
+            XCTAssertFalse(loaded)
+            XCTAssertNotNil(store.issue)
+            if leaveWindow { await store.recenterPageWindow(around: 4) }
+            await failure.reconnect()
+            let retried = await store.retryLastFailedOperation(requireCurrentGeneration: false)
+            XCTAssertEqual(retried, !leaveWindow)
+            XCTAssertEqual(store.currentChapter.id, chapters[0].id)
+            XCTAssertEqual(store.initialTextOffset, offset)
+            if !leaveWindow {
+                XCTAssertTrue(store.hasWindowContent(at: 1))
+                XCTAssertNil(store.issue)
+                XCTAssertNil(store.errorMessage)
+            }
+        }
+    }
+
+    func testDelayedCatalogFailurePreservesWindowRetryUntilNavigation() async {
+        for scenario in ["error", "empty", "navigate"] {
+            let chapters = makeChapters(count: 5)
+            let failure = WindowContentFailure(url: chapters[1].url)
+            let started = expectation(description: "catalog pending")
+            var release: AsyncStream<Bool>.Continuation?
+            let gate = AsyncStream<Bool> { release = $0 }
+            let calls = SyncCallCounter()
+            let store = makeStore(
+                chapter: chapters[0], chapters: chapters, initialCatalogNeedsRefresh: false,
+                runner: ExplicitSelectionRunner(chapters: chapters, failure: failure),
+                progressRepo: CapturingProgressRepo(initial: makeSavedProgress(chapter: chapters[0], updatedAt: .distantPast)),
+                restoreSavedProgress: false, chapterListLoader: { _, _ in
+                    await calls.increment()
+                    if await calls.count == 1 {
+                        started.fulfill()
+                        for await _ in gate { break }
+                    }
+                    if scenario == "empty" { return [] }
+                    throw ReaderError.networkFailure("catalog unavailable")
+                }
+            )
+            await store.load()
+            await fulfillment(of: [started], timeout: 4)
+            let offset = store.initialTextOffset
+            let loaded = await store.loadAdjacentChapterIntoWindow(previous: false, from: 0)
+            XCTAssertFalse(loaded)
+            XCTAssertNotNil(store.issue)
+            release?.yield(true)
+            release?.finish()
+            for _ in 0..<100 where store.catalogNotice == nil {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertNotNil(store.catalogNotice)
+            if scenario == "navigate" {
+                let jumped = await store.jumpToChapter(chapters[4])
+                XCTAssertTrue(jumped)
+                XCTAssertEqual(store.currentChapter.id, chapters[4].id)
+                XCTAssertNil(store.issue)
+                continue
+            }
+            await failure.reconnect()
+            let retried = await store.retryLastFailedOperation(requireCurrentGeneration: false)
+            XCTAssertTrue(retried)
+            let count = await calls.count
+            XCTAssertEqual(count, 1)
+            XCTAssertTrue(store.hasWindowContent(at: 1))
+            XCTAssertEqual(store.currentChapter.id, chapters[0].id)
+            XCTAssertEqual(store.initialTextOffset, offset)
+            XCTAssertNil(store.issue)
+        }
+    }
+
     func testDefaultResumeStillRestoresSavedChapterThree() async {
         let chapters = makeChapters(count: 25)
         let savedAt = Date(timeIntervalSince1970: 1_700_000_000)
@@ -321,8 +403,16 @@ private actor ExplicitSourceRepo: SourceRepositoryProtocol {
     func deleteSource(_ alias: String) async throws {}
 }
 
+private actor WindowContentFailure {
+    private var blockedURL: String?
+    init(url: String) { blockedURL = url }
+    func reconnect() { blockedURL = nil }
+    func blocks(_ url: String) -> Bool { blockedURL == url }
+}
+
 private struct ExplicitSelectionRunner: SourceActionRunning {
     let chapters: [ChapterItem]
+    var failure: WindowContentFailure? = nil
 
     func runSearch(source: NormalizedBookSource, keyword: String, page: Int) async throws -> ([SearchBookItem], SourceRunReport) {
         throw ReaderError.storageFailure("unused")
@@ -345,6 +435,7 @@ private struct ExplicitSelectionRunner: SourceActionRunning {
     }
 
     func runChapterContent(source: NormalizedBookSource, inputURL: String, maxPageCount: Int, nextChapterURL: String?, chapterTitle: String?, book: [String: String]) async throws -> (ChapterContentModel, SourceRunReport) {
+        if let failure, await failure.blocks(inputURL) { throw ReaderError.networkFailure("timeout") }
         let matched = chapters.first { $0.url == inputURL }
         let body = "\(matched?.title ?? "未知")正文内容，用于验证详情显式选章与默认续读路径。"
         let content = ChapterContentModel(

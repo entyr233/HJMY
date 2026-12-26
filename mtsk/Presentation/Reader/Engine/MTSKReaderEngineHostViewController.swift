@@ -11,7 +11,7 @@ import CoreText
 import UIKit
 
 public protocol MTSKReaderEngineHostDelegate: AnyObject {
-    func readerHost(
+    @MainActor func readerHost(
         _ host: MTSKReaderEngineHostViewController,
         didChangePage pageIndex: Int,
         inChapter chapterIndex: Int,
@@ -649,6 +649,10 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
     }
 
     // 容器实例
+    var chapterWindow: ((Int) -> ReaderChapterWindow)?
+    private func window(around index: Int) -> ReaderChapterWindow {
+        chapterWindow?(index) ?? .contiguous(around: index, count: totalChapterCount)
+    }
     private var pageContainer: MTSKReadPageContainer?
     var slideLoad = ReaderPageTurnPolicy.SlideChapterLoad() {
         didSet { pageContainer?.slideLoad = slideLoad }
@@ -973,6 +977,9 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         } else {
             // 分页模式 (0: 左右平移, 1: 仿真翻页, 2: 上下平移, 4: 纸页, 5: 微光)
             let page = MTSKReadPageContainer.create(turnPageType: turnPageType)
+            page.chapterWindow = { [weak self] index in
+                self?.window(around: index) ?? .contiguous(around: index, count: 0)
+            }
             page.slideLoad = slideLoad
             page.pageTurnAnimationEnabled = pageTurnAnimationEnabled
             page.followsSystemReduceMotion = followsSystemReduceMotion
@@ -1090,8 +1097,8 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         self.currentSourceID = sourceID
         self.currentPageIndex = max(0, initialPageIndex)
         self.pendingInitialTextOffset = initialTextOffset
-        self.pendingInitialLineOffsetFraction = ReaderScrollSublinePosition.sanitizeLineOffsetFraction(initialLineOffsetFraction).map(CGFloat.init)
-        self.pendingInitialHeaderOffset = ReaderScrollSublinePosition.sanitizeChapterHeaderOffset(initialHeaderOffset).map(CGFloat.init)
+        self.pendingInitialLineOffsetFraction = ReaderScrollSublinePosition.sanitizeLineOffsetFraction(initialLineOffsetFraction).map { CGFloat($0) }
+        self.pendingInitialHeaderOffset = ReaderScrollSublinePosition.sanitizeChapterHeaderOffset(initialHeaderOffset).map { CGFloat($0) }
         self.repaginationAnchorTextOffset = nil
         self.totalChapterCount = totalChapterCount
         self.adjacentCandidates = adjacentCandidates
@@ -1383,7 +1390,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
                 initialHeaderOffset: resolvedHeaderOffset,
                 initialLineOffsetFraction: resolvedLineFraction
             )
-            if currentChapterIndex >= max(totalChapterCount - 1, 0) {
+            if window(around: currentChapterIndex).next == .boundary {
                 scrollContainer?.resolvePendingClampedRestoreAtEndOfBookIfVisible()
             }
             sliceAdjacentChapters(for: containerSize)
@@ -1502,7 +1509,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
     private func resolveClampedRestoreAtEndOfBookIfNeeded() {
         guard let scrollContainer,
               scrollContainer.isRestoringClampedPosition,
-              currentChapterIndex >= max(totalChapterCount - 1, 0),
+              window(around: currentChapterIndex).next == .boundary,
               scrollContainer.resolvePendingClampedRestoreAtEndOfBookIfVisible() else { return }
         reportScrollProgress(
             from: scrollContainer,
@@ -1516,21 +1523,18 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         guard let scrollContainer,
               let activeSlice = scrollContainer.chapters.first(where: { $0.chapterIndex == currentChapterIndex }) else { return }
         var ordered: [MTSKReadScrollContainer.ChapterSlice] = []
-        let prevIndex = currentChapterIndex - 1
-        let nextIndex = currentChapterIndex + 1
-        if let prev = adjacentChapterSlices[prevIndex]
-            ?? (scrollAdjacentSliceTasks[prevIndex] != nil
-                ? scrollContainer.chapters.first(where: { $0.chapterIndex == prevIndex })
-                : nil) {
-            ordered.append(prev)
+        let neighbors = window(around: currentChapterIndex)
+        func slice(_ neighbor: ReaderChapterWindow.Neighbor) -> MTSKReadScrollContainer.ChapterSlice? {
+            guard let index = neighbor.index else { return nil }
+            let existing = scrollAdjacentSliceTasks[index] == nil ? nil
+                : scrollContainer.chapters.first { $0.chapterIndex == index }
+            guard let value = adjacentChapterSlices[index] ?? existing,
+                  neighbor.matches(index, id: value.chapterID) else { return nil }
+            return value
         }
+        if let previous = slice(neighbors.previous) { ordered.append(previous) }
         ordered.append(activeSlice)
-        if let next = adjacentChapterSlices[nextIndex]
-            ?? (scrollAdjacentSliceTasks[nextIndex] != nil
-                ? scrollContainer.chapters.first(where: { $0.chapterIndex == nextIndex })
-                : nil) {
-            ordered.append(next)
-        }
+        if let next = slice(neighbors.next) { ordered.append(next) }
         scrollContainer.syncChapters(ordered, anchorChapterIndex: currentChapterIndex)
     }
 
@@ -1557,6 +1561,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
             adjacentChapterRevisions.removeAll()
             adjacentLayoutKey = layout
         }
+        let neighbors = window(around: currentChapterIndex)
         let viewport = viewportLayout(for: containerSize)
         let tvSize = viewport.columnSize
 
@@ -1566,16 +1571,16 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
                 return
             }
             for index in Array(scrollAdjacentSliceTasks.keys) {
-                guard abs(index - currentChapterIndex) > 1 || index == currentChapterIndex else { continue }
+                guard !neighbors.contains(index) || index == currentChapterIndex else { continue }
                 scrollAdjacentSliceTasks.removeValue(forKey: index)?.task.cancel()
             }
             var candidatesByIndex: [Int: ReaderAdjacentChapterPageCandidate] = [:]
-            for candidate in adjacentCandidates where abs(candidate.chapterIndex - currentChapterIndex) <= 1 && candidate.chapterIndex != currentChapterIndex {
+            for candidate in adjacentCandidates where neighbors.matchesNeighbor(candidate.chapterIndex, id: candidate.nativeChapterID ?? candidate.chapter.id) {
                 candidatesByIndex[candidate.chapterIndex] = candidate
             }
             var slicesByChapter: [Int: MTSKReadScrollContainer.ChapterSlice] = [:]
             if let existingChapters = scrollContainer?.chapters {
-                for existing in existingChapters where abs(existing.chapterIndex - currentChapterIndex) <= 1 && existing.chapterIndex != currentChapterIndex {
+                for existing in existingChapters where neighbors.matchesNeighbor(existing.chapterIndex, id: existing.chapterID) {
                     // 仅当 SwiftUI 候选窗口尚未包含该邻居（如刚跨章、150ms 窗口重居中前）时保留已渲染切片；
                     // 若候选窗口已给出该章，必须走下方元数据与 revision 校验，避免净化/繁简/标题变更后残留旧切片。
                     guard candidatesByIndex[existing.chapterIndex] == nil else { continue }
@@ -1647,7 +1652,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
                               self.turnPageType == 3,
                               self.scrollAdjacentSliceTasks[chapterIndex]?.token == token else { return }
                         self.scrollAdjacentSliceTasks.removeValue(forKey: chapterIndex)
-                        if let result, abs(chapterIndex - self.currentChapterIndex) <= 1, chapterIndex != self.currentChapterIndex {
+                        if let result, self.window(around: self.currentChapterIndex).matchesNeighbor(chapterIndex, id: chapterID) {
                             self.adjacentChapterSlices[chapterIndex] = MTSKReadScrollContainer.ChapterSlice(
                                 chapterIndex: chapterIndex,
                                 chapterID: chapterID,
@@ -1694,7 +1699,7 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
         var pagesByChapter: [Int: [MTSKPageViewModel]] = [:]
 
         // 只预排紧邻当前章节的前后各一章
-        for candidate in adjacentCandidates where abs(candidate.chapterIndex - currentChapterIndex) <= 1 {
+        for candidate in adjacentCandidates where neighbors.matchesNeighbor(candidate.chapterIndex, id: candidate.nativeChapterID ?? candidate.chapter.id) {
             if candidate.chapterIndex == currentChapterIndex { continue }
             // Catalog-title corrections do not change the content revision.
             // Reuse requires the rendered title and its attachment to match too.
@@ -1725,8 +1730,9 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
                 adjacentChapterRevisions[candidate.chapterIndex] = candidate.contentRevision
             }
         }
-        if let retained = retainedLeftChapterIndex, abs(retained - currentChapterIndex) == 1,
-           pagesByChapter[retained] == nil, let pages = adjacentChapterPageModels[retained] {
+        if let retained = retainedLeftChapterIndex, pagesByChapter[retained] == nil,
+           let pages = adjacentChapterPageModels[retained], let first = pages.first,
+           neighbors.matchesNeighbor(retained, id: first.chapterID) {
             pagesByChapter[retained] = pages
         }
 
@@ -2000,14 +2006,28 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
     }
 
     public func scrollContainerRequestPreviousChapter(_ container: MTSKReadScrollContainer) {
+        bindEdgeTap(window(around: currentChapterIndex).previous, in: container)
         delegate?.readerHostRequestPreviousChapter(self)
     }
 
     public func scrollContainerRequestNextChapter(_ container: MTSKReadScrollContainer) {
+        bindEdgeTap(window(around: currentChapterIndex).next, in: container)
         delegate?.readerHostRequestNextChapter(self)
     }
 
+    private func bindEdgeTap(_ neighbor: ReaderChapterWindow.Neighbor, in container: MTSKReadScrollContainer) {
+        switch neighbor {
+        case .boundary:
+            container.cancelEdgeTap()
+        case .ready(_, let id), .pending(_, let id):
+            if !id.isEmpty { container.bindEdgeTap(sourceID: currentChapterID, targetID: id) }
+        }
+    }
+
+    func cancelEdgeTap() { scrollContainer?.cancelEdgeTap() }
+
     func detachAutoRead() {
+        cancelEdgeTap()
         cancelScrollAdjacentSlicing()
         scrollContainer?.stopAutoRead()
         let session = autoReadNavigation?.session

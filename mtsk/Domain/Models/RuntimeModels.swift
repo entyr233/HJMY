@@ -1336,6 +1336,28 @@ extension SourceRunReport {
     var isPartialChapterList: Bool {
         actionID == "chapterList" && (message?.contains("partial=") ?? false)
     }
+
+    /// 复制一份并替换 message，其余字段（含状态码）原样保留。
+    /// 简繁补搜命中时用来在原报告上标注补搜词。
+    func replacingMessage(_ message: String?) -> SourceRunReport {
+        var copy = SourceRunReport(
+            sourceID: sourceID,
+            sourceName: sourceName,
+            actionID: actionID,
+            success: success,
+            runtimeEngine: runtimeEngine,
+            requestURL: requestURL,
+            executedRequestURL: executedRequestURL,
+            finalResponseURL: finalResponseURL,
+            attemptedRequestURLs: attemptedRequestURLs,
+            resolvedSourceAlias: resolvedSourceAlias,
+            message: message,
+            elapsedMs: elapsedMs,
+            bookWorldParseDiagnostics: bookWorldParseDiagnostics
+        )
+        copy.responseStatusCode = responseStatusCode
+        return copy
+    }
 }
 
 /// 登录前冻结的单源重跑快照：session、关键词、页码全部取自请求登录的那一刻，

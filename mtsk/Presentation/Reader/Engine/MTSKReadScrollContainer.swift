@@ -266,7 +266,19 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     private var isApplyingBatchTypography = false
     var frameCache = MTSKReaderTextFrameCache()
     private let framePrewarmQueue = DispatchQueue(label: "com.mantou.mtsk.reader.scrollPrewarm", qos: .userInitiated)
-    private var pendingTapEdgeScrollDirection: ReaderTapZoneConfiguration.Action?
+    private struct PendingEdgeTap {
+        let direction: ReaderTapZoneConfiguration.Action
+        let sourceID: String
+        var targetID: String?
+    }
+    private var pendingTap: PendingEdgeTap?
+
+    func bindEdgeTap(sourceID: String, targetID: String) {
+        guard pendingTap?.sourceID == sourceID else { pendingTap = nil; return }
+        pendingTap?.targetID = targetID
+    }
+
+    func cancelEdgeTap() { pendingTap = nil }
     private static let maximumPrefetchItems = 18
 
     private var pixelScale: CGFloat {
@@ -912,6 +924,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     }
 
     func performTapAction(_ action: ReaderTapZoneConfiguration.Action) {
+        pendingTap = nil
         if action == .menu {
             scrollDelegate?.scrollContainerDidTapCenter(self)
             return
@@ -923,13 +936,13 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         let maxY = max(minY, tableView.contentSize.height - tableView.bounds.height + tableView.adjustedContentInset.bottom)
         let current = tableView.contentOffset.y
         if action == .previous, current <= minY + 1 {
-            pendingTapEdgeScrollDirection = .previous
+            pendingTap = PendingEdgeTap(direction: .previous, sourceID: chapters[0].chapterID)
             scrollDelegate?.scrollContainerRequestPreviousChapter(self)
         } else if action == .next, current >= maxY - 1 {
-            pendingTapEdgeScrollDirection = .next
+            pendingTap = PendingEdgeTap(direction: .next, sourceID: chapters[chapters.count - 1].chapterID)
             scrollDelegate?.scrollContainerRequestNextChapter(self)
         } else {
-            pendingTapEdgeScrollDirection = nil
+            pendingTap = nil
             scrollByOnePage(direction: action)
         }
     }
@@ -1016,7 +1029,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         isUpdatingChapters = true
         defer { isUpdatingChapters = false }
         self.chapters = chapters
-        pendingTapEdgeScrollDirection = nil
+        pendingTap = nil
         pendingClampedRestore = nil
         autoReadPath = nil
         autoReadTailDistance = nil
@@ -1152,8 +1165,6 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
 
     private func applyChapterListPreservingOffset(_ newChapters: [ChapterSlice], anchorChapterIndex: Int) {
         guard newChapters != chapters else { return }
-        let previousFirstIndex = chapters.first?.chapterIndex
-        let previousLastIndex = chapters.last?.chapterIndex
         let savedOffset = tableView.contentOffset
         let minY = -tableView.adjustedContentInset.top
 
@@ -1233,18 +1244,18 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
             }
         }
 
-        if let pendingTap = pendingTapEdgeScrollDirection {
-            let didPrepend = pendingTap == .previous
-                && previousFirstIndex != nil
-                && (newChapters.first?.chapterIndex ?? Int.max) < previousFirstIndex!
-            let didAppend = pendingTap == .next
-                && previousLastIndex != nil
-                && (newChapters.last?.chapterIndex ?? Int.min) > previousLastIndex!
-            if didPrepend || didAppend {
-                pendingTapEdgeScrollDirection = nil
-                tableView.layoutIfNeeded()
-                scrollByOnePage(direction: pendingTap)
+        if let tap = pendingTap {
+            guard let source = newChapters.firstIndex(where: { $0.chapterID == tap.sourceID }),
+                  newChapters[source].chapterIndex == anchorChapterIndex else {
+                pendingTap = nil
+                return
             }
+            let target = tap.direction == .previous ? source - 1 : source + 1
+            guard newChapters.indices.contains(target) else { return }
+            pendingTap = nil
+            guard !isActivelyScrolling, tap.targetID == nil || tap.targetID == newChapters[target].chapterID else { return }
+            tableView.layoutIfNeeded()
+            scrollByOnePage(direction: tap.direction)
         }
     }
 
@@ -1297,7 +1308,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     // MARK: - CADisplayLink 自动阅读 (Auto-Read Engine)
 
     func startAutoRead(pace: Int) {
-        pendingTapEdgeScrollDirection = nil
+        pendingTap = nil
         pendingClampedRestore = nil
         autoReadPace = pace
         guard autoReadDisplayLink == nil else { return }
@@ -1582,7 +1593,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     }
 
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        pendingTapEdgeScrollDirection = nil
+        pendingTap = nil
         pendingClampedRestore = nil
     }
 

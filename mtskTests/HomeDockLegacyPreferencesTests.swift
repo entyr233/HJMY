@@ -351,20 +351,21 @@ final class HomeDockLegacyPreferencesTests: XCTestCase {
             let date = try XCTUnwrap(calendar.date(from: DateComponents(
                 year: 2026, month: 12, day: 25, hour: hour, minute: minute
             )))
-            return HomeDockGreeting.subtitle(for: date, calendar: calendar)
+            return HomeShelfGreeting.subtitle(at: date, calendar: calendar)
         }
 
-        XCTAssertEqual(try greeting(hour: 5, minute: 0), String(localized: "早上好，接着读吧"))
-        XCTAssertEqual(try greeting(hour: 8, minute: 59), String(localized: "早上好，接着读吧"))
+        XCTAssertEqual(try greeting(hour: 5, minute: 0), String(localized: "早上好，读几页吧"))
+        XCTAssertEqual(try greeting(hour: 8, minute: 59), String(localized: "早上好，读几页吧"))
         XCTAssertEqual(try greeting(hour: 9, minute: 0), String(localized: "上午好，接着读吧"))
         XCTAssertEqual(try greeting(hour: 11, minute: 59), String(localized: "上午好，接着读吧"))
-        XCTAssertEqual(try greeting(hour: 12, minute: 0), String(localized: "中午好，接着读吧"))
-        XCTAssertEqual(try greeting(hour: 13, minute: 59), String(localized: "中午好，接着读吧"))
+        XCTAssertEqual(try greeting(hour: 12, minute: 0), String(localized: "中午好，午休前读几页吧"))
+        XCTAssertEqual(try greeting(hour: 13, minute: 59), String(localized: "中午好，午休前读几页吧"))
         XCTAssertEqual(try greeting(hour: 14, minute: 26), String(localized: "下午好，接着读吧"))
-        XCTAssertEqual(try greeting(hour: 17, minute: 59), String(localized: "下午好，接着读吧"))
+        XCTAssertEqual(try greeting(hour: 16, minute: 59), String(localized: "下午好，接着读吧"))
+        XCTAssertEqual(try greeting(hour: 17, minute: 30), String(localized: "傍晚好，暮色里读几页吧"))
         XCTAssertEqual(try greeting(hour: 18, minute: 0), String(localized: "晚上好，接着读吧"))
         XCTAssertEqual(try greeting(hour: 22, minute: 59), String(localized: "晚上好，接着读吧"))
-        XCTAssertEqual(try greeting(hour: 23, minute: 0), String(localized: "夜深了，接着读吧"))
-        XCTAssertEqual(try greeting(hour: 3, minute: 30), String(localized: "夜深了，接着读吧"))
+        XCTAssertEqual(try greeting(hour: 23, minute: 0), String(localized: "夜深了，读完这章就休息吧"))
+        XCTAssertEqual(try greeting(hour: 3, minute: 30), String(localized: "夜深了，读完这章就休息吧"))
     }
 }

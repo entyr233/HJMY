@@ -40,7 +40,7 @@ final class ReaderPageTurnUITests: XCTestCase {
     }
 
     private func enterReader(mode: Int, reduced: Bool, follows: Bool, tapAnimation: Bool,
-                             longChapters: Bool, paragraphs: Bool) throws {
+                             longChapters: Bool, paragraphs: Bool, scrollDatabase: String? = nil) throws {
         continueAfterFailure = false
         let layout: [String: Any] = [
             "tr_turnPageType": mode, "tr_fontSize": 22,
@@ -55,7 +55,8 @@ final class ReaderPageTurnUITests: XCTestCase {
                                "-discover.displayMode", "curated"]
         if longChapters { app.launchArguments.append("-ui-test-long-reader-pages") }
         if paragraphs { app.launchArguments.append("-ui-test-paragraph-fixture") }
-        app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = "mtsk-reading-flow-\(UUID().uuidString).sqlite"
+        if scrollDatabase != nil { app.launchArguments.append("-ui-test-scroll-stability-fixture") }
+        app.launchEnvironment["MTSK_UI_TEST_DATABASE"] = scrollDatabase ?? "mtsk-reading-flow-\(UUID().uuidString).sqlite"
         app.launchEnvironment["MTSK_UI_READER_LAYOUT"] = String(decoding: data, as: UTF8.self)
         app.launchEnvironment["MTSK_UI_PAGE_TURN_REDUCE_MOTION"] = reduced ? "1" : "0"
         let swipe = reduced && follows ? "reduced" : "native"
@@ -149,6 +150,49 @@ final class ReaderPageTurnUITests: XCTestCase {
         try drag(forward: false, vertical: mode == 2)
         let restored = try waitForPage(chapter: 0, index: 0)
         XCTAssertEqual(restored, first)
+    }
+
+    func testScrollModeSameSliceSettleAndRelaunchPersistence() throws {
+        let database = "mtsk-reading-flow-scroll-\(UUID().uuidString).sqlite"
+        func launch() throws {
+            try enterReader(mode: 3, reduced: false, follows: true, tapAnimation: true,
+                            longChapters: true, paragraphs: false, scrollDatabase: database)
+        }
+        func waitForPosition(after offset: Int, requireSave: Bool) throws -> (chapter: String, slice: Int, offset: Int) {
+            let probe = app.descendants(matching: .any)["reader.scroll.position"].firstMatch
+            let deadline = Date().addingTimeInterval(20)
+            var last = ""
+            repeat {
+                if probe.exists, let value = probe.value as? String {
+                    last = value
+                    let parts = value.split(separator: "|")
+                    if parts.count == 4, let slice = Int(parts[1]), let current = Int(parts[2]),
+                       current > offset, !requireSave || parts[3] == "saved" {
+                        return (String(parts[0]), slice, current)
+                    }
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            } while Date() < deadline
+            throw NSError(domain: "ReaderScrollProbe", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "未等到确认位置，最后一次读数 \(last)"
+            ])
+        }
+
+        try launch()
+        let initial = try waitForPosition(after: -1, requireSave: false)
+        let window = app.windows.firstMatch
+        let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+        let end = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.43))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        let moved = try waitForPosition(after: initial.offset, requireSave: true)
+        XCTAssertEqual(moved.chapter, initial.chapter)
+        XCTAssertEqual(moved.slice, initial.slice)
+        app.terminate()
+        try launch()
+        let restored = try waitForPosition(after: initial.offset, requireSave: false)
+        XCTAssertEqual(restored.chapter, moved.chapter)
+        XCTAssertEqual(restored.slice, moved.slice)
+        XCTAssertEqual(restored.offset, moved.offset)
     }
 
     func testXBSParagraphReviewWithoutRepagination() throws {

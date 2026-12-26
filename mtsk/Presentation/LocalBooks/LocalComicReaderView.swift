@@ -162,10 +162,11 @@ struct LocalComicReaderView: View {
     @State private var isReaderVisible = false
     @State private var viewportSafeAreaInsets = EdgeInsets()
     @StateObject private var readerPreferences = ReaderPreferencesStore()
+    @AppStorage(ReaderTimedKeepScreenOn.storageKey) private var keepScreenOnMinutes = 0
     @State private var panelState = ReaderPanelTransitionState<LocalComicPanel>()
     @State private var panelNavigation = ReaderPanelNavigation<LocalComicPanel>()
 
-    /// 本地漫画底部面板：章节目录、阅读设置（常亮 / 隐藏小横条）。
+    /// 本地漫画底部面板：章节目录、阅读设置（常亮）。
     private enum LocalComicPanel: String, Identifiable, Equatable {
         case catalog
         case settings
@@ -228,7 +229,7 @@ struct LocalComicReaderView: View {
         .modifier(ReaderSafeAreaObserver(insets: $viewportSafeAreaInsets, hasMeasured: .constant(true)))
         .readerSystemStatusBar(menuVisible: chromeVisible || activePanel != nil, backgroundColor: .black)
         .readerPersistentOverlaysHidden(readerPreferences.autoHideHomeIndicator && !chromeVisible && activePanel == nil)
-        .readerKeepScreenOn(readerPreferences.keepScreenOn)
+        .readerKeepScreenOn(readerPreferences.keepScreenOn, minutes: keepScreenOnMinutes)
         .onAppear {
             isReaderVisible = true
             actualReadingGate.reset(active: true)
@@ -568,7 +569,11 @@ struct LocalComicReaderView: View {
             catalogPanelContent
         case .settings:
             VStack(spacing: 0) {
-                ReaderMoreQuickToggleRow(preferences: readerPreferences, showsAutoDarkMode: false)
+                ReaderToolbarTextButton(title: "常亮", isSelected: readerPreferences.keepScreenOn) {
+                    readerPreferences.keepScreenOn.toggle()
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
             }
             .frame(maxWidth: .infinity)
             .background(ReaderSettingsStyle.panelBackground)

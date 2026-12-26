@@ -446,20 +446,27 @@ private struct ReaderSettingsPage: View {
     @ObservedObject private var presetStore = ReaderLayoutPresetStore.shared
     @StateObject private var appearancePreferences = ReaderPreferencesStore()
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.readerSystemColorScheme) private var readerSystemColorScheme
     @Environment(\.windowMetrics) private var windowMetrics
     @State private var appearanceManagerMode: ReaderAppearanceManagerMode?
     @State private var globalAppearanceDraft: ReaderBookAppearanceDraft?
     @State private var typographyEditorPresentation: TypographyEditorPresentation?
     @State private var paywallFeature: PremiumFeature?
     @State private var themeSelectionTask: Task<Void, Never>?
-    @AppStorage("reader.theme.index") private var themeIndex = 0
     @AppStorage("fanjianZi") private var fanjianMode = 0
     @AppStorage("tr_iPadDoubleCol") private var iPadDoubleCol = false
     @AppStorage("changLiang") private var keepScreenOn = false
+    @AppStorage(ReaderTimedKeepScreenOn.storageKey) private var keepScreenOnMinutes = 0
     @AppStorage("tr_autoHomeIndicator") private var autoHideHomeIndicator = true
     @AppStorage("reader.page.turn.animation") private var pageTurnAnimationEnabled = true
     @AppStorage(ReaderPreferencesStore.followsSystemReduceMotionKey) private var followsSystemReduceMotion = true
     @AppStorage(ReaderPrefetchPolicy.forwardCountKey) private var prefetchForwardCount = ReaderPrefetchPolicy.normalForwardCount
+
+    /// 阅读外观的系统明暗以真实显示外观为准（外壳外观模式被固定为日间/夜间时，
+    /// `colorScheme` 是外壳明暗而非系统明暗）；无探针值时回退当前环境明暗。
+    private var readingSystemColorScheme: ColorScheme {
+        readerSystemColorScheme ?? colorScheme
+    }
 
     private var readerInteractionRowLabel: some View {
         HStack {
@@ -467,6 +474,52 @@ private struct ReaderSettingsPage: View {
             Spacer()
             Text("滑动、点击与选字").font(.subheadline).foregroundStyle(.secondary)
         }
+    }
+
+    /// 「阅读时屏幕常亮」下方的限时常亮选项：与常亮开关互斥，开关开启时置灰不可交互。
+    private var keepScreenOnDurationRow: some View {
+        let isDisabled = keepScreenOn
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                ForEach(ReaderTimedKeepScreenOn.minuteChoices, id: \.self) { minutes in
+                    let isSelected = !isDisabled && keepScreenOnMinutes == minutes
+                    Button {
+                        AppHaptics.light()
+                        if keepScreenOnMinutes == minutes {
+                            keepScreenOnMinutes = 0
+                        } else {
+                            keepScreenOn = false
+                            keepScreenOnMinutes = minutes
+                        }
+                    } label: {
+                        Text("\(minutes) 分钟")
+                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(isSelected ? Color.accentColor.opacity(0.14) : Color(.secondarySystemFill))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(isSelected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isDisabled)
+                    .accessibilityIdentifier("reader.settings.keepScreenOn.minutes.\(minutes)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+            .opacity(isDisabled ? 0.38 : 1)
+            Text(isDisabled
+                 ? "已开启「阅读时屏幕常亮」，限时选项暂不生效。"
+                 : "限时保持屏幕常亮，到时间后恢复自动锁屏；再点一次可取消。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
     }
 
     private var activePresetSummary: String {
@@ -491,11 +544,50 @@ private struct ReaderSettingsPage: View {
         let context = ReaderLivePreviewContextFactory.sample(
             viewportSize: windowMetrics.size,
             safeAreaInsets: ReaderViewportLayout.currentWindowSafeAreaInsets(),
-            theme: appearance.theme(for: appearancePreferences.themeIndex),
+            theme: appearance.readingTheme(for: appearancePreferences, systemScheme: readingSystemColorScheme),
             allowsDoubleColumn: iPadDoubleCol,
             turnPageType: appearancePreferences.turnPageType
         )
         typographyEditorPresentation = TypographyEditorPresentation(context: context)
+    }
+
+    /// 设置页「默认日间 / 夜间主题」：只改默认作用域的对应模式主题槽，不改明暗模式、不清空默认壁纸。
+    private func selectDefaultColorTheme(_ index: Int, isDark: Bool) {
+        guard let theme = appearance.colorThemes(for: isDark).first(where: { $0.storageIndex == index }) else { return }
+        themeSelectionTask?.cancel()
+        themeSelectionTask = Task {
+            do {
+                if theme.requiresPro { try await appearance.requireWallpaperAccess() }
+                _ = appearancePreferences.applyColorThemeSelection(
+                    index: theme.storageIndex,
+                    isDark: isDark,
+                    customID: theme.isCustom ? theme.customThemeID : nil,
+                    clearsWallpaper: false
+                )
+                appearancePreferences.recordQuickThemeUse(theme.storageIndex)
+            } catch is CancellationError {
+            } catch let required as PremiumRequiredError {
+                paywallFeature = required.feature
+            } catch {}
+        }
+    }
+
+    private static let noWallpaperTag = -9_999
+
+    private func selectDefaultWallpaper(_ index: Int) {
+        themeSelectionTask?.cancel()
+        themeSelectionTask = Task {
+            do {
+                if index == Self.noWallpaperTag {
+                    _ = appearancePreferences.applyWallpaperSelection(index: nil, customID: nil)
+                } else if let wallpaper = appearance.wallpapers.first(where: { $0.storageIndex == index }) {
+                    _ = try await appearance.selectWallpaper(wallpaper, for: appearancePreferences)
+                }
+            } catch is CancellationError {
+            } catch let required as PremiumRequiredError {
+                paywallFeature = required.feature
+            } catch {}
+        }
     }
 
     private var fontNameBinding: Binding<String> {
@@ -518,7 +610,7 @@ private struct ReaderSettingsPage: View {
                         do {
                             globalAppearanceDraft = try await appearancePreferences.editGlobalAppearance(
                                 using: appearance,
-                                systemIsDark: colorScheme == .dark
+                                systemIsDark: readingSystemColorScheme == .dark
                             )
                         } catch is CancellationError {
                         } catch let required as PremiumRequiredError {
@@ -534,31 +626,46 @@ private struct ReaderSettingsPage: View {
                     }
                 }
                 .accessibilityIdentifier("reader.settings.globalAppearance")
-                Picker("默认背景", selection: Binding(
-                    get: { appearance.theme(for: themeIndex).storageIndex },
+                Picker("日间主题", selection: Binding(
+                    get: { appearancePreferences.standardDayThemeIndex },
                     set: { nextIndex in
-                        let option = appearance.theme(for: nextIndex)
-                        guard option.storageIndex != themeIndex else { return }
-                        themeSelectionTask?.cancel()
-                        themeSelectionTask = Task {
-                            do {
-                                try await appearance.requireThemeSelection(option)
-                                themeIndex = option.storageIndex
-                            } catch is CancellationError {
-                            } catch let required as PremiumRequiredError {
-                                paywallFeature = required.feature
-                            } catch {}
-                        }
+                        guard nextIndex != appearancePreferences.standardDayThemeIndex else { return }
+                        selectDefaultColorTheme(nextIndex, isDark: false)
                     }
                 )) {
-                    ForEach(appearance.themeOptions) { option in
-                        Text(option.title).tag(option.storageIndex)
+                    ForEach(appearance.colorThemes(for: false)) { theme in
+                        Text(theme.title).tag(theme.storageIndex)
                     }
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("reader.settings.defaultBackground")
-                Button("自定义背景与 XMS 主题") { appearanceManagerMode = .backgrounds }
-                    .accessibilityIdentifier("reader.settings.manageBackgrounds")
+                Picker("夜间主题", selection: Binding(
+                    get: { appearancePreferences.standardNightThemeIndex },
+                    set: { nextIndex in
+                        guard nextIndex != appearancePreferences.standardNightThemeIndex else { return }
+                        selectDefaultColorTheme(nextIndex, isDark: true)
+                    }
+                )) {
+                    ForEach(appearance.colorThemes(for: true)) { theme in
+                        Text(theme.title).tag(theme.storageIndex)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("reader.settings.defaultNightTheme")
+                Picker("默认壁纸（日夜共用）", selection: Binding(
+                    get: { appearancePreferences.standardWallpaperIndex ?? Self.noWallpaperTag },
+                    set: { nextIndex in
+                        guard nextIndex != (appearancePreferences.standardWallpaperIndex ?? Self.noWallpaperTag) else { return }
+                        selectDefaultWallpaper(nextIndex)
+                    }
+                )) {
+                    Text("无壁纸").tag(Self.noWallpaperTag)
+                    ForEach(appearance.wallpapers) { wallpaper in
+                        Text(wallpaper.title).tag(wallpaper.storageIndex)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("reader.settings.defaultWallpaper")
                 Picker("字体", selection: fontNameBinding) {
                     ForEach(appearance.fontOptions.filter { $0.fontName.isEmpty || UIFont(name: $0.fontName, size: 20) != nil }) { option in
                         Text(option.title).tag(option.fontName)
@@ -609,9 +716,10 @@ private struct ReaderSettingsPage: View {
 
             Section("设备行为") {
                 Toggle("阅读时屏幕常亮", isOn: $keepScreenOn)
+                keepScreenOnDurationRow
                 Toggle("阅读时自动深色模式", isOn: Binding(
                     get: { appearancePreferences.globalOrStandardAutoDarkMode },
-                    set: { appearancePreferences.setGlobalOrStandardAutoDarkMode($0, systemIsDark: colorScheme == .dark) }
+                    set: { appearancePreferences.setGlobalOrStandardAutoDarkMode($0, systemIsDark: readingSystemColorScheme == .dark) }
                 ))
                 if appearancePreferences.hasEnabledGlobalAppearance {
                     Text("当前已启用全局昼夜方案，此开关同步控制全局方案是否跟随系统切换。")
@@ -648,7 +756,12 @@ private struct ReaderSettingsPage: View {
         }
         .appSettingsSurface()
         .sheet(item: $appearanceManagerMode) { mode in
-            ReaderAppearanceManager(fontName: fontNameBinding, themeIndex: $themeIndex, mode: mode)
+            ReaderAppearanceManager(
+                fontName: fontNameBinding,
+                preferences: appearancePreferences,
+                isDark: appearance.readingTheme(for: appearancePreferences, systemScheme: readingSystemColorScheme).isDark,
+                mode: mode
+            )
         }
         .sheet(item: $globalAppearanceDraft) { draft in
             ReaderBookAppearanceEditor(draft: draft, preferences: appearancePreferences, appearance: appearance)
@@ -688,6 +801,7 @@ private struct SearchSettingsPage: View {
     @AppStorage("search_filterResultT") private var resultFilterRaw = SearchResultFilterMode.noFilter.rawValue
     @AppStorage("search_filterSourceT") private var sourceTypeFilterRaw = SearchSourceTypeFilter.all.rawValue
     @AppStorage("search.prioritizeUsedSources") private var prioritizeUsedSources = true
+    @AppStorage("search.autoVariantFallback") private var autoVariantFallback = true
 
     var body: some View {
         Form {
@@ -721,6 +835,14 @@ private struct SearchSettingsPage: View {
                 Text("搜索顺序")
             } footer: {
                 Text("先按书源权重，同权重时优先本机阅读过书籍较多的书源；不缩减搜索范围。此排序不使用其他用户的数据。")
+            }
+
+            Section {
+                Toggle("简繁自动补搜", isOn: $autoVariantFallback)
+            } header: {
+                Text("简繁匹配")
+            } footer: {
+                Text("书源没有搜到结果时，自动用繁体或简体异体字再搜一次（如「绝望教室」→「絕望教室」）。关闭后只按输入的原词搜索。")
             }
         }
         .appSettingsSurface()

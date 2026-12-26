@@ -73,6 +73,7 @@ struct ReaderRendererHost: View {
     let text: String
     let contentRevision: String
     let attributedText: ReaderAttributedText?
+    var chapterWindow: ((Int) -> ReaderChapterWindow)? = nil
     let adjacentPageCandidates: [ReaderAdjacentChapterPageCandidate]
     let initialPage: Int
     let initialTextOffset: Int
@@ -156,6 +157,7 @@ struct ReaderRendererHost: View {
             chapterTitle: chapterTitle,
             text: text,
             contentRevision: contentRevision,
+            chapterWindow: chapterWindow,
             adjacentCandidates: adjacentPageCandidates,
             initialPage: initialPage,
             initialTextOffset: restoreTextOffset ? initialTextOffset : nil,

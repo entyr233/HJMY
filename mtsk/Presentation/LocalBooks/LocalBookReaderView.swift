@@ -64,6 +64,7 @@ struct LocalBookReaderView: View {
     @StateObject private var paging: LocalBookPagingStore
     @AppStorage private var prefersOriginalEPUB: Bool?
     @AppStorage private var pdfDisplayModeRaw: Int
+    @AppStorage(ReaderTimedKeepScreenOn.storageKey) private var keepScreenOnMinutes = 0
     @State private var textOffset: Int?
     @State private var initialTextOffset: Int?
     @State private var jumpToLastPage = false
@@ -603,6 +604,7 @@ struct LocalBookReaderView: View {
         .readerAutoReadLifecycle(
             session: autoReadSession,
             keepScreenOn: preferences.keepScreenOn,
+            keepScreenOnMinutes: keepScreenOnMinutes,
             turnPageType: preferences.turnPageType,
             isSuspended: typographyEditorSession != nil
         )
@@ -697,8 +699,8 @@ struct LocalBookReaderView: View {
         } message: { Text(appearanceMessage ?? "") }
         .premiumPaywallSheet(feature: $wallpaperPaywallFeature)
         .sheet(item: $appearanceManagerMode) { mode in
-            ReaderAppearanceManager(fontName: $preferences.fontName, themeIndex: $preferences.themeIndex,
-                                    mode: mode)
+            ReaderAppearanceManager(fontName: $preferences.fontName, preferences: preferences,
+                                    isDark: theme.isDark, mode: mode)
                 .preferredColorScheme(theme.isDark ? .dark : .light)
         }
         .sheet(isPresented: $showsChapterEditor) {
@@ -1692,12 +1694,37 @@ struct LocalBookReaderView: View {
     }
 
     private func selectTheme(_ selected: ReaderThemeOption) {
+        // 兼容入口：按索引归类到「纯色配色主题」或「壁纸」，两者都不改明暗模式。
+        if let palette = appearance.colorTheme(forAnyBrightness: selected.storageIndex), palette.isDark == selected.isDark {
+            selectColorTheme(palette)
+        } else if let wallpaper = appearance.wallpapers.first(where: { $0.storageIndex == selected.storageIndex }) {
+            selectWallpaper(wallpaper)
+        }
+    }
+
+    private func selectColorTheme(_ theme: ReaderColorTheme) {
         wallpaperActionTask?.cancel()
         wallpaperActionTask = Task {
             do {
-                try await appearance.selectReadingTheme(selected, for: preferences,
-                    systemScheme: usesPDFImageLayout ? nil : readerSystemColorScheme)
-                preferences.clearSessionAppearanceOverride()
+                _ = try await appearance.selectColorTheme(
+                    theme,
+                    for: preferences,
+                    systemScheme: usesPDFImageLayout ? nil : effectiveReaderColorScheme
+                )
+            } catch is CancellationError {
+            } catch let required as PremiumRequiredError {
+                wallpaperPaywallFeature = required.feature
+            } catch {
+                appearanceMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func selectWallpaper(_ wallpaper: ReaderWallpaper) {
+        wallpaperActionTask?.cancel()
+        wallpaperActionTask = Task {
+            do {
+                _ = try await appearance.selectWallpaper(wallpaper, for: preferences)
             } catch is CancellationError {
             } catch let required as PremiumRequiredError {
                 wallpaperPaywallFeature = required.feature
@@ -2513,7 +2540,7 @@ struct LocalBookReaderView: View {
                 })
                 : nil,
             idealContentHeight: panelIdealContentHeight(for: target),
-            fitsContentHeight: target == .settings,
+            fitsContentHeight: target == .settings || target == .more,
             isVisible: isPanelVisible,
             reduceMotion: reduceMotion,
             horizontalInsets: EdgeInsets(top: 0, leading: geometry.safeAreaInsets.leading,
@@ -2549,7 +2576,9 @@ struct LocalBookReaderView: View {
         case .settings: return ReaderSettingsPanelMetrics.settingsIdealHeight
         case .fonts: return 348
         case .interaction: return usesOriginalEPUB ? 136 : 332
-        case .more: return (usesPDFImageLayout ? 314 : 248) - 44
+        case .more:
+            if usesPDFImageLayout { return 258 }
+            return book.format == .txt ? 193 : 148
         case .speech: return 214
         case .contents, .paging: return 480 - 44
         case .theme: return ReaderChromeAppearanceKind.active.themePanelHeight
@@ -2644,14 +2673,11 @@ struct LocalBookReaderView: View {
                             onOpenAppearanceManager: { appearanceManagerMode = .fonts })
         case .theme: themePanel
         case .paging:
-            ReaderPagingPanel(progress: usesPageControls ? bookProgress : progression,
-                totalPages: usesPageControls ? chapterCount : visiblePageCount,
-                currentPage: usesPageControls ? chapter : visiblePage,
+            ReaderPagingPanel(
                 turnPageType: $preferences.turnPageType,
                 pageTurnAnimationEnabled: $preferences.pageTurnAnimationEnabled,
-                followsSystemReduceMotion: $preferences.followsSystemReduceMotion,
-                onProgressChange: seek, onPreviousChapter: { changeChapter(-1) }, onNextChapter: { changeChapter(1) },
-                onShowTutorial: { tutorialPresented = true })
+                followsSystemReduceMotion: $preferences.followsSystemReduceMotion
+            )
         case .interaction: interactionPanel
         case .speech: speechPanel
         case .more: moreTools
@@ -2725,13 +2751,7 @@ struct LocalBookReaderView: View {
                     showsFanjianDialog = true
                 }
                 .accessibilityIdentifier("local.reader.more.fanjian")
-            }.padding(.top, AppSpacing.small)
-            ReaderSettingsDivider()
-            ReaderMoreQuickToggleRow(
-                preferences: preferences,
-                showsAutoDarkMode: !usesPDFImageLayout,
-                autoDarkAccessibilityIdentifier: "local.reader.more.autoDark"
-            )
+            }.padding(.vertical, AppSpacing.small)
             if usesPDFImageLayout {
                 ReaderSettingsDivider()
                 HStack(spacing: 0) {
@@ -2753,22 +2773,28 @@ struct LocalBookReaderView: View {
         }.background(ReaderSettingsStyle.panelBackground)
     }
     private var quickThemes: [ReaderQuickThemeChoice] {
-        ReaderQuickThemeChoice.shortcuts(current: theme)
+        ReaderQuickThemeChoice.shortcuts(
+            current: theme,
+            available: appearance.paletteOptions(for: theme.isDark)
+        )
     }
 
     private var themePanel: some View {
         ReaderThemePanel(
-            selectedTheme: theme,
-            themeOptions: appearance.themeOptions,
+            appearance: appearance,
+            preferences: preferences,
+            isDark: theme.isDark,
             scopeNotice: usesIsolatedOriginalLayout
                 ? "原版版面背景与小说阅读方案独立，调整不会影响小说全局方案。"
                 : preferences.activeEditingScopeNotice,
-            onSelectTheme: selectTheme,
-            onOpenBackgroundManager: { appearanceManagerMode = .backgrounds },
-            onError: { message in appearanceMessage = message },
-            onToggleDayNight: toggleNight,
-            onOpenTypography: { openTypographyEditor() },
-            onOpenMore: { open(.more) }
+            allowsFollowSystem: !usesPDFImageLayout,
+            onSelectColorTheme: selectColorTheme,
+            onSelectWallpaper: selectWallpaper,
+            onSelectMode: { mode in
+                wallpaperActionTask?.cancel()
+                preferences.setAppearanceMode(mode)
+            },
+            onError: { message in appearanceMessage = message }
         )
     }
     private func settingsAction(_ title: String, selected: Bool = false, action: @escaping () -> Void) -> some View {

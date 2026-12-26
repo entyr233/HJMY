@@ -49,6 +49,8 @@
 
 使用 `AppHaptics` 检查应用反馈设置，临界点已反馈的手势在松手时避免重复触发。语音公告、对比度和触控范围复用 [AppAccessibility](../mtsk/Presentation/DesignSystem/AppAccessibility.swift)。交互区以至少 44 × 44 pt 为设计目标，小图标可外扩热区，检查相邻热区不会互相抢占。
 
+首页抽屉与推挤页面：抽屉表面材质只在 [DrawerSidebar](../mtsk/Presentation/Root/DrawerSidebar.swift) 的 `drawerSurfaceBackground(_:)` 按主题声明（经典实底、纸墨墨色渐变、灯下 / 夜阑液态玻璃）；[InkDrawerPushEffect](../mtsk/Presentation/DesignSystem/InkPaperSkin.swift) 的页面投影必须经 `DrawerLeadingEdgeShadowClip` 裁掉朝向抽屉的一侧（局部 `x < 0`），否则投影会垫在玻璃抽屉右缘下方，透出来就是一条黑色接缝线。抽屉下方必须是固定的纸面 / 山水底图，不要在抽屉内部加不透明遮罩去盖接缝。
+
 ### 阅读器翻页与辅助功能
 
 阅读器的轻点和原生翻页手势由 [MTSKReadPageContainer](../mtsk/Presentation/Reader/Engine/MTSKReadPageContainer.swift) 协调。系统开启减弱动态效果时，容器会关闭原生翻页拖动并接入无动画替代手势。验证时分别检查轻点动画设置、系统开关和实际拖动。以下是需要实测的交互与视觉目标。

@@ -154,6 +154,16 @@ final class ReaderScrollModeTests: XCTestCase {
             container.sectionHeight(for: ch1),
             accuracy: 1.0
         )
+
+        // 同一位置换成其他章节，或者失败后用户只重试补载，均不得消费旧点击。
+        for cancel in [false, true] {
+            container.setChapters([ch2], scrollToChapter: 2)
+            container.performTapAction(.previous)
+            container.bindEdgeTap(sourceID: ch2.chapterID, targetID: cancel ? ch1.chapterID : "replacement")
+            if cancel { container.cancelEdgeTap() }
+            container.syncChapters([ch1, ch2], anchorChapterIndex: 2)
+            XCTAssertEqual(container.tableView.contentOffset.y, container.sectionHeight(for: ch1), accuracy: 1)
+        }
     }
 
     func testBackgroundFramePrewarmAndFontLayoutInvalidation() async {

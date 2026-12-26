@@ -736,6 +736,8 @@ struct BookDetailView: View {
                     viewModel.item.wordCount?.nonEmptySingleLine].compactMap { $0 }.filter { !$0.isEmpty }
         let coverWidth: CGFloat = 164
         let coverHeight: CGFloat = 233
+        // 书名列与操作按钮行同宽：长书名缩字或换行后，两侧仍留安全边距，不贴屏边。
+        let heroHorizontalMargin: CGFloat = 24
         return VStack(spacing: 0) {
             DengxiaCover(sourceID: detail.sourceID, coverURL: detail.cover, localPath: viewModel.customCoverLocalPath, title: detail.displayTitle,
                          author: detail.author, width: coverWidth, height: coverHeight, cornerRadius: 7, shadow: false)
@@ -779,8 +781,8 @@ struct BookDetailView: View {
             }
             detailActions
                 .padding(.top, 22)
-            .padding(.horizontal, 24)
         }
+        .padding(.horizontal, heroHorizontalMargin)
         .frame(maxWidth: .infinity)
     }
 

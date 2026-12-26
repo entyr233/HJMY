@@ -434,7 +434,6 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
             readerSourceSwitchItem = nil
             readingItem = nil
             deferredAction = nil
-            requestedLocalBookID = nil
             isEditing = false
             showsShelfTopActions = false
         }

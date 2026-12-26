@@ -40,9 +40,6 @@ extension DrawerSidebar {
             .padding(.bottom, 40)
         }
         .accessibilityIdentifier("drawer.menu.scroll")
-        // 抽屉透出液态玻璃质感（玻璃后面是灯下的山水纸底）。
-        .drawerGlassBackground()
-        .ignoresSafeArea()
     }
 
     private func dengxiaMenuGroup(_ heading: String, items: [DrawerMenuItem]) -> some View {

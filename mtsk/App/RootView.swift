@@ -169,6 +169,7 @@ private enum QuickGroupMoveTarget: Equatable, Identifiable {
 enum HomeMode: String, CaseIterable, Identifiable {
     case bookshelf = "书架"
     case discover = "发现"
+    case recommend = "推荐"
     case stats = "统计"
     case settings = "设置"
 
@@ -179,6 +180,7 @@ enum HomeMode: String, CaseIterable, Identifiable {
         // Own keys: the header switch is narrow, so English uses a shorter word than the shelf title.
         case .bookshelf: String(localized: "home.mode.bookshelf", defaultValue: "书架")
         case .discover: String(localized: "home.mode.discover", defaultValue: "发现")
+        case .recommend: String(localized: "home.mode.recommend", defaultValue: "推荐")
         case .stats: String(localized: "home.mode.stats", defaultValue: "统计")
         case .settings: String(localized: "home.mode.settings", defaultValue: "设置")
         }
@@ -188,6 +190,7 @@ enum HomeMode: String, CaseIterable, Identifiable {
         switch self {
         case .bookshelf: return "bookshelf"
         case .discover: return "discover"
+        case .recommend: return "recommend"
         case .stats: return "stats"
         case .settings: return "settings"
         }
@@ -272,6 +275,7 @@ struct RootView: View {
     @StateObject private var bookshelfViewModel: BookshelfViewModel
     @StateObject private var discoverViewModel: DiscoverViewModel
     @StateObject private var readingStatsViewModel: ReadingStatsViewModel
+    @StateObject private var recommendationViewModel: RecommendationFeedViewModel
     @StateObject private var homeMeViewModel: MeViewModel
     @StateObject private var sourceLibraryViewModel: SourceLibraryViewModel
     @StateObject private var searchViewModelHolder: RootSearchViewModelHolder
@@ -281,6 +285,9 @@ struct RootView: View {
     }
 
     @State private var homeMode: HomeMode = .bookshelf
+    /// 从侧滑抽屉进入推荐页时记录来源，供推荐页液态返回键退回；Dock 标签切换不设置。
+    @State private var enteredRecommendFromDrawer = false
+    @State private var homeModeBeforeRecommend: HomeMode = .bookshelf
 
     /// 悬浮导航栏（沉浸顶栏 + 底部悬浮导航栏）开关。
     @AppStorage(HomeDockSettings.modeKey) private var homeDockModeRaw = HomeDockSettings.defaultMode.rawValue
@@ -462,6 +469,19 @@ struct RootView: View {
         )
         _readingStatsViewModel = StateObject(
             wrappedValue: ReadingStatsViewModel(repository: container.readingStatsRepository)
+        )
+        _recommendationViewModel = StateObject(
+            wrappedValue: RecommendationFeedViewModel(
+                searchBooksUseCase: container.searchBooksUseCase,
+                fetchBookDetailUseCase: container.fetchBookDetailUseCase,
+                fetchSearchHistoryUseCase: container.fetchSearchHistoryUseCase,
+                readingStatsRepository: container.readingStatsRepository,
+                logger: container.logger,
+                sourceRepository: container.sourceRepository,
+                fetchChapterListUseCase: container.fetchChapterListUseCase,
+                progressRepository: container.progressRepository,
+                localBookLibrary: container.localBookLibrary
+            )
         )
         _homeMeViewModel = StateObject(
             wrappedValue: Self.makeMeViewModel(container: container)
@@ -1020,6 +1040,9 @@ struct RootView: View {
             }
         }
         .onChangeCompat(of: homeMode) { mode in
+            if mode != .recommend {
+                enteredRecommendFromDrawer = false
+            }
             if mode == .bookshelf {
                 discoverViewModel.cancelActiveLoads()
             } else {
@@ -1275,6 +1298,17 @@ struct RootView: View {
             case .discover:
                 discoverPageContent(bottomInset: bottomInset, topInset: topInset,
                                     scrollHeader: AnyView(dockHeaderContent(for: .discover)))
+            case .recommend:
+                RecommendedBooksPage(
+                    viewModel: recommendationViewModel,
+                    onSelectBook: { discoverDetailBook = $0 },
+                    onExit: recommendExitAction,
+                    bottomSafeAreaInset: insets.bottom,
+                    topContentInset: topInset
+                )
+                .pageLifecycleLog("RecommendedBooksPage") {
+                    "branch=nativeTab width=\(Int(screenSize.width)) topInset=\(Int(topInset))"
+                }
             case .stats:
                 statsPageContent(bottomInset: bottomInset, topInset: topInset,
                                  scrollHeader: AnyView(dockHeaderContent(for: .stats)))
@@ -1315,7 +1349,18 @@ struct RootView: View {
 
         return ZStack(alignment: .topLeading) {
             Group {
-                if isStandaloneLegacy {
+                if page == .recommend {
+                    RecommendedBooksPage(
+                        viewModel: recommendationViewModel,
+                        onSelectBook: { discoverDetailBook = $0 },
+                        onExit: recommendExitAction,
+                        bottomSafeAreaInset: bottomInset,
+                        topContentInset: insets.top
+                    )
+                    .pageLifecycleLog("RecommendedBooksPage") {
+                        "branch=legacyStandalone width=\(Int(screenSize.width)) topInset=\(Int(insets.top))"
+                    }
+                } else if isStandaloneLegacy {
                     ZStack(alignment: .topLeading) {
                         // 底层固定为书架（经典两段顶栏：书架 | 发现）；切入发现页时保持自身顶栏与书架状态并轻微左移视差。
                         VStack(spacing: 0) {
@@ -1390,6 +1435,17 @@ struct RootView: View {
                             bookshelfPageContent(screenSize: screenSize, topInset: 0, bottomInset: bottomInset, scrollHeader: nil)
                                 .allowsHitTesting(drawerOffset < 0.5 && !isDrawerHorizontalDrag)
                         case .discover: discoverPageContent(bottomInset: bottomInset, topInset: 0, scrollHeader: nil)
+                        case .recommend:
+                            RecommendedBooksPage(
+                                viewModel: recommendationViewModel,
+                                onSelectBook: { discoverDetailBook = $0 },
+                                onExit: recommendExitAction,
+                                bottomSafeAreaInset: bottomInset,
+                                topContentInset: 0
+                            )
+                            .pageLifecycleLog("RecommendedBooksPage") {
+                                "branch=legacyTab width=\(Int(screenSize.width)) topInset=0"
+                            }
                         case .stats: statsPageContent(bottomInset: bottomInset, topInset: 0, scrollHeader: nil)
                         case .settings: settingsPageContent(bottomInset: bottomInset, topInset: 0, showsDockHeader: false)
                         }
@@ -1530,6 +1586,8 @@ struct RootView: View {
                 }
             case .stats:
                 HomeDockHeader(title: String(localized: "home.mode.stats", defaultValue: "统计"))
+            case .recommend:
+                HomeDockHeader(title: String(localized: "home.mode.recommend", defaultValue: "推荐"))
             case .settings:
                 EmptyView()
             }
@@ -2036,9 +2094,22 @@ struct RootView: View {
         return true
     }
 
+    /// 仅抽屉进入推荐页时返回来源页；Dock 标签进入时为 nil。
+    private var recommendExitAction: (() -> Void)? {
+        guard enteredRecommendFromDrawer, homeMode == .recommend else { return nil }
+        return {
+            enteredRecommendFromDrawer = false
+            homeMode = homeModeBeforeRecommend
+        }
+    }
+
     private func handleDrawerItem(_ item: DrawerMenuItem) {
         closeDrawer(animated: true)
         switch item {
+        case .recommend:
+            homeModeBeforeRecommend = homeMode
+            enteredRecommendFromDrawer = true
+            homeMode = .recommend
         case .readingHistory:
             navigationCoordinator.present(.readingHistory)
         case .cloudBackup:

@@ -16,6 +16,7 @@ enum DrawerMenuSection: String, CaseIterable, Codable, Identifiable, Sendable {
 }
 
 enum DrawerMenuEntryID {
+    static let recommend = "recommend"
     static let defaultShelf = "defaultShelf"
     static let manageGroups = "manageGroups"
     static let shelfCustomization = "shelfCustomization"
@@ -80,6 +81,7 @@ struct DrawerMenuConfiguration: Codable, Equatable, Sendable {
             DrawerMenuEntryID.shelfCustomization
         ],
         .tools: [
+            DrawerMenuEntryID.recommend,
             DrawerMenuEntryID.readingStats,
             DrawerMenuEntryID.readingHistory,
             DrawerMenuEntryID.siteManager,

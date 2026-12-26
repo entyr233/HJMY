@@ -92,7 +92,50 @@
         }
       }
     },
-    "书源功能" : {
+    "上午好，接着读吧" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Good morning. Pick up where you left off."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上午好，接着读吧"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上午好，接著讀吧"
+          }
+        }
+      }
+    },
+    "下午好，接着读吧" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Good afternoon. Pick up where you left off."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下午好，接着读吧"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下午好，接著讀吧"
+          }
+        }
+      }
+    },    "书源功能" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -111,6 +154,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "書源功能"
+          }
+        }
+      }
+    },
+    "中午好，午休前读几页吧" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Good afternoon. Read a few pages before your midday break."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中午好，午休前读几页吧"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "中午好，午休前讀幾頁吧"
           }
         }
       }
@@ -180,8 +245,7 @@
           }
         }
       }
-    },
-    "全文搜索" : {
+    },    "全文搜索" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -202,8 +266,7 @@
           }
         }
       }
-    },
-    "内容过滤规则已达上限。" : {
+    },    "内容过滤规则已达上限。" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -222,6 +285,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "內容過濾規則已達上限。"
+          }
+        }
+      }
+    },
+    "傍晚好，暮色里读几页吧" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Good evening. Read a few pages at dusk."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "傍晚好，暮色里读几页吧"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "傍晚好，暮色裡讀幾頁吧"
           }
         }
       }
@@ -289,6 +374,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "可檢查正文段評的同書書源"
+          }
+        }
+      }
+    },
+    "夜深了，读完这章就休息吧" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "It's late. Finish this chapter and get some rest."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "夜深了，读完这章就休息吧"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "夜深了，讀完這章就休息吧"
           }
         }
       }
@@ -669,8 +776,7 @@
           }
         }
       }
-    },
-    "显示阅读提示按钮" : {
+    },    "显示阅读提示按钮" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -692,8 +798,7 @@
           }
         }
       }
-    },
-    "暂无文稿" : {
+    },    "暂无文稿" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -716,7 +821,28 @@
         }
       }
     },
-    "暂时无法打开书源功能" : {
+    "早上好，读几页吧" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Good morning. Read a few pages."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "早上好，读几页吧"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "早上好，讀幾頁吧"
+          }
+        }
+      }
+    },    "暂时无法打开书源功能" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -735,6 +861,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暫時無法開啟書源功能"
+          }
+        }
+      }
+    },
+    "晚上好，接着读吧" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Good evening. Pick up where you left off."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "晚上好，接着读吧"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "晚上好，接著讀吧"
           }
         }
       }

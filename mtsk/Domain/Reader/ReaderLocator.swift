@@ -17,6 +17,49 @@ public enum ReaderChapterDirection: Int, Equatable, Hashable, Sendable {
     case next = 1
 }
 
+/// 目录决定邻章身份，正文缓存只决定邻章是否可立即排版。
+struct ReaderChapterWindow: Equatable, Sendable {
+    enum Neighbor: Equatable, Sendable {
+        case boundary
+        case pending(index: Int, id: String)
+        case ready(index: Int, id: String)
+
+        var index: Int? {
+            switch self {
+            case .boundary: return nil
+            case .pending(let index, _), .ready(let index, _): return index
+            }
+        }
+
+        func matches(_ offset: Int, id: String) -> Bool {
+            switch self {
+            case .boundary: return false
+            case .pending(let index, let expected), .ready(let index, let expected):
+                return index == offset && (expected.isEmpty || expected == id)
+            }
+        }
+    }
+
+    let center: Int
+    let previous: Neighbor
+    let next: Neighbor
+
+    func contains(_ index: Int) -> Bool {
+        center == index || previous.index == index || next.index == index
+    }
+
+    func matchesNeighbor(_ index: Int, id: String) -> Bool {
+        previous.matches(index, id: id) || next.matches(index, id: id)
+    }
+
+    /// 本地分章和 PDF 的阅读顺序已经按正文排列。
+    static func contiguous(around center: Int, count: Int) -> Self {
+        Self(center: center,
+             previous: center > 0 ? .pending(index: center - 1, id: "") : .boundary,
+             next: center + 1 < count ? .pending(index: center + 1, id: "") : .boundary)
+    }
+}
+
 struct ReaderScreenSize: Codable, Hashable, Sendable {
     let width: Double
     let height: Double

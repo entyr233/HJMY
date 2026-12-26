@@ -14,6 +14,25 @@ import XCTest
 @testable import mtsk
 
 final class ActualReadingConfirmationTests: XCTestCase {
+    @MainActor
+    func testReopenedStoreRejectsLateProgressFromPreviousBook() throws {
+        let suite = "mtsk.tests.resume.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = LastActualReadingStore(defaults: defaults)
+        let oldTime = Date(timeIntervalSince1970: 1_000)
+        var previous = ActualReadingSessionGate()
+        previous.confirmActualReading(eventTime: oldTime)
+        let exitSource = previous.invalidateCapturingProgressSaveSource()
+        XCTAssertTrue(first.record(bookID: "new", sourceID: "online", mediaKind: "text",
+                                   isLocal: false, lastReadAt: oldTime.addingTimeInterval(5), source: .actualReading))
+
+        let reopened = LastActualReadingStore(defaults: defaults)
+        XCTAssertFalse(reopened.record(bookID: "old", sourceID: "local", mediaKind: "text",
+                                       isLocal: true, lastReadAt: oldTime, source: exitSource))
+        XCTAssertEqual(reopened.latest?.bookID, "new")
+    }
+
     func testGateRejectsProgressSaveBeforeConfirmationAndForNonActualSources() {
         var gate = ActualReadingSessionGate()
         XCTAssertTrue(gate.isActive)
