@@ -16,9 +16,9 @@ class PureSwiftTestsManifestChecks(unittest.TestCase):
         manifest = runner.load_manifest(runner.DEFAULT_MANIFEST)
         errors, stats = runner.validate_manifest(ROOT, manifest)
         self.assertEqual(errors, [], f"Manifest validation failed: {errors}")
-        self.assertEqual(stats["source_count"], 5)
-        self.assertEqual(stats["test_file_count"], 6)
-        self.assertGreaterEqual(stats["test_case_count"], 30)
+        self.assertEqual(stats["source_count"], 8)
+        self.assertEqual(stats["test_file_count"], 8)
+        self.assertGreaterEqual(stats["test_case_count"], 40)
 
         with tempfile.TemporaryDirectory() as tmp:
             pkg_dir = runner.stage_package(ROOT, manifest, Path(tmp))

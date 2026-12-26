@@ -3547,12 +3547,6 @@ struct RootView: View {
         if replacingCurrent { historyLocalOpeningBookID = nil }
         else if historyLocalOpeningBookID != nil || historyLocalReader != nil { return }
         guard book.format == .epub else {
-            LastActualReadingStore.shared.record(
-                bookID: book.id,
-                sourceID: "",
-                mediaKind: "text",
-                isLocal: true
-            )
             historyLocalReader = HistoryLocalReaderPresentation(
                 book: book,
                 epubSpineLayout: .unknown,
@@ -3571,12 +3565,6 @@ struct RootView: View {
             }.value
             guard historyLocalOpeningBookID == bookID else { return }
             historyLocalOpeningBookID = nil
-            LastActualReadingStore.shared.record(
-                bookID: book.id,
-                sourceID: "",
-                mediaKind: isComic ? "comic" : "text",
-                isLocal: true
-            )
             historyLocalReader = HistoryLocalReaderPresentation(
                 book: book,
                 epubSpineLayout: layout,

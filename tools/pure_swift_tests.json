@@ -5,13 +5,20 @@
   "swiftToolsVersion": "5.10",
   "notes": "Curated zero-stub pure-Foundation subset compiled in an ephemeral SwiftPM package for fast cross-platform (Windows/Linux/macOS) verification without modifying mtsk.xcodeproj.",
   "sources": [
+    "mtsk/App/LastActualReadingStore.swift",
+    "mtsk/App/ShelfResumeSelector.swift",
     "mtsk/Application/ViewModels/AudioBookPlaybackStateMachine.swift",
     "mtsk/Core/CloudSync/ReadingSyncScheduler.swift",
     "mtsk/Core/Speech/BackgroundPlaybackKeepAlive.swift",
     "mtsk/Core/Speech/SpeechCueProgressEstimator.swift",
-    "mtsk/Domain/Models/SourceGroupTags.swift"
+    "mtsk/Domain/Models/SourceGroupTags.swift",
+    "mtsk/Domain/Reader/ReaderLocator.swift"
   ],
   "tests": [
+    {
+      "path": "mtskTests/ActualReadingConfirmationTests.swift",
+      "framework": "xctest"
+    },
     {
       "path": "mtskTests/AudioBookInterruptionStateTests.swift",
       "framework": "xctest"
@@ -26,6 +33,10 @@
     },
     {
       "path": "mtskTests/ReadingSyncSchedulerTests.swift",
+      "framework": "xctest"
+    },
+    {
+      "path": "mtskTests/ShelfResumeSelectorTests.swift",
       "framework": "xctest"
     },
     {
