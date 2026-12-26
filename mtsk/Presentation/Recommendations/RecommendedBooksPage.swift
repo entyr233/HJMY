@@ -43,6 +43,7 @@ struct RecommendedBooksPage: View {
                                 .padding(.top, 12)
                         }
                         filterBar
+                            .reservesHomeSwipe()
                             .padding(.horizontal, 16)
                             .padding(.top, 12)
                         content
@@ -225,6 +226,7 @@ struct RecommendedBooksPage: View {
             }
         } else {
             heroSection
+                .reservesHomeSwipe()
             heroDots.padding(.top, 8)
             if !viewModel.activeKeywords.isEmpty {
                 keywordRow.padding(.horizontal, 16).padding(.top, 10)

@@ -21,7 +21,7 @@ final class BookshelfDrawerPolicyTests: XCTestCase {
         XCTAssertTrue(BookshelfDrawerPolicy.allowsHorizontalDragStart(
             page: .bookshelf, drawerOffset: 0, startX: 190, inReservedArea: true
         ))
-        for page in [HomeMode.discover, .stats, .settings] {
+        for page in [HomeMode.discover, .recommend, .stats, .settings] {
             XCTAssertTrue(BookshelfDrawerPolicy.allowsHorizontalDragStart(
                 page: page, drawerOffset: 0, startX: 190, inReservedArea: false
             ))
