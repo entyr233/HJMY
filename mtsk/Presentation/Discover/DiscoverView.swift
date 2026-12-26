@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 struct DiscoverView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -802,26 +803,85 @@ struct DiscoverView: View {
     }
 }
 
-/// 顶栏只根据传入的书源显示设置入口，菜单项无需订阅发现页加载进度。
-struct DiscoverSourceSettingsButton<Label: View>: View {
-    let source: StoredSource?
+/// 发现页加载内容时保留正在展示的原生菜单，只有切换书源时更新操作项。
+struct DiscoverHeaderMenu: UIViewRepresentable {
     let viewModel: DiscoverViewModel
-    let onOpenSettings: (String) -> Void
-    @ViewBuilder let label: () -> Label
+    let sourceAlias: String?
+    let openSettings: (String) -> Void
+    let manageSources: () -> Void
 
-    var body: some View {
-        if let source {
-            Button {
-                // 让系统菜单先提交关闭操作，再记录设置基线并打开详情。
-                DispatchQueue.main.async {
+    func makeUIView(context: Context) -> MenuButton {
+        let button = MenuButton(frame: .zero)
+        let configuration = UIImage.SymbolConfiguration(pointSize: 15.5, weight: .semibold)
+        button.setImage(UIImage(systemName: "ellipsis", withConfiguration: configuration), for: .normal)
+        button.showsMenuAsPrimaryAction = true
+        button.accessibilityLabel = String(localized: "更多操作")
+        button.accessibilityIdentifier = "discover.header.more"
+        return button
+    }
+
+    func updateUIView(_ button: MenuButton, context: Context) {
+        button.tintColor = UIColor(InkPaper.primaryText)
+        guard button.menu == nil || button.sourceAlias != sourceAlias else { return }
+        button.sourceAlias = sourceAlias
+        var items: [UIMenuElement] = []
+        if let sourceAlias {
+            let settings = UIAction(title: String(localized: "书源设置"), image: UIImage(systemName: "gearshape")) { [weak button] _ in
+                button?.afterDismissal {
+                    guard let source = viewModel.selectedSource, source.alias == sourceAlias else { return }
                     viewModel.beginSettingsRoundTrip(for: source)
-                    onOpenSettings(source.alias)
+                    openSettings(sourceAlias)
                 }
-            } label: {
-                label()
             }
-            .accessibilityLabel("书源设置")
-            .accessibilityIdentifier("discover.source.settings")
+            settings.accessibilityIdentifier = "discover.source.settings"
+            items.append(settings)
+        }
+        items.append(UIAction(title: String(localized: "切换书源"), image: UIImage(systemName: "arrow.left.arrow.right")) { [weak button] _ in
+            button?.afterDismissal { viewModel.isSourceSheetPresented = true }
+        })
+        if sourceAlias != nil {
+            items.append(UIAction(title: String(localized: "刷新书源"), image: UIImage(systemName: "arrow.clockwise")) { _ in
+                Task { await viewModel.refreshCurrentSource() }
+            })
+        }
+        let manage = UIAction(title: String(localized: "管理书源"), image: UIImage(systemName: "books.vertical")) { [weak button] _ in
+            button?.afterDismissal(manageSources)
+        }
+        items.append(UIMenu(options: .displayInline, children: [manage]))
+        button.menu = UIMenu(children: items)
+    }
+
+    final class MenuButton: UIButton {
+        var sourceAlias: String?
+        private var presentingMenu = false
+        private var pendingAction: (() -> Void)?
+
+        func afterDismissal(_ action: @escaping () -> Void) {
+            if presentingMenu { pendingAction = action } else { action() }
+        }
+
+        override func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
+            animator: (any UIContextMenuInteractionAnimating)?
+        ) {
+            presentingMenu = true
+            super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+        }
+
+        override func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
+            animator: (any UIContextMenuInteractionAnimating)?
+        ) {
+            super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+            // 菜单关闭动画结束后再推入设置页或呈现切源面板。
+            let finish = { [weak self] in
+                guard let self else { return }
+                self.presentingMenu = false
+                let action = self.pendingAction
+                self.pendingAction = nil
+                action?()
+            }
+            if let animator { animator.addCompletion(finish) } else { finish() }
         }
     }
 }

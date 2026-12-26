@@ -691,7 +691,7 @@ struct MTSKUIKitReaderBridgeView: UIViewControllerRepresentable {
             }
         }
 
-        func readerHost(
+        @MainActor func readerHost(
             _ host: MTSKReaderEngineHostViewController,
             didChangePage pageIndex: Int,
             inChapter chapterIndex: Int,

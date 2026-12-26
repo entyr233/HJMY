@@ -22,7 +22,7 @@ public protocol MTSKReaderEngineHostDelegate: AnyObject {
         totalPages: Int,
         pageText: String
     )
-    func readerHost(_ host: MTSKReaderEngineHostViewController, didChangePage pageIndex: Int, inChapter chapterIndex: Int, totalPages: Int, pageText: String)
+    @MainActor func readerHost(_ host: MTSKReaderEngineHostViewController, didChangePage pageIndex: Int, inChapter chapterIndex: Int, totalPages: Int, pageText: String)
     func readerHost(_ host: MTSKReaderEngineHostViewController, didCompletePaginationWithTotalPages totalPages: Int)
     func readerHostRequestPreviousChapter(_ host: MTSKReaderEngineHostViewController)
     func readerHostRequestNextChapter(_ host: MTSKReaderEngineHostViewController)
@@ -46,7 +46,7 @@ public protocol MTSKReaderEngineHostDelegate: AnyObject {
 public extension MTSKReaderEngineHostDelegate {
     func readerHost(_ host: MTSKReaderEngineHostViewController, configureRole selection: ReaderRoleSelection) {}
     func readerHost(_ host: MTSKReaderEngineHostViewController, didPerformSelectionAction context: ReaderSelectionActionContext) {}
-    func readerHost(
+    @MainActor func readerHost(
         _ host: MTSKReaderEngineHostViewController,
         didChangePage pageIndex: Int,
         inChapter chapterIndex: Int,
@@ -60,7 +60,7 @@ public extension MTSKReaderEngineHostDelegate {
         readerHost(host, didChangePage: pageIndex, inChapter: chapterIndex, totalPages: totalPages, pageText: pageText)
     }
 
-    func readerHost(_ host: MTSKReaderEngineHostViewController, didChangePage pageIndex: Int, inChapter chapterIndex: Int, totalPages: Int, pageText: String) {}
+    @MainActor func readerHost(_ host: MTSKReaderEngineHostViewController, didChangePage pageIndex: Int, inChapter chapterIndex: Int, totalPages: Int, pageText: String) {}
     func readerHostDidBeginUserNavigation(_ host: MTSKReaderEngineHostViewController) {}
     func readerHostDidRequestSwipeUpExit(_ host: MTSKReaderEngineHostViewController) {}
     func readerHost(

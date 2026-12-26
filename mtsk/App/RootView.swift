@@ -1591,7 +1591,7 @@ struct RootView: View {
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(InkPaper.primaryText)
                         .frame(width: 38, height: 38)
-                        .modifier(DiscoverHeaderCapsule())
+                        .modifier(DiscoverHeaderCapsule(interactive: true))
                         .appExpandedHitArea(visibleSize: 38)
                 }
                 .buttonStyle(AppPressableButtonStyle())
@@ -1634,7 +1634,7 @@ struct RootView: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 38)
-            .modifier(DiscoverHeaderCapsule())
+            .modifier(DiscoverHeaderCapsule(interactive: true))
             .padding(.vertical, 3)
             .contentShape(Capsule())
             .padding(.vertical, -3)
@@ -1674,7 +1674,13 @@ struct RootView: View {
                 discoverHeaderPillDivider
             }
 
-            discoverHeaderMoreMenu
+            DiscoverHeaderMenu(
+                viewModel: discoverViewModel,
+                sourceAlias: discoverViewModel.selectedSource?.alias,
+                openSettings: { navigationCoordinator.present(.sourceDetail(alias: $0)) },
+                manageSources: { navigationCoordinator.present(.siteManager) }
+            )
+            .frame(width: 44, height: 44)
         }
         .frame(height: 38)
         .modifier(DiscoverHeaderCapsule())
@@ -1694,49 +1700,6 @@ struct RootView: View {
             .fill(InkPaper.separator)
             .frame(width: 0.5, height: 16)
             .accessibilityHidden(true)
-    }
-
-    /// 发现页顶栏右侧 `⋯` 原生菜单：收纳书源设置、切换书源、刷新与管理入口，避免与底栏「设置」撞图标。
-    private var discoverHeaderMoreMenu: some View {
-        Menu {
-            DiscoverSourceSettingsButton(
-                source: discoverViewModel.selectedSource,
-                viewModel: discoverViewModel,
-                onOpenSettings: { alias in
-                    navigationCoordinator.present(.sourceDetail(alias: alias))
-                }
-            ) {
-                Label("书源设置", systemImage: "gearshape")
-            }
-
-            Button {
-                discoverViewModel.isSourceSheetPresented = true
-            } label: {
-                Label("切换书源", systemImage: "arrow.left.arrow.right")
-            }
-
-            if discoverViewModel.selectedSource != nil {
-                Button {
-                    Task { await discoverViewModel.refreshCurrentSource() }
-                } label: {
-                    Label("刷新书源", systemImage: "arrow.clockwise")
-                }
-            }
-
-            Divider()
-
-            Button {
-                navigationCoordinator.present(.siteManager)
-            } label: {
-                Label("管理书源", systemImage: "books.vertical")
-            }
-        } label: {
-            discoverHeaderPillSlot { Image(systemName: "ellipsis") }
-        }
-        .buttonStyle(.plain)
-        .contentShape(Rectangle())
-        .accessibilityLabel("更多操作")
-        .accessibilityIdentifier("discover.header.more")
     }
 
     @ViewBuilder
@@ -4293,19 +4256,21 @@ private struct InkDiscoverTitleFont: ViewModifier {
 
 /// 发现页顶栏胶囊底：iOS 26+ 全主题走原生液态玻璃；低版本 / 降低透明度下灯下保持纸面胶囊，其余主题复用全局 appGlass。
 private struct DiscoverHeaderCapsule: ViewModifier {
+    // 单个按钮使用玻璃按压反馈，组合工具栏由各自的控件处理触摸。
+    var interactive = false
     private var shape: Capsule { Capsule(style: .continuous) }
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if HomeHeaderAppearanceKind.active == .dengxia {
-            content.nativeGlass(in: shape, interactive: true) {
+            content.nativeGlass(in: shape, interactive: interactive) {
                 shape.fill(InkPaper.surface.opacity(0.82))
             }
         } else {
             content.appGlass(
                 in: shape,
                 fallback: InkPaper.fieldFill,
-                interactive: true,
+                interactive: interactive,
                 opaqueFallback: InkPaper.fieldFill
             )
         }
