@@ -35,13 +35,13 @@ struct DiscoverSourcePickerView: View {
             List {
                 if let current {
                     SwiftUI.Section {
-                        currentCard(current, proxy: proxy)
+                        currentCard(current, groups: groups, proxy: proxy)
                             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                             .listRowBackground(Color.clear)
                     }
                     .id(Self.topAnchor)
                 }
-                if sections.allSatisfy({ $0.sources.isEmpty }) {
+                if groups.isEmpty {
                     SwiftUI.Section {
                         AppPageStateView(
                             kind: .empty,
@@ -55,11 +55,11 @@ struct DiscoverSourcePickerView: View {
                         SwiftUI.Section {
                             if isSearching || !collapsed.contains(section.id) {
                                 ForEach(section.sources) { source in
-                                row(source)
-                                    .id(source.alias)
-                                    .inkListRowSurface()
-                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) { pinButton(source) }
-                                    .contextMenu { pinButton(source) }
+                                    // SourceSummary.id 就是 alias，定位和列表复用共用 ForEach 的标识。
+                                    row(source)
+                                        .inkListRowSurface()
+                                        .swipeActions(edge: .trailing, allowsFullSwipe: false) { pinButton(source) }
+                                        .contextMenu { pinButton(source) }
                                 }
                             }
                         } header: {
@@ -98,12 +98,12 @@ struct DiscoverSourcePickerView: View {
             .appSettingsSurface()
             .onAppear {
                 guard !hasInitialScrolled else { return }
-                scrollToTarget(sourceID: locatableTargetAlias, proxy: proxy, animated: true)
+                scrollToTarget(sourceID: locatableTargetAlias, groups: groups, proxy: proxy)
             }
             .onChangeCompat(of: locatableTargetAlias) { alias in
                 scrollTask?.cancel()
                 guard !hasInitialScrolled else { return }
-                scrollToTarget(sourceID: alias, proxy: proxy, animated: true)
+                scrollToTarget(sourceID: alias, groups: groups, proxy: proxy)
             }
             .onDisappear {
                 scrollTask?.cancel()
@@ -174,12 +174,48 @@ struct DiscoverSourcePickerView: View {
     private static let topAnchor = "discover-source-top"
     private static func sectionAnchor(_ id: String) -> String { "discover-source-section-" + id }
 
+    /// 搜索和分类只依赖书源目录与搜索词，置顶操作复用分类结果。
+    static func sections(for sources: [SourceSummary], query: String) -> [Section] {
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        let locale = Locale.current
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: options, locale: locale)
+        var byType: [String: [SourceSummary]] = [:]
+        for source in sources {
+            if !keyword.isEmpty {
+                let matches = [source.name, source.sourceURL, source.alias].contains {
+                    $0.folding(options: options, locale: locale).contains(keyword)
+                }
+                guard matches else { continue }
+            }
+            let type = source.sourceType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            byType[type, default: []].append(source)
+        }
+        return [
+            Section(id: "text", title: String(localized: "小说"), symbol: "book.closed", sources: byType["text"] ?? []),
+            Section(id: "comic", title: String(localized: "漫画"), symbol: "photo.on.rectangle", sources: byType["comic"] ?? []),
+            Section(id: "audio", title: String(localized: "音频"), symbol: "headphones", sources: byType["audio"] ?? []),
+            Section(id: "video", title: String(localized: "视频"), symbol: "play.rectangle", sources: byType["video"] ?? [])
+        ].filter { !$0.sources.isEmpty }
+    }
+
     static func grouped(_ sections: [Section], pinned: Set<String>) -> [Section] {
-        var groups = sections.map { section in
-            Section(id: section.id, title: section.title, symbol: section.symbol,
-                    sources: section.sources.filter { !pinned.contains($0.alias) })
-        }.filter { !$0.sources.isEmpty }
-        let favorites = sections.flatMap(\.sources).filter { pinned.contains($0.alias) }
+        guard !pinned.isEmpty else { return sections }
+        var groups: [Section] = []
+        var favorites: [SourceSummary] = []
+        for section in sections {
+            var remaining: [SourceSummary] = []
+            for source in section.sources {
+                if pinned.contains(source.alias) {
+                    favorites.append(source)
+                } else {
+                    remaining.append(source)
+                }
+            }
+            if !remaining.isEmpty {
+                groups.append(Section(id: section.id, title: section.title, symbol: section.symbol, sources: remaining))
+            }
+        }
         if !favorites.isEmpty {
             groups.insert(Section(id: "pinned", title: String(localized: "已置顶"), symbol: "pin.fill", sources: favorites), at: 0)
         }
@@ -189,8 +225,20 @@ struct DiscoverSourcePickerView: View {
     private func pinButton(_ source: SourceSummary) -> some View {
         let isPinned = pinned.contains(source.alias)
         return Button {
-            if isPinned { pinned.remove(source.alias) } else { pinned.insert(source.alias) }
-            UserDefaults.standard.set(Array(pinned), forKey: "site_manager_pinned_top_ids")
+            scrollTask?.cancel()
+            // 先交还侧滑或长按菜单的行，再一次性更新跨分组移动和分组增删。
+            DispatchQueue.main.async {
+                guard pinned.contains(source.alias) == isPinned else { return }
+                var updated = pinned
+                if isPinned { updated.remove(source.alias) } else { updated.insert(source.alias) }
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    hasInitialScrolled = true
+                    pinned = updated
+                }
+                UserDefaults.standard.set(Array(updated), forKey: "site_manager_pinned_top_ids")
+            }
         } label: {
             Label(isPinned ? "取消置顶" : "置顶", systemImage: isPinned ? "pin.slash" : "pin")
         }
@@ -204,12 +252,10 @@ struct DiscoverSourcePickerView: View {
         Self.canLocate(sourceID: targetAlias, in: sections) ? targetAlias : nil
     }
 
-    private func scrollToTarget(sourceID: String?, proxy: ScrollViewProxy, animated: Bool, revealCollapsed: Bool = false) {
-        guard Self.canLocate(sourceID: sourceID, in: sections) else { return }
-        guard let sourceID else { return }
+    private func scrollToTarget(sourceID: String?, groups: [Section], proxy: ScrollViewProxy, revealCollapsed: Bool = false) {
+        guard let sourceID, let group = groups.first(where: { $0.sources.contains { $0.alias == sourceID } }) else { return }
 
-        if !isSearching, let group = Self.grouped(sections, pinned: pinned).first(where: { $0.sources.contains { $0.alias == sourceID } }),
-           collapsed.contains(group.id) {
+        if !isSearching, collapsed.contains(group.id) {
             guard revealCollapsed else { return }
             collapsed.remove(group.id)
             UserDefaults.standard.set(Array(collapsed), forKey: "discover.collapsedSourceGroups")
@@ -219,11 +265,7 @@ struct DiscoverSourcePickerView: View {
             // 等待 SwiftUI List 完成初次挂载与 Cell 布局测量
             try? await Task.sleep(nanoseconds: 120_000_000)
             guard !Task.isCancelled else { return }
-            if animated {
-                withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) {
-                    proxy.scrollTo(sourceID, anchor: .center)
-                }
-            } else {
+            withAnimation(AppMotion.panel(reduceMotion: reduceMotion)) {
                 proxy.scrollTo(sourceID, anchor: .center)
             }
             hasInitialScrolled = true
@@ -247,10 +289,10 @@ struct DiscoverSourcePickerView: View {
         }
     }
 
-    private func currentCard(_ source: SourceSummary, proxy: ScrollViewProxy) -> some View {
+    private func currentCard(_ source: SourceSummary, groups: [Section], proxy: ScrollViewProxy) -> some View {
         HStack(spacing: AppSpacing.small) {
             Button {
-                scrollToTarget(sourceID: source.alias, proxy: proxy, animated: true, revealCollapsed: true)
+                scrollToTarget(sourceID: source.alias, groups: groups, proxy: proxy, revealCollapsed: true)
             } label: {
                 HStack(spacing: AppSpacing.compact) {
                     SourceMonogram(name: source.name, tint: accent, size: compactSheet ? 40 : 48)

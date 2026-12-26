@@ -183,6 +183,7 @@ struct DiscoverView: View {
                 }
             } else {
                 topTabBar
+                    .reservesHomeSwipe()
                 if !viewModel.activeEntries.isEmpty {
                     categoryFlowLayout
                     // 透明页面底（灯下）不画整行分隔线，免得在山水底上出现接缝。
@@ -547,6 +548,7 @@ struct DiscoverView: View {
                         }
                         .padding(.horizontal, 7)
                     }
+                    .reservesHomeSwipe()
                     if dimension.rows.count > 1 {
                         categoryExpansionButton(dimension.id, expanded: false)
                     }
@@ -800,18 +802,21 @@ struct DiscoverView: View {
     }
 }
 
-/// 发现页顶栏菜单共用的书源设置入口：统一点击动作（记录设置往返基线 → 打开书源详情）与无障碍标识；无已选书源时不显示。
+/// 顶栏只根据传入的书源显示设置入口，菜单项无需订阅发现页加载进度。
 struct DiscoverSourceSettingsButton<Label: View>: View {
     let source: StoredSource?
-    @ObservedObject var viewModel: DiscoverViewModel
+    let viewModel: DiscoverViewModel
     let onOpenSettings: (String) -> Void
     @ViewBuilder let label: () -> Label
 
     var body: some View {
         if let source {
             Button {
-                viewModel.beginSettingsRoundTrip(for: source)
-                onOpenSettings(source.alias)
+                // 让系统菜单先提交关闭操作，再记录设置基线并打开详情。
+                DispatchQueue.main.async {
+                    viewModel.beginSettingsRoundTrip(for: source)
+                    onOpenSettings(source.alias)
+                }
             } label: {
                 label()
             }

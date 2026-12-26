@@ -236,12 +236,6 @@ private struct RootHomeHeaderMetrics {
 
 /// 导航路由使用全局 AppRoute（支持书源感知、工作流上下文与类型安全序列化）
 
-private struct SourcePickerSectionModel: Identifiable {
-    let id: String
-    let title: String
-    let sources: [SourceSummary]
-}
-
 private struct HistoryLocalReaderPresentation: Identifiable {
     let book: LocalBook
     let epubSpineLayout: EPUBPublicationParser.SpineLayout
@@ -537,41 +531,6 @@ struct RootView: View {
         )
     }
 
-    private var sourcePickerSections: [SourcePickerSectionModel] {
-        let filteredSources = discoverViewModel.sources.filter(sourceMatchesPickerQuery(_:))
-        return [
-            SourcePickerSectionModel(
-                id: "text",
-                title: String(localized: "小说"),
-                sources: filteredSources.filter { normalizedSourceType($0) == "text" }
-            ),
-            SourcePickerSectionModel(
-                id: "comic",
-                title: String(localized: "漫画"),
-                sources: filteredSources.filter { normalizedSourceType($0) == "comic" }
-            ),
-            SourcePickerSectionModel(
-                id: "audio",
-                title: String(localized: "音频"),
-                sources: filteredSources.filter { normalizedSourceType($0) == "audio" }
-            ),
-            SourcePickerSectionModel(
-                id: "video",
-                title: String(localized: "视频"),
-                sources: filteredSources.filter { normalizedSourceType($0) == "video" }
-            )
-        ]
-    }
-
-    private static func sourcePickerSymbol(_ id: String) -> String {
-        switch id {
-        case "comic": return "photo.on.rectangle"
-        case "audio": return "headphones"
-        case "video": return "play.rectangle"
-        default: return "book.closed"
-        }
-    }
-
     private var discoverSourceName: String {
         let name = discoverViewModel.selectedSource?.source.sourceName
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -627,7 +586,7 @@ struct RootView: View {
                     homeRootPage(size: geo.size, menuWidth: menuWidth, insets: geo.safeAreaInsets)
 
                     // 抽屉与遮罩挂在根层：自定义底栏下无论哪一页位于最左端，右滑都能拉出同一套
-                    // 抽屉；其余页面左缘右滑则按当前可见导航顺序退回上一页。
+                    // 抽屉；其余页面右滑按当前可见导航顺序退回上一页。
                     if drawerOffset > 0.5 {
                         // 参考截图里露出的书架是原色（#FAFAFA），香色抽屉不压暗，只拦截点击用来收起（对标 CWMaskView）。
                         Color.clear
@@ -1320,7 +1279,7 @@ struct RootView: View {
         .modifier(InkDrawerPushEffect(progress: drawerProgress))
         .offset(x: drawerOffset)
         .contentShape(Rectangle())
-        .modifier(homeEdgeSwipeGesture(
+        .modifier(homeHorizontalSwipeGesture(
             page: tab,
             screenWidth: screenSize.width,
             menuWidth: menuWidth,
@@ -1459,7 +1418,7 @@ struct RootView: View {
         }
         .frame(width: screenSize.width, height: pageHeight, alignment: .topLeading)
         .contentShape(Rectangle())
-        .modifier(homeEdgeSwipeGesture(
+        .modifier(homeHorizontalSwipeGesture(
             page: page,
             screenWidth: screenSize.width,
             menuWidth: menuWidth,
@@ -1683,6 +1642,7 @@ struct RootView: View {
         .buttonStyle(AppPressableButtonStyle())
         .accessibilityLabel("当前书源\(discoverSourceName)，切换书源")
         .accessibilityIdentifier(discoverSourceIdentifier)
+        .reservesHomeSwipe()
     }
 
     /// 发现页右侧单组融合玻璃工具胶囊：按状态收敛为 `[⋯]`、`[👤 | ⋯]`、`[🔍 | ⋯]` 或 `[🔍 | 👤 | ⋯]`。
@@ -1716,19 +1676,17 @@ struct RootView: View {
 
             discoverHeaderMoreMenu
         }
-        .padding(.horizontal, 2)
-        .frame(minWidth: 38, minHeight: 38)
+        .frame(height: 38)
         .modifier(DiscoverHeaderCapsule())
+        .reservesHomeSwipe()
     }
 
     private func discoverHeaderPillSlot<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         content()
             .font(.system(size: 15.5, weight: .semibold))
             .foregroundStyle(InkPaper.primaryText)
-            .frame(width: 34, height: 38)
-            .padding(.vertical, 3)
+            .frame(width: 44, height: 44)
             .contentShape(Rectangle())
-            .padding(.vertical, -3)
     }
 
     private var discoverHeaderPillDivider: some View {
@@ -1775,6 +1733,8 @@ struct RootView: View {
         } label: {
             discoverHeaderPillSlot { Image(systemName: "ellipsis") }
         }
+        .buttonStyle(.plain)
+        .contentShape(Rectangle())
         .accessibilityLabel("更多操作")
         .accessibilityIdentifier("discover.header.more")
     }
@@ -1977,9 +1937,7 @@ struct RootView: View {
         onSelect: @escaping (SourceSummary) -> Void
     ) -> some View {
         DiscoverSourcePickerView(
-            sections: sourcePickerSections.map {
-                DiscoverSourcePickerView.Section(id: $0.id, title: $0.title, symbol: Self.sourcePickerSymbol($0.id), sources: $0.sources)
-            },
+            sections: DiscoverSourcePickerView.sections(for: discoverViewModel.sources, query: sourcePickerSearchText),
             current: sourcePickerSearchText.isEmpty ? discoverViewModel.selectedSource.map(SourceSummary.init) : nil,
             selectedAlias: pendingDiscoverSourceAlias,
             isSearching: !sourcePickerSearchText.isEmpty,
@@ -2873,7 +2831,7 @@ struct RootView: View {
         case .openDrawer:
             return .drawer
         case .stepBack(let target):
-            if page == .discover, target == .bookshelf, isDiscoverBackGuarded(trigger: "edgeSwipe") {
+            if page == .discover, target == .bookshelf, isDiscoverBackGuarded(trigger: "homeSwipe") {
                 return nil
             }
             if isStandaloneLegacy, page == .discover, target == .bookshelf {
@@ -2883,7 +2841,7 @@ struct RootView: View {
         }
     }
 
-    private func homeEdgeSwipeGesture(
+    private func homeHorizontalSwipeGesture(
         page: HomeMode,
         screenWidth: CGFloat,
         menuWidth: CGFloat,
@@ -2891,29 +2849,34 @@ struct RootView: View {
     ) -> BookshelfHorizontalDrag {
         BookshelfHorizontalDrag(
             isActive: $isDrawerGestureActive,
-            shouldReceiveTouch: { startLocation in
+            shouldReceiveTouch: { startLocation, inReservedArea in
                 guard !isBookshelfEditing, page == homeMode else { return false }
+                if drawerOffset < 0.5 && BookshelfSwipeGate.isBlockingDrawer { return false }
                 return BookshelfDrawerPolicy.allowsHorizontalDragStart(
+                    page: page,
                     drawerOffset: drawerOffset,
-                    startX: startLocation.x
+                    startX: startLocation.x,
+                    inReservedArea: inReservedArea
                 )
             },
-            canBegin: { startLocation, velocity in
+            canBegin: { velocity in
                 guard !isBookshelfEditing, page == homeMode else { return false }
                 return BookshelfDrawerPolicy.classifyDrawerDrag(
                     drawerOffset: drawerOffset,
                     translation: velocity,
-                    isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer,
-                    startX: startLocation.x
+                    isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer
                 ) == .horizontal
             },
             onChanged: { value in
                 if drawerAxisDecision == .undecided {
+                    guard value.isStartAllowed else {
+                        drawerAxisDecision = .vertical
+                        return
+                    }
                     let decision = BookshelfDrawerPolicy.classifyDrawerDrag(
                         drawerOffset: drawerOffset,
                         translation: value.translation,
-                        isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer,
-                        startX: value.startLocation.x
+                        isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer
                     )
                     if decision == .horizontal {
                         guard let mode = resolveHorizontalSwipeMode(
@@ -2963,14 +2926,14 @@ struct RootView: View {
                 activeHorizontalSwipeMode = nil
                 if mode == nil,
                    !value.isCancelled,
+                   value.isStartAllowed,
                    previousDecision == .undecided,
                    page == homeMode,
                    !isBookshelfEditing,
                    BookshelfDrawerPolicy.classifyDrawerDrag(
                        drawerOffset: drawerOffset,
                        translation: value.translation,
-                       isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer,
-                       startX: value.startLocation.x
+                       isBlockingDrawer: BookshelfSwipeGate.isBlockingDrawer
                    ) == .horizontal {
                     mode = resolveHorizontalSwipeMode(
                         page: page,
@@ -3271,28 +3234,6 @@ struct RootView: View {
             ),
             premiumGate: container.premiumGate
         )
-    }
-
-    private func sourceMatchesPickerQuery(_ source: SourceSummary) -> Bool {
-        let query = sourcePickerSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return true }
-
-        let haystacks = [
-            source.name,
-            source.sourceURL,
-            source.alias
-        ]
-        let normalizedQuery = query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-        return haystacks.contains {
-            $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-                .contains(normalizedQuery)
-        }
-    }
-
-    private func normalizedSourceType(_ source: SourceSummary) -> String {
-        source.sourceType
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
     }
 
     private func migrateLegacySettingsIfNeeded() {

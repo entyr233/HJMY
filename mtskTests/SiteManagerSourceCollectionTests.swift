@@ -45,6 +45,29 @@ final class SiteManagerSourceCollectionTests: XCTestCase {
         return SourceSummary(stored)
     }
 
+    @MainActor
+    func testDiscoverPinFromSearchAndUnpinRestoresOriginalSections() {
+        typealias Picker = DiscoverSourcePickerView
+        let sources = [
+            makeSummary(alias: "first"),
+            makeSummary(alias: "second", name: "Café"),
+            makeSummary(alias: "comic", sourceType: "comic")
+        ]
+        let search = Picker.sections(for: sources, query: " CAFE ")
+        let filtered = Picker.grouped(search, pinned: ["second"])
+        XCTAssertEqual(filtered.map(\.id), ["pinned"])
+        XCTAssertEqual(filtered.flatMap(\.sources).map(\.alias), ["second"])
+
+        let all = Picker.sections(for: sources, query: "")
+        let pinned = Picker.grouped(all, pinned: ["second", "comic"])
+        XCTAssertEqual(pinned.map(\.id), ["pinned", "text"])
+        XCTAssertEqual(pinned.map { $0.sources.map(\.alias) }, [["second", "comic"], ["first"]])
+
+        let restored = Picker.grouped(all, pinned: [])
+        XCTAssertEqual(restored.map(\.id), ["text", "comic"])
+        XCTAssertEqual(restored.map { $0.sources.map(\.alias) }, [["first", "second"], ["comic"]])
+    }
+
     func testGroupFilterSelectsOnlyMembersAndUngroupedSelectsRest() {
         let sources = [
             makeSummary(alias: "a", group: "🌙 小说,收藏"),

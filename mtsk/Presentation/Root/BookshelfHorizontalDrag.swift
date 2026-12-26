@@ -2,10 +2,34 @@ import SwiftUI
 import UIKit
 
 struct BookshelfDragValue {
-    let startLocation: CGPoint
+    let isStartAllowed: Bool
     let translation: CGSize
     let predictedEndTranslation: CGSize
     let isCancelled: Bool
+}
+
+private struct HomeSwipeReservedFrames: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+extension View {
+    /// 首页中自带横滑操作的控件上报可见区域，不额外添加手势或拦截点击。
+    func reservesHomeSwipe() -> some View {
+        background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: HomeSwipeReservedFrames.self, value: [proxy.frame(in: .global)])
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+/// 仅在手势起点查询。滚动改变位置时无需触发首页视图刷新。
+private final class HomeSwipeRegions {
+    var frames: [CGRect] = []
 }
 
 /// Reject vertical touches before recognition. Ignoring onChanged after a
@@ -14,27 +38,37 @@ struct BookshelfHorizontalDrag: ViewModifier {
     /// iOS 18 以下走 SwiftUI DragGesture：外层 ScrollView 接管时它会被取消且不调 onEnded，
     /// RootView 靠这个 GestureState 回落到 false 来兜底归位。
     let isActive: GestureState<Bool>
-    let shouldReceiveTouch: (CGPoint) -> Bool
-    let canBegin: (CGPoint, CGSize) -> Bool
+    let shouldReceiveTouch: (CGPoint, Bool) -> Bool
+    let canBegin: (CGSize) -> Bool
     let onChanged: (BookshelfDragValue) -> Void
     let onEnded: (BookshelfDragValue) -> Void
+    @State private var regions = HomeSwipeRegions()
+
+    private func acceptsStart(_ point: CGPoint) -> Bool {
+        shouldReceiveTouch(point, regions.frames.contains { $0.contains(point) })
+    }
+
+    func body(content: Content) -> some View {
+        draggable(content)
+            .onPreferenceChange(HomeSwipeReservedFrames.self) { [regions] in regions.frames = $0 }
+    }
 
     @ViewBuilder
-    func body(content: Content) -> some View {
+    private func draggable(_ content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content.gesture(DirectionalPan(
-                shouldReceiveTouch: shouldReceiveTouch,
+                shouldReceiveTouch: acceptsStart,
                 canBegin: canBegin,
                 onChanged: onChanged,
                 onEnded: onEnded
             ))
         } else {
             content.simultaneousGesture(
-                DragGesture(minimumDistance: 20)
+                DragGesture(minimumDistance: 20, coordinateSpace: .global)
                     .updating(isActive) { _, active, _ in active = true }
                     .onChanged {
                         onChanged(.init(
-                            startLocation: $0.startLocation,
+                            isStartAllowed: acceptsStart($0.startLocation),
                             translation: $0.translation,
                             predictedEndTranslation: $0.predictedEndTranslation,
                             isCancelled: false
@@ -42,7 +76,7 @@ struct BookshelfHorizontalDrag: ViewModifier {
                     }
                     .onEnded {
                         onEnded(.init(
-                            startLocation: $0.startLocation,
+                            isStartAllowed: acceptsStart($0.startLocation),
                             translation: $0.translation,
                             predictedEndTranslation: $0.predictedEndTranslation,
                             isCancelled: false
@@ -56,7 +90,7 @@ struct BookshelfHorizontalDrag: ViewModifier {
 @available(iOS 18.0, *)
 private struct DirectionalPan: UIGestureRecognizerRepresentable {
     let shouldReceiveTouch: (CGPoint) -> Bool
-    let canBegin: (CGPoint, CGSize) -> Bool
+    let canBegin: (CGSize) -> Bool
     let onChanged: (BookshelfDragValue) -> Void
     let onEnded: (BookshelfDragValue) -> Void
 
@@ -76,9 +110,8 @@ private struct DirectionalPan: UIGestureRecognizerRepresentable {
     func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
         let delta = pan.translation(in: pan.view)
         let velocity = pan.velocity(in: pan.view)
-        let startLocation = context.coordinator.resolvedStartLocation(for: pan)
         let value = BookshelfDragValue(
-            startLocation: startLocation,
+            isStartAllowed: true,
             translation: CGSize(width: delta.x, height: delta.y),
             predictedEndTranslation: CGSize(width: delta.x + velocity.x * 0.2, height: delta.y + velocity.y * 0.2),
             isCancelled: false
@@ -87,12 +120,10 @@ private struct DirectionalPan: UIGestureRecognizerRepresentable {
         case .began, .changed:
             onChanged(value)
         case .ended:
-            context.coordinator.resetTouchStart()
             onEnded(value)
         case .cancelled, .failed:
-            context.coordinator.resetTouchStart()
             onEnded(.init(
-                startLocation: startLocation,
+                isStartAllowed: false,
                 translation: value.translation,
                 predictedEndTranslation: value.translation,
                 isCancelled: true
@@ -102,45 +133,25 @@ private struct DirectionalPan: UIGestureRecognizerRepresentable {
     }
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var shouldReceiveTouch: (CGPoint) -> Bool
-        var canBegin: (CGPoint, CGSize) -> Bool
-        private var touchStartLocation: CGPoint?
+        var canBegin: (CGSize) -> Bool
 
         init(
             shouldReceiveTouch: @escaping (CGPoint) -> Bool,
-            canBegin: @escaping (CGPoint, CGSize) -> Bool
+            canBegin: @escaping (CGSize) -> Bool
         ) {
             self.shouldReceiveTouch = shouldReceiveTouch
             self.canBegin = canBegin
         }
 
-        func resolvedStartLocation(for pan: UIPanGestureRecognizer) -> CGPoint {
-            if let touchStartLocation { return touchStartLocation }
-            let current = pan.location(in: pan.view)
-            let translation = pan.translation(in: pan.view)
-            return CGPoint(x: current.x - translation.x, y: current.y - translation.y)
-        }
-
-        func resetTouchStart() {
-            touchStartLocation = nil
-        }
-
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard gestureRecognizer.numberOfTouches == 0,
-                  let view = gestureRecognizer.view else { return false }
-            let location = touch.location(in: view)
-            guard shouldReceiveTouch(location) else {
-                touchStartLocation = nil
-                return false
-            }
-            touchStartLocation = location
-            return true
+            guard gestureRecognizer.numberOfTouches == 0, let window = gestureRecognizer.view?.window else { return false }
+            return shouldReceiveTouch(touch.location(in: window))
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
             let velocity = pan.velocity(in: pan.view)
-            let start = resolvedStartLocation(for: pan)
-            return canBegin(start, CGSize(width: velocity.x, height: velocity.y))
+            return canBegin(CGSize(width: velocity.x, height: velocity.y))
         }
     }
 }

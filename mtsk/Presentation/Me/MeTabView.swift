@@ -140,13 +140,16 @@ struct MeTabView: View {
                     settingsRow(title: String(localized: "书架自定义"), destination: .shelfCustomization)
                         .accessibilityIdentifier("settings.bookshelf.customization")
                     Toggle("新章节通知", isOn: $notifyOnUpdate)
+                        .reservesHomeSwipe()
                         .accessibilityIdentifier("settings.bookshelf.notifyOnUpdate")
                         .onChangeCompat(of: notifyOnUpdate) { enabled in
                             if enabled { BookshelfUpdateNotificationService.shared.requestAuthorizationIfNeeded() }
                         }
                     Toggle("显示书架更新标记", isOn: $showsUpdateBadge)
+                        .reservesHomeSwipe()
                         .accessibilityIdentifier("settings.bookshelf.updateBadge")
                     Toggle("启动后继续上次阅读", isOn: $autoRead)
+                        .reservesHomeSwipe()
                 }
                 Group {
                     Toggle("开始阅读自动加入书架", isOn: $autoAddOnRead)
@@ -156,6 +159,7 @@ struct MeTabView: View {
                         .accessibilityIdentifier("settings.bookshelf.openAnimation")
                     Toggle("显示书源检测进度条", isOn: $showSourceCheckBanner)
                 }
+                .reservesHomeSwipe()
             } header: {
                 Text("书架与首页")
             } footer: {
@@ -204,6 +208,7 @@ struct MeTabView: View {
 
             Section {
                 Toggle("振动反馈", isOn: $hapticsEnabled)
+                    .reservesHomeSwipe()
                     .accessibilityIdentifier("settings.haptics.enabled")
             } header: {
                 Text("交互与反馈")

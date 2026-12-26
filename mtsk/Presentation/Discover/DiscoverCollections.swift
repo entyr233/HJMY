@@ -175,7 +175,7 @@ struct DiscoverCollections<TrailingActions: View>: View {
             if allEntries.isEmpty && dataEntries.isEmpty {
                 emptyState
             } else {
-                if tabs.count > 1 { tabBar }
+                if tabs.count > 1 { tabBar.reservesHomeSwipe() }
                 switch tabs.contains(tab) ? tab : .featured {
                 case .featured: featured
                 case .categories: categories
@@ -357,6 +357,7 @@ struct DiscoverCollections<TrailingActions: View>: View {
         }
         .coordinateSpace(name: "dengxia.hero")
         .modifier(CollectionPagingIfAvailable())
+        .reservesHomeSwipe()
         .onPreferenceChange(CollectionHeroOffsetKey.self) { offsets in
             if let nearest = offsets.min(by: { abs($0.value) < abs($1.value) })?.key, nearest != heroPage {
                 heroPage = nearest
@@ -404,6 +405,7 @@ struct DiscoverCollections<TrailingActions: View>: View {
                         .padding(.horizontal, 24)
                         .padding(.bottom, 16)
                     }
+                    .reservesHomeSwipe()
                 }
                 .padding(.top, 26)
                 .task(id: "\(scope)#\(entry.id)") { await store.load(entry, using: viewModel) }
@@ -498,6 +500,7 @@ struct DiscoverCollections<TrailingActions: View>: View {
             }
             .padding(.horizontal, 24)
         }
+        .reservesHomeSwipe()
         .padding(.top, 16)
         if let selected {
             rankingBoard(selected)

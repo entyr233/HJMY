@@ -35,8 +35,7 @@ enum BookshelfDrawerPolicy {
     private static let flickProjectedFraction: CGFloat = 0.6
     private static let classificationMinimumDistance: CGFloat = 10
 
-    /// 抽屉关闭时，仅允许从屏幕左边缘起手的右滑触发抽屉或退回上一页；
-    /// 抽屉已打开时不受此宽度限制，点击或左滑露出的区域均可收起。
+    /// 左边缘保留原有入口。其余位置让横向滚动、图表等控件优先处理。
     static let leftEdgeActivationWidth: CGFloat = 40
 
     enum RightSwipeAction: Equatable {
@@ -46,12 +45,12 @@ enum BookshelfDrawerPolicy {
 
     /// 判断当前触摸起点是否允许启动首页水平手势。
     static func allowsHorizontalDragStart(
+        page: HomeMode,
         drawerOffset: CGFloat,
         startX: CGFloat,
-        edgeWidth: CGFloat = leftEdgeActivationWidth
+        inReservedArea: Bool
     ) -> Bool {
-        if drawerOffset >= 0.5 { return true }
-        return startX <= edgeWidth
+        drawerOffset >= 0.5 || page == .bookshelf || startX <= leftEdgeActivationWidth || !inReservedArea
     }
 
     /// 根据当前可见首页标签顺序决定右滑动作：最左页打开抽屉，其余页退回左侧相邻页。
@@ -68,16 +67,12 @@ enum BookshelfDrawerPolicy {
     static func classifyDrawerDrag(
         drawerOffset: CGFloat,
         translation: CGSize,
-        isBlockingDrawer: Bool,
-        startX: CGFloat
+        isBlockingDrawer: Bool
     ) -> AxisDecision {
         let dx = translation.width
         let dy = translation.height
         guard hypot(dx, dy) >= classificationMinimumDistance else { return .undecided }
         guard abs(dx) > abs(dy) * horizontalDominanceRatio else { return .vertical }
-        guard allowsHorizontalDragStart(drawerOffset: drawerOffset, startX: startX) else {
-            return .vertical
-        }
         if drawerOffset < 0.5 {
             // 抽屉关闭时：有已展开/正在左滑的书籍行，或者手势是往左滑，整次触摸直接锁定忽略。
             if isBlockingDrawer || dx <= 0 { return .vertical }

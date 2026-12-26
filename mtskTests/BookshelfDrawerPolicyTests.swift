@@ -17,22 +17,32 @@ final class BookshelfDrawerPolicyTests: XCTestCase {
         XCTAssertEqual(BookshelfDrawerPolicy.progress(offset: 120, menuWidth: 0), 0)
     }
 
-    func testAllowsHorizontalDragStartRestrictsClosedStateToLeftEdge() {
-        XCTAssertTrue(BookshelfDrawerPolicy.allowsHorizontalDragStart(drawerOffset: 0, startX: -1))
-        XCTAssertTrue(BookshelfDrawerPolicy.allowsHorizontalDragStart(drawerOffset: 0, startX: 0))
-        XCTAssertTrue(BookshelfDrawerPolicy.allowsHorizontalDragStart(drawerOffset: 0, startX: 40))
-        XCTAssertFalse(BookshelfDrawerPolicy.allowsHorizontalDragStart(drawerOffset: 0, startX: 40.5))
-        XCTAssertFalse(BookshelfDrawerPolicy.allowsHorizontalDragStart(drawerOffset: 0, startX: 160))
-        XCTAssertTrue(BookshelfDrawerPolicy.allowsHorizontalDragStart(drawerOffset: 120, startX: 280))
+    func testHomeSwipeAllowsCenterAndPreservesInteractiveRegionsOutsideShelf() {
+        XCTAssertTrue(BookshelfDrawerPolicy.allowsHorizontalDragStart(
+            page: .bookshelf, drawerOffset: 0, startX: 190, inReservedArea: true
+        ))
+        for page in [HomeMode.discover, .stats, .settings] {
+            XCTAssertTrue(BookshelfDrawerPolicy.allowsHorizontalDragStart(
+                page: page, drawerOffset: 0, startX: 190, inReservedArea: false
+            ))
+            XCTAssertFalse(BookshelfDrawerPolicy.allowsHorizontalDragStart(
+                page: page, drawerOffset: 0, startX: 190, inReservedArea: true
+            ))
+            XCTAssertTrue(BookshelfDrawerPolicy.allowsHorizontalDragStart(
+                page: page, drawerOffset: 0, startX: 40, inReservedArea: true
+            ))
+            XCTAssertTrue(BookshelfDrawerPolicy.allowsHorizontalDragStart(
+                page: page, drawerOffset: 120, startX: 280, inReservedArea: true
+            ))
+        }
     }
 
-    func testClassifyDrawerDragEnforcesLeftEdgeAndSwipeDirection() {
+    func testClassifyDrawerDragPreservesScrollingAndBookRowActions() {
         XCTAssertEqual(
             BookshelfDrawerPolicy.classifyDrawerDrag(
                 drawerOffset: 0,
-                translation: CGSize(width: 40, height: 0),
-                isBlockingDrawer: false,
-                startX: 120
+                translation: CGSize(width: 40, height: 60),
+                isBlockingDrawer: false
             ),
             .vertical
         )
@@ -40,8 +50,7 @@ final class BookshelfDrawerPolicyTests: XCTestCase {
             BookshelfDrawerPolicy.classifyDrawerDrag(
                 drawerOffset: 0,
                 translation: CGSize(width: 40, height: 0),
-                isBlockingDrawer: false,
-                startX: 20
+                isBlockingDrawer: false
             ),
             .horizontal
         )
@@ -49,8 +58,7 @@ final class BookshelfDrawerPolicyTests: XCTestCase {
             BookshelfDrawerPolicy.classifyDrawerDrag(
                 drawerOffset: 0,
                 translation: CGSize(width: -40, height: 0),
-                isBlockingDrawer: false,
-                startX: 20
+                isBlockingDrawer: false
             ),
             .vertical
         )
@@ -58,8 +66,7 @@ final class BookshelfDrawerPolicyTests: XCTestCase {
             BookshelfDrawerPolicy.classifyDrawerDrag(
                 drawerOffset: 0,
                 translation: CGSize(width: 40, height: 0),
-                isBlockingDrawer: true,
-                startX: 20
+                isBlockingDrawer: true
             ),
             .vertical
         )
@@ -67,8 +74,7 @@ final class BookshelfDrawerPolicyTests: XCTestCase {
             BookshelfDrawerPolicy.classifyDrawerDrag(
                 drawerOffset: 200,
                 translation: CGSize(width: -40, height: 0),
-                isBlockingDrawer: false,
-                startX: 260
+                isBlockingDrawer: false
             ),
             .horizontal
         )
