@@ -589,6 +589,15 @@ struct LocalBookReaderView: View {
         .task(id: book.id) {
             await annotationController.load(bookID: annotationBookID, repository: container.bookAnnotationRepository)
             await loadLocalBookmarks()
+            if activeCatalogBook.format == .epub {
+                await library.refreshEPUBCatalogIfNeeded(id: book.id)
+            }
+        }
+        .onChangeCompat(of: activeCatalogBook.navigation) { _ in
+            reloadCatalogChapters()
+        }
+        .onChangeCompat(of: activeCatalogBook.epubCatalogVersion) { _ in
+            reloadCatalogChapters()
         }
         .onChangeCompat(of: chapter) { _ in
             syncLocalBookmarkStatus()
@@ -598,7 +607,12 @@ struct LocalBookReaderView: View {
         }
         .onChangeCompat(of: panel == .contents) { isCatalogOpen in
             if isCatalogOpen && book.format != .pdf {
-                Task { await loadLocalBookmarks() }
+                Task {
+                    await loadLocalBookmarks()
+                    if activeCatalogBook.format == .epub {
+                        await library.refreshEPUBCatalogIfNeeded(id: book.id)
+                    }
+                }
             }
         }
         .onChangeCompat(of: pdf != nil) { _ in
@@ -2570,7 +2584,7 @@ struct LocalBookReaderView: View {
             presentationContext: .readerFullscreen,
             isInteractiveDismissing: isCatalogInteractiveDismissing,
             closeButtonSystemImage: nil,
-            onEditChapters: book.format == .txt ? openChapterEditor : nil,
+            onEditChapters: book.format == .txt ? openChapterEditor : (book.format == .epub ? rebuildEPUBCatalogFromReader : nil),
             onEditAnnotation: { entry in
                 editAnnotation(id: entry.id)
             },
@@ -2721,12 +2735,28 @@ struct LocalBookReaderView: View {
         catalogChapterIDSet = Set(items.map(\.id))
     }
 
+    private var activeCatalogBook: LocalBook {
+        library.books.first(where: { $0.id == book.id }) ?? book
+    }
+
+    private func rebuildEPUBCatalogFromReader() {
+        Task {
+            do {
+                let refreshed = try await library.rebuildEPUBCatalog(id: book.id)
+                reloadCatalogChapters()
+                showReaderToast(refreshed ? "目录已刷新" : "目录已是最新")
+            } catch {
+                showReaderToast(error.localizedDescription)
+            }
+        }
+    }
+
     private func makeCatalogChapters() -> [ChapterItem] {
         if book.format == .pdf {
             return Self.pdfChapters(bookID: book.id, pageCount: chapterCount, outline: pdfOutline)
         }
-        return book.catalogEntries.enumerated().map { index, item in
-            ChapterItem(sourceID: "local", title: item.title, url: item.path, bookUrl: book.id, index: index)
+        return activeCatalogBook.catalogEntries.enumerated().map { index, item in
+            ChapterItem(sourceID: "local", title: item.title, url: item.path, bookUrl: book.id, index: index, volumeTitle: item.volumeTitle)
         }
     }
 
@@ -3222,8 +3252,19 @@ struct LocalBookReaderView: View {
     }
     private func turnAtEdge(_ step: Int) {
         let request = slideLoad.pending
-        let target = chapter + step
+        let baseChapter = (preferences.turnPageType == 3 && request == nil)
+            ? (lastVisibleLocalChapterIndex ?? chapter)
+            : chapter
+        let target = baseChapter + step
         guard (0..<chapterCount).contains(target) else { slideLoad.pending = nil; return }
+        if preferences.turnPageType == 3, request == nil {
+            let transform = ReadAloudTextTransform(rawValue: effectiveFanjianMode) ?? .original
+            let mode = pdfDisplayMode
+            Task {
+                _ = await paging.prepareChapter(target, transform: transform, pdfDisplayMode: mode)
+            }
+            return
+        }
         request?.target = target
         changeChapter(step, lastPage: step < 0)
         // 本地书没有独立网络回调，加载失败会进入错误页，成功仍须等目标页落定。
@@ -3509,7 +3550,17 @@ struct LocalBookReaderView: View {
         for content: LocalBookPublicationChapter,
         chapterIndex: Int
     ) -> ReaderContentFilter.FilteredTextResult {
-        filteredLocalContent(text: content.text, anchors: content.anchors, chapterIndex: chapterIndex)
+        let snapshotRevision = ReaderContentFilterSnapshot.shared.currentRevision
+        let leadingTitle = deduplicatingLeadingTitle(for: chapterIndex)
+        let key = "\(localChapterContentRevision(content))|s\(snapshotRevision)|\(chapterIndex)|\(leadingTitle ?? "")"
+        return LocalBookFilteredContentResolver.resolveCached(
+            cacheKey: key,
+            text: content.text,
+            anchors: content.anchors,
+            filter: ReaderContentFilterSnapshot.shared.snapshot.filter.forBook(localFilterBookScope),
+            allowsFilter: book.format != .pdf,
+            deduplicatingLeadingTitle: leadingTitle
+        )
     }
 
     private func filteredLocalContent(
