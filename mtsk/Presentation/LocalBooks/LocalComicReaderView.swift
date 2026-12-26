@@ -261,10 +261,10 @@ struct LocalComicReaderView: View {
         }
         .onDisappear {
             isReaderVisible = false
-            actualReadingGate.invalidate()
+            let updateSource = actualReadingGate.invalidateCapturingProgressSaveSource()
             LocalReaderPresentationState.shared.end()
             readingSession.end()
-            save()
+            save(readingUpdateSource: updateSource)
         }
     }
 
@@ -656,9 +656,9 @@ struct LocalComicReaderView: View {
 
     private func finish() {
         isReaderVisible = false
-        actualReadingGate.invalidate()
+        let updateSource = actualReadingGate.invalidateCapturingProgressSaveSource()
         readingSession.end()
-        save()
+        save(readingUpdateSource: updateSource)
         // 从书架翻书进来的先合上封面再收起。
         if bookCloseAction?() == true { return }
         dismiss()
@@ -690,10 +690,7 @@ struct LocalComicReaderView: View {
             return
         }
         awaitsInitialTargetConfirmation = false
-        guard let confirmedAt = actualReadingGate.confirmActualReading(
-                  trigger: .comicImageDisplayed,
-                  eventTime: Date()
-              ) else {
+        guard let confirmedAt = actualReadingGate.confirmActualReading(eventTime: Date()) else {
             return
         }
         LastActualReadingStore.shared.record(
@@ -706,14 +703,13 @@ struct LocalComicReaderView: View {
         )
     }
 
-    private func save() {
+    private func save(readingUpdateSource: LastActualReadingUpdateSource? = nil) {
         guard !pages.isEmpty, restored, pendingRestorePage == nil, !awaitsInitialTargetConfirmation else { return }
         let (chapter, progression) = LocalComicPages.savedPosition(in: pages, page: currentPage)
         let id = book.id
         let offset = readingPosition.fraction
         let eventTime = Date()
-        let updateSource: LastActualReadingUpdateSource = actualReadingGate.canRecordProgressSave(source: .actualReading)
-            ? .actualReading : .inactiveSessionFlush
+        let updateSource = readingUpdateSource ?? actualReadingGate.progressSaveUpdateSource
         Task {
             await library.saveProgress(
                 id: id,

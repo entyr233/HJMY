@@ -11,13 +11,15 @@ struct HomeImportActions {
     let onImportDocument: () -> Void
     let onWiFiTransfer: () -> Void
     let onLANReading: () -> Void
+    var showsLANProBadge: Bool = false
 
     /// 把每个动作交给调用方延后执行（例如等底部导航栏的导入浮层收起后再展示系统文件选择器）。
     func deferred(_ schedule: @escaping (@escaping () -> Void) -> Void) -> HomeImportActions {
         HomeImportActions(
             onImportDocument: { schedule(onImportDocument) },
             onWiFiTransfer: { schedule(onWiFiTransfer) },
-            onLANReading: { schedule(onLANReading) }
+            onLANReading: { schedule(onLANReading) },
+            showsLANProBadge: showsLANProBadge
         )
     }
 
@@ -33,7 +35,10 @@ struct HomeImportMenuItems: View {
             Label("导入书籍或书源", systemImage: "square.and.arrow.down")
         }
         Button(action: actions.onLANReading) {
-            Label("局域网阅读", systemImage: "desktopcomputer")
+            Label(
+                actions.showsLANProBadge ? String(localized: "局域网阅读 · Pro") : String(localized: "局域网阅读"),
+                systemImage: "desktopcomputer"
+            )
         }
         .accessibilityIdentifier("lanReading.open")
     }
@@ -293,11 +298,7 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
             // 无法把该 ScrollView 识别为主滚动视图（导致下滑不自动收起）。
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: isEditing ? [.sectionHeaders] : []) {
                 if showsResumeCard, selectedShelf == .primary, !isEditing,
-                   let book = Self.resolvedResumeBook(
-                       online: viewModel.books,
-                       local: localLibrary.books,
-                       storageToken: lastActualReadingStorageToken
-                   ) {
+                   let book = currentResumeBook {
                     resumeButton(book)
                 }
                 // 首次加载完成前不显示刊头：继续阅读大卡会插在刊头上方，提前出现会被连带从上往下推移。
@@ -615,14 +616,11 @@ struct BookshelfHomePane<Detail: View, Reader: View>: View {
         swipeSession.close(animated: false)
     }
 
-    private static func resolvedResumeBook(
-        online: [BookshelfItemViewData],
-        local: [LocalBook],
-        storageToken _: Data
-    ) -> ShelfResumeBook? {
-        ShelfResumeBook.latest(
-            online: online,
-            local: local,
+    private var currentResumeBook: ShelfResumeBook? {
+        _ = lastActualReadingStorageToken
+        return ShelfResumeBook.latest(
+            online: viewModel.books,
+            local: localLibrary.books,
             lastReading: LastActualReadingStore.shared.latest
         )
     }

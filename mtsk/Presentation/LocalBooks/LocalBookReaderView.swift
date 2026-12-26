@@ -93,6 +93,7 @@ struct LocalBookReaderView: View {
     @State private var chapter: Int
     @State private var progression: Double
     @StateObject private var preferences = ReaderPreferencesStore()
+    @State private var viewportReader = ReaderViewportReader()
     @StateObject private var autoReadSession = ReaderAutoReadSession()
     @StateObject private var brightnessController = ReaderBrightnessController()
     @ObservedObject private var appearance = ReaderAppearanceLibrary.shared
@@ -133,6 +134,7 @@ struct LocalBookReaderView: View {
     @State private var localCatalogJumpSafetyTask: Task<Void, Never>?
     @State private var lastVisibleLocalChapterIndex: Int?
     @State private var lastVisibleOriginalEPUBReady: LocalEPUBReadySignal?
+    @State private var awaitsInitialTargetConfirmation = false
     @State private var contentFilterRevision = ReaderContentFilterSnapshot.shared.currentRevision
     private struct LocalSelectionFilterDraft: Identifiable {
         let id = UUID()
@@ -259,6 +261,11 @@ struct LocalBookReaderView: View {
             book.format == .pdf ? max(0, $0) : min(max(0, $0), max(0, book.chapters.count - 1))
         }
         let startsAtRequestedChapter = requestedChapter != nil
+        _awaitsInitialTargetConfirmation = State(initialValue: LocalCatalogJumpDecision.awaitsInitialTargetConfirmation(
+            hasInitialChapter: requestedChapter != nil,
+            isEPUB: book.format == .epub,
+            hasInitialChapterPath: initialChapterPath != nil
+        ))
         _pendingCatalogResource = State(initialValue: book.format == .epub && !startsAtRequestedChapter ? initialChapterPath : nil)
         let requestedChapterPath: String? = {
             guard let requestedChapter else { return nil }
@@ -489,6 +496,13 @@ struct LocalBookReaderView: View {
                     value: localCatalogJumpPhase != nil && panel == nil
                 )
                 .zIndex(15)
+                if !usesOriginalEPUB,
+                   let adjacentStatus = paging.adjacentLoadStatus,
+                   localCatalogJumpPhase == nil,
+                   panel == nil {
+                    localAdjacentLoadOverlay(adjacentStatus, floatingVisible: floatingVisible, bottomBarHeight: bottomBarHeight)
+                        .zIndex(12)
+                }
                 if let renderedPanel {
                     if renderedPanel == .contents {
                         ReaderCatalogSwipeDismissContainer(
@@ -570,6 +584,7 @@ struct LocalBookReaderView: View {
         .onChangeCompat(of: book.id) { _ in
             slideLoad.pending = nil
             actualReadingGate.reset(active: true)
+            awaitsInitialTargetConfirmation = false
             syncLocalReadingSession()
         }
         .onChangeCompat(of: loadingError) { error in
@@ -579,6 +594,9 @@ struct LocalBookReaderView: View {
         .onChangeCompat(of: webError) { _ in syncLocalReadingSession() }
         .onChangeCompat(of: paging.error) { _ in syncLocalReadingSession() }
         .onChangeCompat(of: isCurrentNativeContentReady) { _ in syncLocalReadingSession() }
+        .onChangeCompat(of: effectiveFanjianMode) { _ in paging.cancelAdjacentLoad() }
+        .onChangeCompat(of: pdfDisplayModeRaw) { _ in paging.cancelAdjacentLoad() }
+        .onChangeCompat(of: preferences.turnPageType) { _ in paging.cancelAdjacentLoad() }
         .onChangeCompat(of: usesOriginalEPUB) { _ in syncLocalReadingSession() }
         .onChangeCompat(of: isClosingEPUB) { _ in syncLocalReadingSession() }
         .onChangeCompat(of: typographyEditorSession != nil) { _ in syncLocalReadingSession() }
@@ -904,7 +922,7 @@ struct LocalBookReaderView: View {
                     config.rules.insert(rule, at: 0)
                 }
                 if saved {
-                    contentFilterRevision = ReaderContentFilterSnapshot.shared.currentRevision
+                    syncContentFilterRevision()
                     showReaderToast("已添加净化规则")
                 } else {
                     showReaderToast("规则数量已达上限")
@@ -935,15 +953,16 @@ struct LocalBookReaderView: View {
                 return
             }
             isReaderVisible = false
-            actualReadingGate.invalidate()
+            let updateSource = actualReadingGate.invalidateCapturingProgressSaveSource()
             LocalReaderPresentationState.shared.end()
             readingSession.end()
             autoReadSession.end()
+            paging.cancelAdjacentLoad()
+            if !isClosingEPUB { save(readingUpdateSource: updateSource) }
             cancelLocalCatalogJump()
             catalogSession.invalidate()
             isCatalogInteractiveDismissing = false
             wallpaperActionTask?.cancel()
-            if !isClosingEPUB { save() }
             // 离开阅读器不取消尚未完成的起播：与在线阅读器一致，后台继续由全局听书胶囊接管。
             speechJumpTask?.cancel()
             speechJumpTask = nil
@@ -955,6 +974,9 @@ struct LocalBookReaderView: View {
             }
         }
         .onReceive(PremiumGate.observedAccess(for: .dialogueHighlight)) { allowsDialogueHighlight = $0 }
+        .onReceive(ReaderContentFilterStore.shared.$config) { _ in
+            syncContentFilterRevision()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             readingSession.pause()
         }
@@ -1257,11 +1279,20 @@ struct LocalBookReaderView: View {
                 guard !Task.isCancelled, bookID == annotationBookID else { return }
                 autoReadSession.pause()
                 jumpToLastPage = false
-                let transform = ReadAloudTextTransform(rawValue: effectiveFanjianMode) ?? .original
-                let opened = await paging.prepareChapter(descriptor.index, transform: transform, pdfDisplayMode: pdfDisplayMode)
+                let transform = localTextTransform
+                let result = await paging.prepareChapter(
+                    descriptor.index,
+                    count: chapterCount,
+                    transform: transform,
+                    pdfDisplayMode: pdfDisplayMode
+                )
                 guard !Task.isCancelled, bookID == annotationBookID else { return }
+                guard case .ready = result else {
+                    showReaderToast("暂时无法打开听书进度所在章节")
+                    return
+                }
                 goToChapter(descriptor.index, offset: saved.textOffset)
-                guard opened, chapter == descriptor.index, let content = paging.chapters[descriptor.index] else {
+                guard chapter == descriptor.index, let content = paging.chapters[descriptor.index] else {
                     showReaderToast("暂时无法打开听书进度所在章节")
                     return
                 }
@@ -1533,6 +1564,7 @@ struct LocalBookReaderView: View {
     private func open(_ target: Panel, returningToParent: Bool = false) {
         autoReadSession.pause()
         updateSwipeGestureHint(nil)
+        if target == .contents { paging.cancelAdjacentLoad() }
         if localCatalogJumpPhase != nil { cancelLocalCatalogJump(restoreRollback: true) }
         if target == .contents {
             // 与在线一致：每次打开目录都从头开始，不保留上次的搜索词和分段，并一次性解析锁定退出方向。
@@ -1675,14 +1707,25 @@ struct LocalBookReaderView: View {
         }
     }
 
+    private var localTextTransform: ReadAloudTextTransform {
+        ReadAloudTextTransform(rawValue: effectiveFanjianMode) ?? .original
+    }
+
     private var displayedLocalChapter: (index: Int, content: LocalBookPublicationChapter, isHoldingFallback: Bool)? {
-        if let current = paging.chapters[chapter], current.pdfDisplayMode == pdfDisplayMode {
+        let expectedTransform = localTextTransform
+        let expectedMode = pdfDisplayMode
+        if paging.loadedTransform == expectedTransform,
+           paging.loadedPDFDisplayMode == expectedMode,
+           let current = paging.chapters[chapter],
+           current.pdfDisplayMode == expectedMode {
             return (index: chapter, content: current, isHoldingFallback: false)
         }
         if activeLocalCatalogJump != nil,
+           paging.loadedTransform == expectedTransform,
+           paging.loadedPDFDisplayMode == expectedMode,
            let fallbackIndex = lastVisibleLocalChapterIndex ?? activeLocalCatalogJump?.rollbackPosition?.chapter,
            let fallback = paging.chapters[fallbackIndex],
-           fallback.pdfDisplayMode == pdfDisplayMode {
+           fallback.pdfDisplayMode == expectedMode {
             return (index: fallbackIndex, content: fallback, isHoldingFallback: true)
         }
         return nil
@@ -1782,7 +1825,7 @@ struct LocalBookReaderView: View {
                     legacyProgress = nil
                     DispatchQueue.main.async { visiblePage = Int((ratio * Double(max(total - 1, 0))).rounded()) }
                 }
-                completeLocalCatalogJumpForReflow(chapterIndex: index)
+                completeLocalCatalogJumpForReflow(chapterIndex: index, fromConfirmedSelection: false)
             },
             isChromeVisible: barsVisible || panel != nil, onCenterTap: {
                 if !barsVisible, panel == nil, autoReadSession.revealCollapsedControls() { return }
@@ -1931,8 +1974,11 @@ struct LocalBookReaderView: View {
                     onToast: { showReaderToast($0) }
                 )
             },
+            viewportReader: viewportReader,
             autoReadNavigation: book.format == .pdf ? nil : ReaderAutoReadNavigation(
                 session: autoReadSession,
+                chapterID: { index in book.chapters.indices.contains(index) ? localChapterID(index) : nil },
+                chapterIndex: { id in book.chapters.indices.first { localChapterID($0) == id } },
                 nextChapter: { index in (index + 1 < chapterCount) ? index + 1 : nil },
                 openChapter: { _, index, _ in await openAutoReadChapter(index) }
             )
@@ -2207,47 +2253,92 @@ struct LocalBookReaderView: View {
     ) {
         guard !usesOriginalEPUB, selection.bookID == LocalBookReadAloudSource.bookID(for: book),
               (0..<chapterCount).contains(selection.chapterIndex), selection.chapterID == localChapterID(selection.chapterIndex) else { return }
+        let displayRange = NSRange(location: selection.location.textOffset, length: selection.location.pageText.utf16.count)
+        let projection = filtered ?? paging.chapters[selection.chapterIndex].map { filteredLocalContent(for: $0, chapterIndex: selection.chapterIndex) }
+        let activeJump = activeLocalCatalogJump
+        let resolvedExpectedAnchor: Int? = {
+            guard let activeJump else { return nil }
+            if let explicit = activeJump.expectedAnchorOffset {
+                return explicit
+            }
+            if let fragment = activeJump.expectedFragment, let projection {
+                return LocalBookFilteredContentResolver.anchorOffset(forFragment: fragment, in: projection)
+            }
+            return nil
+        }()
         guard LocalCatalogJumpDecision.shouldAcceptReflowPageSelection(
-            expectedChapterIndex: activeLocalCatalogJump?.expectedChapterIndex,
-            usesOriginalEPUB: activeLocalCatalogJump?.usesOriginalEPUB ?? false,
-            selectionChapterIndex: selection.chapterIndex
+            expectedChapterIndex: activeJump?.expectedChapterIndex,
+            usesOriginalEPUB: activeJump?.usesOriginalEPUB ?? false,
+            selectionChapterIndex: selection.chapterIndex,
+            expectedAnchorOffset: resolvedExpectedAnchor,
+            selectionVisibleStartOffset: displayRange.location,
+            selectionVisibleLength: displayRange.length,
+            currentNavigationRevision: navigationRevision,
+            expectedNavigationRevision: activeJump?.expectedNavigationRevision
         ) else { return }
         if book.format == .epub { legacyProgress = nil }
         isRestoringClampedScrollPosition = selection.isRestoringClampedPosition
         if selection.isRestoringClampedPosition {
             visiblePage = selection.pageIndex
             visiblePageCount = selection.totalPages
-            completeLocalCatalogJumpForReflow(chapterIndex: selection.chapterIndex)
+            completeLocalCatalogJumpForReflow(
+                chapterIndex: selection.chapterIndex,
+                fromConfirmedSelection: false,
+                isRestoringClampedPosition: true
+            )
             return
         }
         restoredSublineSnapshot = nil
         chapter = selection.chapterIndex
-        resourcePath = book.chapters[safeLocal: chapter]?.path
+        let baseChapterPath = book.chapters[safeLocal: chapter]?.path
+        let pendingTargetBeforeClear = targetPath
+        if let pendingTargetBeforeClear,
+           let fragment = try? LocalBookFiles.resource(pendingTargetBeforeClear, in: root).fragment,
+           let projection {
+            if LocalBookFilteredContentResolver.shouldClearTargetPath(
+                   fragment: fragment,
+                   in: projection,
+                   visiblePageOffset: displayRange.location,
+                   visiblePageUTF16Length: max(1, displayRange.length)
+               ) || LocalBookFilteredContentResolver.anchorOffset(forFragment: fragment, in: projection) == nil {
+                self.targetPath = nil
+            }
+        } else if let pendingTargetBeforeClear,
+                  let baseChapterPath,
+                  let targetDocPath = try? LocalBookFiles.relativeURL(pendingTargetBeforeClear, in: root).standardizedFileURL.path,
+                  let baseDocPath = try? LocalBookFiles.relativeURL(baseChapterPath, in: root).standardizedFileURL.path,
+                  targetDocPath != baseDocPath {
+            self.targetPath = nil
+        }
+        resourcePath = LocalBookFilteredContentResolver.resolveVisibleResourcePath(
+            baseChapterPath: baseChapterPath,
+            catalogPaths: activeCatalogBook.catalogEntries.map(\.path),
+            in: projection,
+            visiblePageOffset: displayRange.location,
+            visiblePageUTF16Length: max(1, displayRange.length),
+            pendingTargetPath: pendingTargetBeforeClear,
+            currentResourcePath: resourcePath
+        )
         visiblePage = selection.pageIndex; visiblePageCount = selection.totalPages
         if selection.location.screenSize.width > 0 {
             currentSublineScreenWidth = selection.location.screenSize.width
         }
+        viewportReader.confirm(selection.viewportIdentity, layoutSignature: preferences.turnPageType == 3
+            ? preferences.scrollSublineLayoutSignature(screenWidth: currentSublineScreenWidth,
+                                                       contentRevision: selection.displayedRevision) : nil)
         currentLineOffsetFraction = preferences.turnPageType == 3 ? selection.location.lineOffsetFraction : nil
         currentChapterHeaderOffset = preferences.turnPageType == 3 ? selection.location.chapterHeaderOffset : nil
-        let displayRange = NSRange(location: selection.location.textOffset, length: selection.location.pageText.utf16.count)
-        let projection = filtered ?? paging.chapters[chapter].map { filteredLocalContent(for: $0, chapterIndex: chapter) }
         let sourceRange = projection?.sourceRange(forDisplayRange: displayRange) ?? displayRange
         textOffset = sourceRange.location
         currentPageUTF16Length = max(1, sourceRange.length)
         initialTextOffset = sourceRange.location
-        if let targetPath, let fragment = try? LocalBookFiles.resource(targetPath, in: root).fragment,
-           let projection,
-           LocalBookFilteredContentResolver.shouldClearTargetPath(
-               fragment: fragment,
-               in: projection,
-               visiblePageOffset: displayRange.location,
-               visiblePageUTF16Length: displayRange.length
-           ) {
-            self.targetPath = nil
-        }
         progression = Double(selection.pageIndex) / Double(max(selection.totalPages - 1, 1))
         lastVisibleLocalChapterIndex = selection.chapterIndex
-        completeLocalCatalogJumpForReflow(chapterIndex: selection.chapterIndex)
+        completeLocalCatalogJumpForReflow(
+            chapterIndex: selection.chapterIndex,
+            fromConfirmedSelection: true,
+            isRestoringClampedPosition: false
+        )
         confirmLocalActualReadingIfVisible()
         if !selection.isActivelyScrolling {
             scheduleProgressSave()
@@ -2857,8 +2948,18 @@ struct LocalBookReaderView: View {
         }
     }
     private func openChapterEditor() {
+        let eventTime = Date()
+        let updateSource = actualReadingGate.progressSaveUpdateSource
         Task {
-            await library.saveProgress(id: book.id, chapter: chapter, progression: progression, resourcePath: resourcePath, textOffset: textOffset)
+            await library.saveProgress(
+                id: book.id,
+                chapter: chapter,
+                progression: progression,
+                resourcePath: resourcePath,
+                textOffset: textOffset,
+                eventTime: eventTime,
+                readingUpdateSource: updateSource
+            )
             showsChapterEditor = true
         }
     }
@@ -3021,12 +3122,24 @@ struct LocalBookReaderView: View {
             comps?.query = nil
             return (comps?.url ?? resolved).standardizedFileURL.path
         }()
+        let expectedFragment: String? = {
+            guard let expectedPath else { return nil }
+            return try? LocalBookFiles.resource(expectedPath, in: root).fragment
+        }()
+        let expectedAnchorOffset: Int? = {
+            guard !usesOriginalEPUB, let expectedFragment,
+                  let content = paging.chapters[expectedChapterIndex] else { return nil }
+            let resolved = filteredLocalContent(for: content, chapterIndex: expectedChapterIndex)
+            return LocalBookFilteredContentResolver.anchorOffset(forFragment: expectedFragment, in: resolved)
+        }()
         let target = LocalCatalogJumpTarget(
             generation: generation,
             title: title,
             expectedChapterIndex: expectedChapterIndex,
             expectedNavigationRevision: navigationRevision,
             expectedOriginalDocumentPath: expectedDocPath,
+            expectedFragment: expectedFragment,
+            expectedAnchorOffset: expectedAnchorOffset,
             usesOriginalEPUB: usesOriginalEPUB,
             retryAction: retryAction,
             rollbackPosition: rollbackPosition
@@ -3047,11 +3160,12 @@ struct LocalBookReaderView: View {
         localCatalogJumpSafetyTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: timeoutNanoseconds)
             guard !Task.isCancelled, activeLocalCatalogJump?.generation == generation else { return }
-            if !target.usesOriginalEPUB,
-               loadingError == nil,
-               paging.error == nil,
-               chapter == target.expectedChapterIndex,
-               paging.chapters[chapter]?.pdfDisplayMode == pdfDisplayMode {
+            if LocalCatalogJumpDecision.canAutoCompleteOnSafetyTimeout(
+                target: target,
+                hasBlockingError: loadingError != nil || paging.error != nil,
+                currentChapterIndex: chapter,
+                isChapterContentLoaded: paging.chapters[chapter]?.pdfDisplayMode == pdfDisplayMode
+            ) {
                 lastVisibleLocalChapterIndex = chapter
                 finishLocalCatalogJumpReveal(generation: generation)
                 return
@@ -3061,13 +3175,20 @@ struct LocalBookReaderView: View {
         }
     }
 
-    private func completeLocalCatalogJumpForReflow(chapterIndex: Int) {
+    private func completeLocalCatalogJumpForReflow(
+        chapterIndex: Int,
+        fromConfirmedSelection: Bool,
+        isRestoringClampedPosition: Bool = false
+    ) {
         guard let target = activeLocalCatalogJump,
-              !target.usesOriginalEPUB,
-              target.expectedChapterIndex == chapterIndex,
-              chapter == chapterIndex,
-              loadingError == nil,
-              paging.error == nil else {
+              LocalCatalogJumpDecision.canCompleteReflowCatalogJump(
+                  target: target,
+                  chapterIndex: chapterIndex,
+                  currentChapterIndex: chapter,
+                  hasBlockingError: loadingError != nil || paging.error != nil,
+                  fromConfirmedSelection: fromConfirmedSelection,
+                  isRestoringClampedPosition: isRestoringClampedPosition
+              ) else {
             return
         }
         finishLocalCatalogJumpReveal(generation: target.generation)
@@ -3338,8 +3459,14 @@ struct LocalBookReaderView: View {
     }
 
     private func openAutoReadChapter(_ index: Int) async -> Bool {
-        let transform = ReadAloudTextTransform(rawValue: effectiveFanjianMode) ?? .original
-        guard (0..<chapterCount).contains(index), await paging.prepareChapter(index, transform: transform, pdfDisplayMode: pdfDisplayMode),
+        let transform = localTextTransform
+        guard (0..<chapterCount).contains(index),
+              case .ready = await paging.prepareChapter(
+                index,
+                count: chapterCount,
+                transform: transform,
+                pdfDisplayMode: pdfDisplayMode
+              ),
               !Task.isCancelled else { return false }
         goToChapter(index, fromAutoRead: true)
         return true
@@ -3356,6 +3483,7 @@ struct LocalBookReaderView: View {
     ) {
         guard (0..<chapterCount).contains(index) else { return }
         slideLoad.pending = nil
+        paging.cancelAdjacentLoad()
         if !fromAutoRead { autoReadSession.pause() }
         if !deferProgressSave && activeLocalCatalogJump == nil && book.format != .epub { save() }
         if deferProgressSave {
@@ -3407,6 +3535,76 @@ struct LocalBookReaderView: View {
             goToChapter(max(0, chapterCount - 1))
         }
     }
+    @ViewBuilder
+    private func localAdjacentLoadOverlay(
+        _ status: LocalAdjacentLoadStatus,
+        floatingVisible: Bool,
+        bottomBarHeight: CGFloat
+    ) -> some View {
+        VStack {
+            Spacer()
+            switch status {
+            case let .loading(direction, _):
+                HStack(spacing: AppSpacing.small) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white)
+                    Text(direction == .previous ? "正在加载上一章…" : "正在加载下一章…")
+                        .appChromeFont(size: 13, weight: .medium)
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, AppSpacing.compact)
+                .padding(.vertical, 8)
+                .background(Color.black.opacity(0.68), in: Capsule())
+                .padding(.bottom, floatingVisible ? bottomBarHeight + 18 : 36)
+            case let .failed(direction, targetIndex, message):
+                ReaderMessageCard(
+                    iconName: "exclamationmark.triangle.fill",
+                    title: direction == .previous ? "上一章加载失败" : "下一章加载失败",
+                    message: message,
+                    suggestion: "可继续阅读当前章，或稍后重试。",
+                    actions: [
+                        ReaderActionDescriptor(
+                            title: "重试",
+                            systemImage: "arrow.clockwise",
+                            prominence: .primary,
+                            accessibilityIdentifier: "local.reader.adjacent.retry"
+                        ) {
+                            requestLocalAdjacentEdge(direction: direction, targetIndex: targetIndex)
+                        },
+                        ReaderActionDescriptor(
+                            title: "关闭",
+                            role: .cancel,
+                            prominence: .secondary,
+                            accessibilityIdentifier: "local.reader.adjacent.dismiss"
+                        ) {
+                            paging.dismissAdjacentLoadError()
+                        }
+                    ],
+                    compact: true
+                )
+                .padding(.horizontal, AppSpacing.standard)
+                .padding(.bottom, floatingVisible ? bottomBarHeight + 18 : 36)
+            }
+        }
+        .transition(.appMoveFade(edge: .bottom))
+    }
+
+    private func requestLocalAdjacentEdge(direction: LocalAdjacentDirection, targetIndex: Int) {
+        let transform = localTextTransform
+        let mode = pdfDisplayMode
+        let count = chapterCount
+        Task { @MainActor in
+            _ = await paging.prepareAdjacentEdge(
+                direction: direction,
+                targetIndex: targetIndex,
+                count: count,
+                transform: transform,
+                pdfDisplayMode: mode
+            )
+        }
+    }
+
     private func turnAtEdge(_ step: Int) {
         let request = slideLoad.pending
         let baseChapter = (preferences.turnPageType == 3 && request == nil)
@@ -3415,11 +3613,8 @@ struct LocalBookReaderView: View {
         let target = baseChapter + step
         guard (0..<chapterCount).contains(target) else { slideLoad.pending = nil; return }
         if preferences.turnPageType == 3, request == nil {
-            let transform = ReadAloudTextTransform(rawValue: effectiveFanjianMode) ?? .original
-            let mode = pdfDisplayMode
-            Task {
-                _ = await paging.prepareChapter(target, transform: transform, pdfDisplayMode: mode)
-            }
+            let direction: LocalAdjacentDirection = step < 0 ? .previous : .next
+            requestLocalAdjacentEdge(direction: direction, targetIndex: target)
             return
         }
         request?.target = target
@@ -3452,21 +3647,28 @@ struct LocalBookReaderView: View {
         return "\(chapter)|\(textOffset ?? -1)|\(progression)|\(resourcePath ?? "")|\(pdf != nil)|\(sublineKey)"
     }
 
+    private var canPersistCurrentLocalProgress: Bool {
+        LocalCatalogJumpDecision.canPersistProgress(
+            awaitsInitialTargetConfirmation: awaitsInitialTargetConfirmation,
+            catalogWasRebuilt: catalogWasRebuilt,
+            hasActiveCatalogJump: activeLocalCatalogJump != nil,
+            hasBlockingError: loadingError != nil || paging.error != nil || webError != nil
+        ) && !isRestoringClampedScrollPosition && (book.format != .pdf || pdf != nil)
+    }
+
     /// 进度延时合并写：800ms 内有新位置就重新计时，只有停稳后才写一次（与在线节奏一致）。
     /// 目录跳转尚未真正落页或处于章末截断恢复保护期间挂起写入，避免失败、取消或临时位置污染书架进度。
     private func scheduleProgressSave() {
-        guard !catalogWasRebuilt, activeLocalCatalogJump == nil, !isRestoringClampedScrollPosition else { return }
-        guard book.format != .pdf || pdf != nil else { return }
+        guard canPersistCurrentLocalProgress else { return }
         let key = progressSaveKey
         guard key != lastScheduledProgressKey else { return }
         lastScheduledProgressKey = key
         let savedChapter = chapter, savedProgress = progression, savedPath = resourcePath, savedOffset = textOffset
         let savedLineFraction = preferences.turnPageType == 3 ? currentLineOffsetFraction : nil
         let savedHeaderOffset = preferences.turnPageType == 3 ? currentChapterHeaderOffset : nil
-        let savedSignature = currentLocalSublineLayoutSignature(forChapter: savedChapter)
+        let savedSignature = viewportReader.layoutSignature
         let eventTime = Date()
-        let updateSource: LastActualReadingUpdateSource = actualReadingGate.canRecordProgressSave(source: .actualReading)
-            ? .actualReading : .inactiveSessionFlush
+        let updateSource = actualReadingGate.progressSaveUpdateSource
         progressSaveTask?.cancel()
         progressSaveTask = Task {
             try? await Task.sleep(nanoseconds: 800_000_000)
@@ -3480,7 +3682,7 @@ struct LocalBookReaderView: View {
                 eventTime: eventTime,
                 readingUpdateSource: updateSource
             )
-            if !Task.isCancelled, saved {
+            if saved && !Task.isCancelled {
                 persistLocalSublineSnapshot(
                     chapter: savedChapter,
                     resourcePath: savedPath,
@@ -3493,30 +3695,101 @@ struct LocalBookReaderView: View {
         }
     }
 
-    /// 立即落盘：离场、切后台和退出阅读器时用（取消等待中的合并写，写完刷新书架进度）。
-    /// 若存在未确认落页的目录跳转，写入跳转前的回滚位置，绝不保存未确认目标章。
-    private func save() {
-        guard !catalogWasRebuilt else { return }
-        guard book.format != .pdf || pdf != nil else { return }
+    private struct ImmediateProgressSavePayload {
+        let chapter: Int
+        let progression: Double
+        let resourcePath: String?
+        let textOffset: Int?
+        let shouldPersistSubline: Bool
+        let lineOffsetFraction: Double?
+        let chapterHeaderOffset: Double?
+        let layoutSignature: String?
+        let eventTime: Date
+        let updateSource: LastActualReadingUpdateSource
+    }
+
+    private func makeImmediateProgressSavePayload(
+        readingUpdateSource: LastActualReadingUpdateSource?
+    ) -> ImmediateProgressSavePayload? {
         let rollback = activeLocalCatalogJump?.rollbackPosition
-        if isRestoringClampedScrollPosition && rollback == nil {
-            return
+        if rollback != nil {
+            guard !catalogWasRebuilt, !awaitsInitialTargetConfirmation, (book.format != .pdf || pdf != nil) else {
+                return nil
+            }
+        } else {
+            guard canPersistCurrentLocalProgress else { return nil }
         }
         progressSaveTask?.cancel()
         progressSaveTask = nil
         let savedChapter = rollback?.chapter ?? chapter
         let savedProgress = rollback?.progression ?? progression
-        let savedPath = rollback?.resourcePath ?? resourcePath
-        let savedOffset = rollback?.textOffset ?? textOffset
+        var savedPath = rollback?.resourcePath ?? resourcePath
         let shouldPersistSubline = rollback == nil
-        let savedLineFraction = (shouldPersistSubline && preferences.turnPageType == 3) ? currentLineOffsetFraction : nil
-        let savedHeaderOffset = (shouldPersistSubline && preferences.turnPageType == 3) ? currentChapterHeaderOffset : nil
-        let savedSignature = shouldPersistSubline ? currentLocalSublineLayoutSignature(forChapter: savedChapter) : nil
+        var savedOffset = rollback?.textOffset ?? textOffset
+        var savedLineFraction = (shouldPersistSubline && preferences.turnPageType == 3) ? currentLineOffsetFraction : nil
+        var savedHeaderOffset = (shouldPersistSubline && preferences.turnPageType == 3) ? currentChapterHeaderOffset : nil
+        if shouldPersistSubline, preferences.turnPageType == 3, book.format != .pdf,
+           book.chapters.indices.contains(savedChapter), let content = paging.chapters[savedChapter],
+           let sample = viewportReader.sample(chapterID: localChapterID(savedChapter), pageIndex: visiblePage,
+                                              signature: currentLocalSublineLayoutSignature(forChapter: savedChapter)) {
+            let projection = filteredLocalContent(for: content, chapterIndex: savedChapter)
+            let position = LocalBookFilteredContentResolver.immediatePosition(
+                baseChapterPath: book.chapters[savedChapter].path, catalogPaths: activeCatalogBook.catalogEntries.map(\.path),
+                in: projection, displayOffset: sample.textOffset
+            )
+            savedPath = position.resourcePath
+            savedOffset = position.sourceOffset
+            savedLineFraction = sample.lineOffsetFraction.map(Double.init)
+            savedHeaderOffset = sample.headerOffset.map(Double.init)
+        }
+        let savedSignature = shouldPersistSubline ? viewportReader.layoutSignature : nil
         let eventTime = Date()
-        let updateSource: LastActualReadingUpdateSource = actualReadingGate.canRecordProgressSave(source: .actualReading)
-            ? .actualReading : .inactiveSessionFlush
-        if rollback == nil {
+        let updateSource = readingUpdateSource ?? actualReadingGate.progressSaveUpdateSource
+        if shouldPersistSubline {
             lastScheduledProgressKey = progressSaveKey
+        }
+        return ImmediateProgressSavePayload(
+            chapter: savedChapter,
+            progression: savedProgress,
+            resourcePath: savedPath,
+            textOffset: savedOffset,
+            shouldPersistSubline: shouldPersistSubline,
+            lineOffsetFraction: savedLineFraction,
+            chapterHeaderOffset: savedHeaderOffset,
+            layoutSignature: savedSignature,
+            eventTime: eventTime,
+            updateSource: updateSource
+        )
+    }
+
+    private func persistImmediateProgress(_ payload: ImmediateProgressSavePayload) async {
+        let saved = await library.saveProgress(
+            id: book.id,
+            chapter: payload.chapter,
+            progression: payload.progression,
+            resourcePath: payload.resourcePath,
+            textOffset: payload.textOffset,
+            refreshShelf: true,
+            eventTime: payload.eventTime,
+            readingUpdateSource: payload.updateSource
+        )
+        if saved && payload.shouldPersistSubline {
+            persistLocalSublineSnapshot(
+                chapter: payload.chapter,
+                resourcePath: payload.resourcePath,
+                textOffset: payload.textOffset,
+                lineOffsetFraction: payload.lineOffsetFraction,
+                chapterHeaderOffset: payload.chapterHeaderOffset,
+                layoutSignature: payload.layoutSignature
+            )
+        }
+    }
+
+    /// 立即落盘：离场、切后台和退出阅读器时用（取消等待中的合并写，写完刷新书架进度）。
+    /// 若存在未确认落页的目录跳转，写入跳转前的回滚位置，绝不保存未确认目标章。
+    private func save(readingUpdateSource: LastActualReadingUpdateSource? = nil) {
+        guard let payload = makeImmediateProgressSavePayload(readingUpdateSource: readingUpdateSource) else {
+            return
         }
         var backgroundTask: UIBackgroundTaskIdentifier = .invalid
         func finishBackgroundTask() {
@@ -3531,26 +3804,7 @@ struct LocalBookReaderView: View {
             }
         }
         Task {
-            let saved = await library.saveProgress(
-                id: book.id,
-                chapter: savedChapter,
-                progression: savedProgress,
-                resourcePath: savedPath,
-                textOffset: savedOffset,
-                refreshShelf: true,
-                eventTime: eventTime,
-                readingUpdateSource: updateSource
-            )
-            if saved, shouldPersistSubline {
-                persistLocalSublineSnapshot(
-                    chapter: savedChapter,
-                    resourcePath: savedPath,
-                    textOffset: savedOffset,
-                    lineOffsetFraction: savedLineFraction,
-                    chapterHeaderOffset: savedHeaderOffset,
-                    layoutSignature: savedSignature
-                )
-            }
+            await persistImmediateProgress(payload)
             finishBackgroundTask()
         }
     }
@@ -3759,13 +4013,19 @@ struct LocalBookReaderView: View {
         return transform == .original ? raw : ReadAloudTextConverter.convert(raw, mode: transform)
     }
 
+    private func syncContentFilterRevision() {
+        let latestRevision = ReaderContentFilterSnapshot.shared.currentRevision
+        guard contentFilterRevision != latestRevision else { return }
+        contentFilterRevision = latestRevision
+        LocalBookFilteredContentResolver.clearCache()
+    }
+
     private func filteredLocalContent(
         for content: LocalBookPublicationChapter,
         chapterIndex: Int
     ) -> ReaderContentFilter.FilteredTextResult {
-        let snapshotRevision = ReaderContentFilterSnapshot.shared.currentRevision
         let leadingTitle = deduplicatingLeadingTitle(for: chapterIndex)
-        let key = "\(localChapterContentRevision(content))|s\(snapshotRevision)|\(chapterIndex)|\(leadingTitle ?? "")"
+        let key = "\(localChapterContentRevision(content))|\(book.title)|\(book.author)|\(chapterIndex)|\(leadingTitle ?? "")"
         return LocalBookFilteredContentResolver.resolveCached(
             cacheKey: key,
             text: content.text,
@@ -3794,11 +4054,11 @@ struct LocalBookReaderView: View {
     private func localChapterContentRevision(_ content: LocalBookPublicationChapter) -> String {
         let base = content.contentRevision(
             bookID: book.id,
-            textTransform: preferences.fanjianMode,
+            textTransform: effectiveFanjianMode,
             retry: retryRevision
         )
         guard book.format != .pdf else { return base }
-        return "\(base)-f\(contentFilterRevision)"
+        return "\(base)-f\(ReaderContentFilterSnapshot.shared.currentRevision)-s\(contentFilterRevision)"
     }
 
     private var supportedLocalSelectionMenuItems: Set<ReaderSelectionMenuItem> {
@@ -3909,10 +4169,8 @@ struct LocalBookReaderView: View {
         if book.format == .pdf {
             guard let pdf, pdf.pageCount > 0 else { return }
         }
-        guard let confirmedAt = actualReadingGate.confirmActualReading(
-            trigger: .textBodyVisible,
-            eventTime: eventTime
-        ) else {
+        awaitsInitialTargetConfirmation = false
+        guard let confirmedAt = actualReadingGate.confirmActualReading(eventTime: eventTime) else {
             return
         }
         LastActualReadingStore.shared.record(
@@ -3927,32 +4185,25 @@ struct LocalBookReaderView: View {
 
     private func finish() {
         isReaderVisible = false
-        actualReadingGate.invalidate()
+        let updateSource = actualReadingGate.invalidateCapturingProgressSaveSource()
         readingSession.end()
         autoReadSession.end()
         if book.format == .epub {
             guard !isClosingEPUB else { return }
             isClosingEPUB = true
-            progressSaveTask?.cancel()
-            let eventTime = Date()
-            let updateSource: LastActualReadingUpdateSource = actualReadingGate.canRecordProgressSave(source: .actualReading)
-                ? .actualReading : .inactiveSessionFlush
+            guard let payload = makeImmediateProgressSavePayload(readingUpdateSource: updateSource) else {
+                progressSaveTask?.cancel()
+                progressSaveTask = nil
+                closeReader()
+                return
+            }
             Task {
-                await library.saveProgress(
-                    id: book.id,
-                    chapter: chapter,
-                    progression: progression,
-                    resourcePath: resourcePath,
-                    textOffset: textOffset,
-                    refreshShelf: true,
-                    eventTime: eventTime,
-                    readingUpdateSource: updateSource
-                )
+                await persistImmediateProgress(payload)
                 closeReader()
             }
             return
         }
-        save()
+        save(readingUpdateSource: updateSource)
         closeReader()
     }
 
