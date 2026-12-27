@@ -5166,10 +5166,14 @@ private struct ReaderScreen: View {
         )
         let text = readerDisplayText
         // 计数失败不阻塞正文，过期结果不能覆盖新章节或新书源。
-        guard let indexes = try? await context.kernel.paragraphIndexes(
+        guard let counts = try? await context.kernel.paragraphCounts(
             source: context.source, normalized: context.normalized, chapter: chapter
-        ), !Task.isCancelled, key == paragraphRequestID, !indexes.isEmpty else { return }
-        let marks = await ReaderParagraphMark.resolve(in: text, indexes: indexes)
+        ), !Task.isCancelled, key == paragraphRequestID, !counts.isEmpty else { return }
+        let indexes = Set(counts.map(\.index))
+        let countsByIndex = Dictionary(uniqueKeysWithValues: counts.compactMap { item in
+            item.count.map { (item.index, $0) }
+        })
+        let marks = await ReaderParagraphMark.resolve(in: text, indexes: indexes, counts: countsByIndex)
         guard !Task.isCancelled, key == paragraphRequestID, !marks.isEmpty else { return }
         let selected = $paragraphSelection
         paragraphLayer = ReaderParagraphLayer(chapterID: entry.id, sourceID: entry.sourceID, marks: marks) { mark in
