@@ -340,7 +340,6 @@ private struct ReaderScreen: View {
         case executePayAction(ReaderPaymentActionPayload)
         case openExternalURL(URL)
     }
-    @State private var progressCommitGate = ReaderProgressCommitStateMachine()
     @State private var readerExportDocument: ReaderExportDocument?
     @State private var isReaderExporterPresented = false
     @State private var isPreparingReaderExport = false
@@ -401,13 +400,20 @@ private struct ReaderScreen: View {
         let pattern: String
     }
     @State private var selectionFilterDraft: SelectionFilterDraft?
-    @State private var lastPageTurnAcceleration: (page: Int, at: Date)?
+    private final class ScrollRuntimeState {
+        var progressCommitGate = ReaderProgressCommitStateMachine()
+        var lastVisiblePageSelectionKey = ""
+        var lastPageTurnAcceleration: (page: Int, at: Date)?
+        var pageWindowRecenterTask: Task<Void, Never>?
+        var pendingSettledSelection: ReaderVisiblePageSelection?
+        var pendingConfirmedSelection: ReaderVisiblePageSelection?
+    }
+    @State private var scrollRuntime = ScrollRuntimeState()
+    @State private var liveScrollStatus = ReaderLiveScrollStatus()
     @State private var visibleChapterContext: ReaderVisibleChapterContext?
-    @State private var pageWindowRecenterTask: Task<Void, Never>?
     @State private var pendingBookmarkJump: BookmarkEntry?
     @State private var pendingBookmarkShouldMaterialize = true
     @State private var pendingEdgeRecenter: ReaderEdgeRecenterRequest?
-    @State private var lastVisiblePageSelectionKey = ""
     @State private var panelNavigation = ReaderPanelNavigation<ReaderPanel>()
     @State private var panelContentDirection = ReaderPanelNavigation<ReaderPanel>.Direction.replace
     /// 面板三段状态走共用状态机（`ReaderPanelTransitionState`，与本地阅读器同一份）：
@@ -1062,8 +1068,8 @@ private struct ReaderScreen: View {
             logReaderEvent("disappear flushProgress+cancelPrefetch page=\(currentPage + 1)/\(max(totalPages, 1))")
             dismissRecap()
             readingSession.end()
-            pageWindowRecenterTask?.cancel()
-            pageWindowRecenterTask = nil
+            scrollRuntime.pageWindowRecenterTask?.cancel()
+            scrollRuntime.pageWindowRecenterTask = nil
             scrollEdgeLoad?.task.cancel()
             scrollEdgeLoad = nil
             toastTask?.cancel()
@@ -1131,13 +1137,13 @@ private struct ReaderScreen: View {
             }
             resetReaderPageStateForChapter()
             pendingInPlaceAnchor = nil
-            progressCommitGate.resetForChapterSwitch()
+            scrollRuntime.progressCommitGate.resetForChapterSwitch()
             currentPageLocation = .initial
             visibleChapterContext = nil
             pendingEdgeRecenter = nil
             scrollEdgeLoad?.task.cancel()
             scrollEdgeLoad = nil
-            lastVisiblePageSelectionKey = ""
+            scrollRuntime.lastVisiblePageSelectionKey = ""
             if currentBookmarkPageRangeSnapshot.chapterURL != normalizedChapterURLMatchText(viewModel.currentChapter.url) {
                 currentBookmarkPageRangeSnapshot = ReaderBookmarkPageLayout(chapterURL: "", pageRanges: [])
             }
@@ -1415,8 +1421,8 @@ private struct ReaderScreen: View {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("-ui-testing"), arguments.contains("-ui-test-reading-fixture"),
            arguments.contains("-ui-test-scroll-stability-fixture"),
-           let position = progressCommitGate.confirmedSelection, !position.isActivelyScrolling,
-           !progressCommitGate.isRestoringClampedPosition {
+           let position = scrollRuntime.progressCommitGate.confirmedSelection, !position.isActivelyScrolling,
+           !scrollRuntime.progressCommitGate.isRestoringClampedPosition {
             let chapter = ReaderContentFingerprint.make(for: position.chapterID)
             let offset = position.location.textOffset
             TimelineView(.periodic(from: .now, by: 0.2)) { _ in
@@ -1750,6 +1756,7 @@ private struct ReaderScreen: View {
 
     private func exitReader(reason: String, emitHaptic: Bool = true) {
         guard !didRequestReaderExit else { return }
+        applyPendingScrollSelectionIfNeeded()
         autoReadSession.end()
         if emitHaptic {
             AppHaptics.light()
@@ -1815,6 +1822,7 @@ private struct ReaderScreen: View {
             isAllowed: allowsCustomReaderSwipeGestures,
             supportedActions: ReaderSwipeGestureConfiguration.onlineSupportedActions
         ) else { return }
+        applyPendingScrollSelectionIfNeeded()
         if decision.shouldEmitHaptic {
             AppHaptics.light()
         }
@@ -1984,9 +1992,13 @@ private struct ReaderScreen: View {
     }
 
     private var compactStatusOverlay: some View {
-        ReaderScrollPageInfoOverlay(
-            chapterTitle: ReaderInlineMedia.displayTitle(contentTitle: "", chapterTitle: visibleChapterTitle),
-            progressText: progressDisplayText,
+        ReaderLiveScrollPageInfoOverlay(
+            status: liveScrollStatus,
+            fallbackChapterTitle: visibleChapterTitle,
+            fallbackChapterIndex: visibleChapterIndex,
+            fallbackPageIndex: currentPage,
+            fallbackTotalPages: totalPages,
+            chapterCount: viewModel.chapters.count,
             visibility: pageInfoVisibility,
             widgetInsets: widgetInsets,
             snapshot: pageInfoSnapshot,
@@ -4534,13 +4546,10 @@ private struct ReaderScreen: View {
         )
     }
 
-    private func handleVisiblePageSelection(_ selection: ReaderVisiblePageSelection) {
-        guard selection.bookID == viewModel.bookID else { return }
-        if let edge = scrollEdgeLoad, edge.sourceID != selection.chapterID, !selection.isRestoringClampedPosition {
-            edge.task.cancel()
-            scrollEdgeLoad = nil
-            viewportReader.host?.cancelEdgeTap()
-        }
+    private func applyVisiblePageUIState(
+        _ selection: ReaderVisiblePageSelection,
+        confirmed: ReaderVisiblePageSelection?
+    ) {
         lastVisiblePageSelection = selection
         if currentPage != selection.pageIndex {
             currentPage = selection.pageIndex
@@ -4549,6 +4558,41 @@ private struct ReaderScreen: View {
             totalPages = selection.totalPages
         }
         visibleChapterContext = ReaderVisibleChapterContext(selection: selection)
+        if let confirmed {
+            currentVisiblePageText = confirmed.location.pageText
+            currentPageLocation = confirmed.location
+            currentPageLocationChapterID = confirmed.chapterID
+        }
+    }
+
+    private func applyPendingScrollSelectionIfNeeded() {
+        guard let pending = scrollRuntime.pendingSettledSelection else { return }
+        let confirmed = scrollRuntime.pendingConfirmedSelection
+        scrollRuntime.pendingSettledSelection = nil
+        scrollRuntime.pendingConfirmedSelection = nil
+        applyVisiblePageUIState(pending, confirmed: confirmed)
+    }
+
+    private func handleVisiblePageSelection(_ selection: ReaderVisiblePageSelection) {
+        guard selection.bookID == viewModel.bookID else { return }
+        liveScrollStatus.update(
+            chapterTitle: selection.chapterTitle,
+            chapterIndex: selection.chapterIndex,
+            pageIndex: selection.pageIndex,
+            totalPages: selection.totalPages
+        )
+        if let edge = scrollEdgeLoad, edge.sourceID != selection.chapterID, !selection.isRestoringClampedPosition {
+            edge.task.cancel()
+            scrollEdgeLoad = nil
+            viewportReader.host?.cancelEdgeTap()
+        }
+        let defersSwiftUIState = readerPreferences.turnPageType == 3
+            && selection.isActivelyScrolling
+            && barsHidden
+            && activePanel == nil
+            && activeCatalogJump == nil
+            && pendingBookmarkJump == nil
+            && textNavigation.pending == nil
         maybeAcceleratePrefetch(
             chapterIndex: selection.chapterIndex,
             pageIndex: selection.pageIndex,
@@ -4556,21 +4600,30 @@ private struct ReaderScreen: View {
         )
         completeCatalogJumpIfVisible(selection: selection)
         let selectionKey = "\(selection.id.id)|\(selection.totalPages)|\(selection.location.textOffset)|\(ReaderScrollSublinePosition.quantizedLineOffsetFraction(selection.location.lineOffsetFraction) ?? -1)|\(ReaderScrollSublinePosition.quantizedChapterHeaderOffset(selection.location.chapterHeaderOffset) ?? -1)|\(selection.isRestoringClampedPosition ? 1 : 0)"
-        let isDuplicateSelection = selectionKey == lastVisiblePageSelectionKey
-        lastVisiblePageSelectionKey = selectionKey
+        let isDuplicateSelection = selectionKey == scrollRuntime.lastVisiblePageSelectionKey
+        scrollRuntime.lastVisiblePageSelectionKey = selectionKey
         if !isDuplicateSelection {
             logReaderEvent("pageChanged chapterIndex=\(selection.chapterIndex) page=\(selection.pageIndex + 1)/\(max(selection.totalPages, 1)) title=\(selection.chapterTitle)")
         }
-        if let target = activeCatalogJump, !isCatalogJumpTargetVisible(target, selection: selection) { return }
-        if pendingBookmarkJump != nil || textNavigation.pending != nil { return }
-        switch progressCommitGate.receive(selection) {
+        if let target = activeCatalogJump, !isCatalogJumpTargetVisible(target, selection: selection) {
+            applyVisiblePageUIState(selection, confirmed: nil)
+            return
+        }
+        if pendingBookmarkJump != nil || textNavigation.pending != nil {
+            applyVisiblePageUIState(selection, confirmed: nil)
+            return
+        }
+        var confirmedSelection: ReaderVisiblePageSelection?
+        switch scrollRuntime.progressCommitGate.receive(selection) {
         case .suppress:
             break
         case .deferWhileScrolling(let confirmed), .commit(let confirmed):
-            viewModel.confirmActualReadingIfVisible(bookID: selection.bookID, sourceID: selection.sourceID)
-            currentVisiblePageText = confirmed.location.pageText
-            currentPageLocation = confirmed.location
-            currentPageLocationChapterID = confirmed.chapterID
+            confirmedSelection = confirmed
+            viewModel.confirmActualReadingIfVisible(
+                bookID: selection.bookID,
+                sourceID: selection.sourceID,
+                deferTimestampRefresh: confirmed.isActivelyScrolling
+            )
             let update = progressUpdate(for: confirmed)
             viewportReader.confirm(confirmed.viewportIdentity, layoutSignature: update.layoutSignature)
             viewModel.acceptConfirmedProgress(
@@ -4583,8 +4636,22 @@ private struct ReaderScreen: View {
                 deferWrite: confirmed.isActivelyScrolling
             )
         }
-        if !isDuplicateSelection {
-            recenterPageWindowIfNeeded(around: selection.chapterIndex, keep: selection.id)
+        if defersSwiftUIState {
+            scrollRuntime.pendingSettledSelection = selection
+            if let confirmedSelection {
+                scrollRuntime.pendingConfirmedSelection = confirmedSelection
+            }
+        } else {
+            scrollRuntime.pendingSettledSelection = nil
+            scrollRuntime.pendingConfirmedSelection = nil
+            applyVisiblePageUIState(selection, confirmed: confirmedSelection)
+        }
+        if !isDuplicateSelection || !selection.isActivelyScrolling {
+            recenterPageWindowIfNeeded(
+                around: selection.chapterIndex,
+                keep: selection.id,
+                isActivelyScrolling: selection.isActivelyScrolling
+            )
         }
     }
 
@@ -4600,15 +4667,18 @@ private struct ReaderScreen: View {
         }
         let now = Date()
         defer {
-            lastPageTurnAcceleration = (page: pageIndex, at: now)
+            scrollRuntime.lastPageTurnAcceleration = (page: pageIndex, at: now)
         }
-        guard let previous = lastPageTurnAcceleration else { return }
+        guard let previous = scrollRuntime.lastPageTurnAcceleration else { return }
         guard previous.page != pageIndex else { return }
         guard now.timeIntervalSince(previous.at) < 2 else { return }
         viewModel.acceleratePrefetchForFastReading()
     }
 
     private func resetReaderPageStateForChapter() {
+        scrollRuntime.pendingSettledSelection = nil
+        scrollRuntime.pendingConfirmedSelection = nil
+        liveScrollStatus.reset()
         if currentPage != 0 {
             currentPage = 0
         }
@@ -4689,11 +4759,11 @@ private struct ReaderScreen: View {
         notifyBookshelf: Bool = false,
         protectInBackground: Bool = false
     ) {
-        guard let confirmed = progressCommitGate.selectionForFlush(), confirmed.bookID == viewModel.bookID else {
+        guard let confirmed = scrollRuntime.progressCommitGate.selectionForFlush(), confirmed.bookID == viewModel.bookID else {
             return
         }
         logReaderEvent("\(reason) flushVisibleProgress chapterIndex=\(confirmed.chapterIndex) page=\(confirmed.pageIndex + 1)/\(max(confirmed.totalPages, 1))")
-        if readerPreferences.turnPageType == 3, !progressCommitGate.isRestoringClampedPosition,
+        if readerPreferences.turnPageType == 3, !scrollRuntime.progressCommitGate.isRestoringClampedPosition,
            activeCatalogJump == nil, pendingBookmarkJump == nil, textNavigation.pending == nil,
            confirmed.viewportIdentity == viewportReader.confirmed,
            let sample = viewportReader.sample(chapterID: confirmed.chapterID, pageIndex: confirmed.pageIndex,
@@ -4716,11 +4786,20 @@ private struct ReaderScreen: View {
         #endif
     }
 
-    private func recenterPageWindowIfNeeded(around chapterIndex: Int, keep pageID: ReaderPageID) {
+    private func recenterPageWindowIfNeeded(
+        around chapterIndex: Int,
+        keep pageID: ReaderPageID,
+        isActivelyScrolling: Bool = false
+    ) {
         guard chapterIndex != viewModel.pageWindowCenterChapterIndex else { return }
-        pageWindowRecenterTask?.cancel()
+        if isActivelyScrolling,
+           readerPreferences.turnPageType == 3,
+           viewportReader.host?.hasScrollNeighborsLoaded(around: chapterIndex) == true {
+            return
+        }
+        scrollRuntime.pageWindowRecenterTask?.cancel()
         logReaderEvent("recenterWindow scheduled center=\(chapterIndex) keep=\(pageID.id)")
-        pageWindowRecenterTask = Task { @MainActor in
+        scrollRuntime.pageWindowRecenterTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 150_000_000)
             guard !Task.isCancelled else { return }
             await viewModel.recenterPageWindow(around: chapterIndex)
@@ -5519,6 +5598,7 @@ private struct ReaderScreen: View {
     }
 
     private func toggleChrome(emitHaptic: Bool = true) {
+        applyPendingScrollSelectionIfNeeded()
         if barsHidden, activePanel == nil, autoReadSession.revealCollapsedControls() { return }
         if !barsHidden || activePanel != nil {
             logReaderEvent("interaction centerTap hideChrome")
@@ -5632,6 +5712,7 @@ private struct ReaderScreen: View {
     }
 
     private func openPanel(_ panel: ReaderPanel, returningToParent: Bool = false) {
+        applyPendingScrollSelectionIfNeeded()
         autoReadSession.pause()
         showTutorialNudge = false
         updateSwipeGestureHint(nil)
@@ -6043,6 +6124,9 @@ private struct ReaderScreen: View {
     /// 用户手动翻页/滚动：进入“自由浏览”。音频继续，页面不再被拉回，
     /// 直到用户点“回到朗读”（参照 Readest 的做法：自己翻阅后手动回到朗读位置，而不是几秒后自动拉回）。
     private func handleUserPageNavigation() {
+        if readerPreferences.turnPageType == 3 {
+            viewModel.cancelPendingDebouncedProgressSave()
+        }
         if catalogJumpTask != nil || catalogJumpPhase != nil { cancelCatalogJump() }
         if textNavigation.pending != nil { textNavigation.cancel() }
         pendingBookmarkJump = nil
@@ -6208,6 +6292,7 @@ private struct ReaderScreen: View {
     ) async -> Bool {
         if slideLoad.pending !== preserveSlideRequest { slideLoad.pending = nil }
         guard !isHandlingChapterTurn, !Task.isCancelled else { return false }
+        applyPendingScrollSelectionIfNeeded()
         isHandlingChapterTurn = true
         defer { isHandlingChapterTurn = false }
 
@@ -6219,7 +6304,7 @@ private struct ReaderScreen: View {
         let previousPageLocation = currentPageLocation
         let previousPageLocationChapterID = currentPageLocationChapterID
         let previousVisiblePageText = currentVisiblePageText
-        let previousCommitGate = progressCommitGate
+        let previousCommitGate = scrollRuntime.progressCommitGate
         flushVisibleProgressInBackground(reason: "switchChapterBefore")
 
         let previousPendingJump = pendingJumpToLastPage
@@ -6271,7 +6356,7 @@ private struct ReaderScreen: View {
             currentPageLocation = location
             currentPageLocationChapterID = locationChapterID
             currentVisiblePageText = visiblePageText
-            progressCommitGate = commitGate
+            scrollRuntime.progressCommitGate = commitGate
         }
     }
 

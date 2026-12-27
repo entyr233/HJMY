@@ -1862,7 +1862,13 @@ struct LocalBookReaderView: View {
             slideLoad: slideLoad,
             speechPosition: usesPDFImageLayout || isHoldingFallback ? nil : displaySpeechPosition(in: filtered),
             speechFollowMode: followsSpeech ? .following : .browsing,
-            onUserPageNavigation: { enterSpeechBrowsing() },
+            onUserPageNavigation: {
+                if preferences.turnPageType == 3 {
+                    progressSaveTask?.cancel()
+                    progressSaveTask = nil
+                }
+                enterSpeechBrowsing()
+            },
             restoreTextOffset: shouldRestoreOffset,
             initialLineOffsetFraction: sublineRestore.0,
             initialHeaderOffset: sublineRestore.1,
@@ -2366,7 +2372,7 @@ struct LocalBookReaderView: View {
             fromConfirmedSelection: true,
             isRestoringClampedPosition: false
         )
-        confirmLocalActualReadingIfVisible()
+        confirmLocalActualReadingIfVisible(deferTimestampRefresh: selection.isActivelyScrolling)
         if !selection.isActivelyScrolling {
             scheduleProgressSave()
         }
@@ -4190,7 +4196,7 @@ struct LocalBookReaderView: View {
         )
     }
 
-    private func confirmLocalActualReadingIfVisible(eventTime: Date = Date()) {
+    private func confirmLocalActualReadingIfVisible(eventTime: Date = Date(), deferTimestampRefresh: Bool = false) {
         guard isReaderVisible, loadingError == nil, webError == nil else { return }
         if book.format == .pdf {
             guard let pdf, pdf.pageCount > 0 else { return }
@@ -4205,7 +4211,8 @@ struct LocalBookReaderView: View {
             mediaKind: "text",
             isLocal: true,
             lastReadAt: confirmedAt,
-            source: .actualReading
+            source: .actualReading,
+            skipIfSameBook: deferTimestampRefresh
         )
     }
 

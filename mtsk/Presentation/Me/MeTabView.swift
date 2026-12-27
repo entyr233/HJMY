@@ -139,6 +139,16 @@ struct MeTabView: View {
                     }
                     settingsRow(title: String(localized: "书架自定义"), destination: .shelfCustomization)
                         .accessibilityIdentifier("settings.bookshelf.customization")
+                    MeRouteRow(
+                        usesRootRoute: usesRootRouteNavigation,
+                        identifier: "settings.bookshelf.importMenu",
+                        action: { openExtraRoute(.homeImportMenuSettings) },
+                        label: {
+                            Text("书架加号菜单")
+                                .foregroundStyle(.primary)
+                        },
+                        destination: { HomeImportMenuSettingsView() }
+                    )
                     Toggle("新章节通知", isOn: $notifyOnUpdate)
                         .reservesHomeSwipe()
                         .accessibilityIdentifier("settings.bookshelf.notifyOnUpdate")
@@ -420,6 +430,7 @@ struct MeRoutePage: View {
             case .meExtra(.themeManager): ThemeManagerView(store: container.skinStore)
             case .meExtra(.appIconSettings): AppIconSettingsView(gate: container.premiumGate)
             case .meExtra(.homeDockSettings): HomeDockSettingsView()
+            case .meExtra(.homeImportMenuSettings): HomeImportMenuSettingsView()
             case .meExtra(.bookshelfBatchExport): BookshelfBatchExportPage(viewModel: viewModel)
             case .meExtra(.ttsConfig): TTSConfigSettingsView(onOpenVoicePackManager: { onNavigate?(.meExtra(.voicePackManager)) })
             case .meExtra(.readerInteraction): ReaderInteractionSettingsPage()

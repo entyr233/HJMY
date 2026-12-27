@@ -195,10 +195,8 @@ struct DiscoverView: View {
                     onOpenCollectionList: onOpenCollectionList
                 ) {
                     if placesActionsInlineInCollections {
-                        DiscoverCollectionTrailingActions {
-                            discoverControlsTrigger { _, activeSummary in
-                                DiscoverDengxiaControlsLabel(activeSummary: activeSummary)
-                            }
+                        discoverControlsTrigger { _, activeSummary in
+                            DiscoverDengxiaControlsLabel(activeSummary: activeSummary)
                         }
                     }
                 }
@@ -868,7 +866,11 @@ struct DiscoverHeaderMenu: UIViewRepresentable {
             })
         }
         let manage = UIAction(title: String(localized: "管理书源"), image: UIImage(systemName: "books.vertical")) { [weak button] _ in
-            button?.onMenuClosing(manageSources)
+            button?.onMenuClosing {
+                DispatchQueue.main.async {
+                    manageSources()
+                }
+            }
         }
         items.append(UIMenu(options: .displayInline, children: [manage]))
         button.menu = UIMenu(children: items)
@@ -973,10 +975,16 @@ private enum CategoryFlowMetrics {
 }
 
 extension View {
-    /// iOS 16+ 用半屏/全屏两档（可选拖拽指示条）；iOS 15 保持系统默认的全屏弹窗。
+    /// iOS 16+ 用半屏/全屏两档（可选拖拽指示条）；iOS 16.4+ 启用列表优先滚动与不透明主题画布，
+    /// 避免半屏档位下拖拽冲突及底层封面实时玻璃模糊掉帧；iOS 15 保持系统默认的全屏弹窗。
     @ViewBuilder
     func discoverSheetDetents(showsDragIndicator: Bool = false) -> some View {
-        if #available(iOS 16.0, *) {
+        if #available(iOS 16.4, *) {
+            presentationDetents([.medium, .large])
+                .presentationDragIndicator(showsDragIndicator ? .visible : .automatic)
+                .presentationContentInteraction(.scrolls)
+                .presentationBackground(InkPaper.groupedCanvas)
+        } else if #available(iOS 16.0, *) {
             presentationDetents([.medium, .large])
                 .presentationDragIndicator(showsDragIndicator ? .visible : .automatic)
         } else {
@@ -987,11 +995,6 @@ extension View {
 
 /// 发现页的书源登录入口（顶栏按钮使用）：登录完成后重新加载当前发现分类。
 enum DiscoverSourceLogin {
-    @MainActor
-    static func hasLoginEntry(for storedSource: StoredSource, container: DependencyContainer) -> Bool {
-        hasLoginEntry(for: storedSource, accessActionService: container.legadoAccessActionService)
-    }
-
     nonisolated static func hasLoginEntry(
         for storedSource: StoredSource,
         accessActionService: LegadoAccessActionService

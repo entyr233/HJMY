@@ -239,9 +239,23 @@ enum ReaderInlineMedia {
         return cache
     }()
 
+    private final class CachedTitleAttachment: NSObject {
+        let attachment: ReaderInlineMediaAttachment?
+        init(_ attachment: ReaderInlineMediaAttachment?) {
+            self.attachment = attachment
+        }
+    }
+
+    private static let titleAttachmentCache: NSCache<NSString, CachedTitleAttachment> = {
+        let cache = NSCache<NSString, CachedTitleAttachment>()
+        cache.countLimit = 32
+        return cache
+    }()
+
     static func clearParsedMediaCache() {
         parsedMediaCache.removeAllObjects()
         commentBubbleImageCache.removeAllObjects()
+        titleAttachmentCache.removeAllObjects()
     }
 
     static func attachments(in html: String) -> [ReaderInlineMediaAttachment] {
@@ -447,8 +461,19 @@ enum ReaderInlineMedia {
     }
 
     static func titleAttachment(_ title: String) -> ReaderInlineMediaAttachment? {
-        guard let range = mediaPrefixRange(in: title, includeBitmap: false) else { return nil }
-        return ReaderInlineMediaAttachment(source: String(title[range.lowerBound...]))
+        guard !title.isEmpty else { return nil }
+        let key = title as NSString
+        if let cached = titleAttachmentCache.object(forKey: key) {
+            return cached.attachment
+        }
+        let parsed: ReaderInlineMediaAttachment?
+        if let range = mediaPrefixRange(in: title, includeBitmap: false) {
+            parsed = ReaderInlineMediaAttachment(source: String(title[range.lowerBound...]))
+        } else {
+            parsed = nil
+        }
+        titleAttachmentCache.setObject(CachedTitleAttachment(parsed), forKey: key)
+        return parsed
     }
     static func decorate(_ attributed: NSMutableAttributedString, html: String, fontSize: CGFloat, maxWidth: CGFloat, maxHeight: CGFloat, font: UIFont? = nil) {
         let media = attachments(in: html)

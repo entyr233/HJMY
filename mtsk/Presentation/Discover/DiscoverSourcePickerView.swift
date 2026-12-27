@@ -141,11 +141,13 @@ struct DiscoverSourcePickerView: View {
             }
             .appSettingsSurface()
             .background {
-                GeometryReader { geometry in
-                    if geometry.size.height > 0, let target,
-                       groups.contains(where: { $0.sources.contains { $0.alias == target } }) {
-                        Color.clear.task(id: target) {
-                            scrollToTarget(sourceID: target, groups: groups, proxy: proxy)
+                if !hasInitialScrolled, let target,
+                   groups.contains(where: { $0.sources.contains { $0.alias == target } }) {
+                    GeometryReader { geometry in
+                        if geometry.size.height > 0 {
+                            Color.clear.task(id: target) {
+                                scrollToTarget(sourceID: target, groups: groups, proxy: proxy)
+                            }
                         }
                     }
                 }
@@ -249,7 +251,10 @@ struct DiscoverSourcePickerView: View {
         guard let sourceID, let group = groups.first(where: { $0.sources.contains { $0.alias == sourceID } }) else { return }
 
         if !isSearching, collapsed.contains(group.id) {
-            guard revealCollapsed else { return }
+            guard revealCollapsed else {
+                hasInitialScrolled = true
+                return
+            }
             collapsed.remove(group.id)
             UserDefaults.standard.set(Array(collapsed), forKey: "discover.collapsedSourceGroups")
         }
@@ -315,8 +320,12 @@ struct DiscoverSourcePickerView: View {
             }
         }
         .padding(compactSheet ? 12 : AppSpacing.standard)
-        .appGlass(in: RoundedRectangle(cornerRadius: compactSheet ? 18 : 22, style: .continuous),
-                  fallback: Color.skin(.sourcePickerCurrentFill))
+        .appGlass(
+            in: RoundedRectangle(cornerRadius: compactSheet ? 18 : 22, style: .continuous),
+            fallback: Color.skin(.sourcePickerCurrentFill),
+            opaqueFallback: Color.skin(.sourcePickerCurrentFill),
+            forceOpaque: compactSheet
+        )
     }
 
     private func row(_ source: SourceSummary) -> some View {

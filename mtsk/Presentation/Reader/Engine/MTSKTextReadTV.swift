@@ -128,7 +128,23 @@ public final class MTSKTextReadTV: UIView {
     }
 
     private var mediaButtons: [UIView] = []
+    var activeInlineMediaCount: Int { mediaButtons.count }
+    private var reusableCommentButtons: [ReaderInlineMediaButton] = []
+    private static let maxReusableCommentButtons = 48
     private var mediaViewsByKey: [String: UIView] = [:]
+
+    private func recycleMediaView(_ view: UIView) {
+        if let button = view as? ReaderInlineMediaButton,
+           reusableCommentButtons.count < Self.maxReusableCommentButtons {
+            button.isHidden = true
+            button.media = nil
+            button.onAction = nil
+            reusableCommentButtons.append(button)
+            return
+        }
+        (view as? ReaderInlineCustomMediaView)?.stopInlineMediaPlayback()
+        view.removeFromSuperview()
+    }
     private var lastMediaString: NSAttributedString?
     private var lastMediaBounds = CGRect.zero
     private lazy var accessibleText = UIAccessibilityElement(accessibilityContainer: self)
@@ -184,7 +200,7 @@ public final class MTSKTextReadTV: UIView {
             laidOutLines = nil
             drawsLinesIndividually = false
             stopInlineMedia()
-            mediaButtons.forEach { $0.removeFromSuperview() }; mediaButtons.removeAll()
+            mediaButtons.forEach { recycleMediaView($0) }; mediaButtons.removeAll()
             mediaViewsByKey.removeAll()
             lastMediaString = nil
             layoutParagraphButtons()
@@ -322,7 +338,7 @@ public final class MTSKTextReadTV: UIView {
         if !hasInlineMedia {
             if !mediaButtons.isEmpty {
                 stopInlineMedia()
-                mediaButtons.forEach { $0.removeFromSuperview() }
+                mediaButtons.forEach { recycleMediaView($0) }
                 mediaButtons.removeAll()
                 mediaViewsByKey.removeAll()
                 updateAccessibilityElements()
@@ -337,7 +353,7 @@ public final class MTSKTextReadTV: UIView {
         lastMediaBounds = bounds
         if !sameDocument {
             stopInlineMedia()
-            mediaButtons.forEach { $0.removeFromSuperview() }
+            mediaButtons.forEach { recycleMediaView($0) }
             mediaButtons.removeAll()
             mediaViewsByKey.removeAll()
         }
@@ -375,13 +391,29 @@ public final class MTSKTextReadTV: UIView {
                     addSubview(customView)
                     mediaView = customView
                 } else {
-                    let button = ReaderInlineMediaButton(frame: rect)
-                    button.commentColor = inlineMediaColor
+                    let isPublicationMedia = media.action.hasPrefix("local-image:") || media.action.hasPrefix("local-pdf:")
+                    let button: ReaderInlineMediaButton
+                    if !isPublicationMedia, let recycled = reusableCommentButtons.popLast() {
+                        recycled.frame = rect
+                        recycled.commentColor = inlineMediaColor
+                        recycled.isHidden = false
+                        button = recycled
+                    } else {
+                        button = ReaderInlineMediaButton(frame: rect)
+                        button.commentColor = inlineMediaColor
+                        if !isPublicationMedia {
+                            addSubview(button)
+                        }
+                    }
                     button.media = media
                     button.onAction = { [weak self] script in self?.onInlineAction?(script) }
-                    let wrapped: UIView = media.action.hasPrefix("local-image:") || media.action.hasPrefix("local-pdf:")
-                        ? ReaderPublicationMediaView(bitmap: button) : button
-                    addSubview(wrapped)
+                    let wrapped: UIView
+                    if isPublicationMedia {
+                        wrapped = ReaderPublicationMediaView(bitmap: button)
+                        addSubview(wrapped)
+                    } else {
+                        wrapped = button
+                    }
                     mediaView = wrapped
                 }
                 nextViewsByKey[key] = mediaView
@@ -390,8 +422,7 @@ public final class MTSKTextReadTV: UIView {
         }
         if sameDocument {
             for stale in mediaViewsByKey.values {
-                (stale as? ReaderInlineCustomMediaView)?.stopInlineMediaPlayback()
-                stale.removeFromSuperview()
+                recycleMediaView(stale)
             }
         }
         mediaViewsByKey = nextViewsByKey

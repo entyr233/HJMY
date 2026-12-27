@@ -145,7 +145,9 @@ final class AppLaunchHomeSmokeTests: XCTestCase {
         XCTAssertTrue(shelf.isSelected)
         add.tap()
         XCTAssertTrue(app.buttons["导入书籍或书源"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["局域网阅读"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["扫码导入书源"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["从剪贴板导入书源"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["局域网阅读"].firstMatch.exists)
         // 点菜单外部关闭，检查没有切到空的动作页，也没有自动触发导入。
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
         let importButton = app.buttons["root.siteManager.button"].firstMatch

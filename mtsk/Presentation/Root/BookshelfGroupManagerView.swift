@@ -44,6 +44,7 @@ struct BookshelfGroupManagerView: View {
                 } footer: {
                     Text("长按书籍可「移动到分组」；删除分组不会删除书籍，组内书籍会回到默认书架。")
                 }
+                .inkListRowSurface()
 
                 Section {
                     ForEach(customGroups) { group in
@@ -62,8 +63,10 @@ struct BookshelfGroupManagerView: View {
                         Text("左滑或长按分组可删除或重命名，在列表中输入名称即可新建。")
                     }
                 }
+                .inkListRowSurface()
             }
             .modifier(BookshelfGroupScrollDismissKeyboardModifier())
+            .appSettingsSurface()
         }
         .sheet(item: $editingGroup) { group in
             BookshelfGroupNameEditor(
@@ -97,14 +100,14 @@ struct BookshelfGroupManagerView: View {
         } label: {
             HStack {
                 Text("\(group.name)(\(customShelfCounts[group.id, default: 0])本)")
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(InkPaper.primaryStyle)
                 Spacer()
                 if isSelected {
                     AppSelectionCheckmark(isSelected: true, style: .circle)
                 } else {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(InkPaper.tertiaryStyle)
                 }
             }
             .frame(minHeight: 44)
@@ -187,14 +190,14 @@ struct BookshelfGroupManagerView: View {
         } label: {
             HStack {
                 Text(title)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(InkPaper.primaryStyle)
                 Spacer()
                 if isSelected {
                     AppSelectionCheckmark(isSelected: true, style: .circle)
                 } else {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(InkPaper.tertiaryStyle)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -292,19 +295,23 @@ struct BookshelfGroupNameEditor: View {
     var body: some View {
         CompatibleNavigationRoot {
             Form {
-                TextField("分组名称", text: $name)
-                    .accessibilityIdentifier("bookshelf.group.name")
-                if let errorMessage {
-                    Text(verbatim: errorMessage)
-                        .foregroundStyle(.red)
-                        .accessibilityIdentifier("bookshelf.group.error")
+                Section {
+                    TextField("分组名称", text: $name)
+                        .accessibilityIdentifier("bookshelf.group.name")
+                    if let errorMessage {
+                        Text(verbatim: errorMessage)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("bookshelf.group.error")
+                    }
                 }
+                .inkListRowSurface()
                 if let onDelete {
                     Section {
                         Button("删除分组", role: .destructive) { submit(onDelete) }
                     } footer: {
                         Text("删除分组不会删除书籍，书籍会回到默认书架。")
                     }
+                    .inkListRowSurface()
                 }
             }
             .appSettingsSurface()

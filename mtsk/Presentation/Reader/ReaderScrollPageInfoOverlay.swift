@@ -11,6 +11,79 @@
 import SwiftUI
 import UIKit
 
+@MainActor
+final class ReaderLiveScrollStatus: ObservableObject {
+    @Published private(set) var chapterTitle: String = ""
+    @Published private(set) var chapterIndex: Int = 0
+    @Published private(set) var pageIndex: Int = 0
+    @Published private(set) var totalPages: Int = 1
+    @Published private(set) var isActive: Bool = false
+
+    func update(chapterTitle: String, chapterIndex: Int, pageIndex: Int, totalPages: Int) {
+        let clampedPage = max(pageIndex, 0)
+        let clampedTotal = max(totalPages, 1)
+        if self.chapterTitle != chapterTitle { self.chapterTitle = chapterTitle }
+        if self.chapterIndex != chapterIndex { self.chapterIndex = chapterIndex }
+        if self.pageIndex != clampedPage { self.pageIndex = clampedPage }
+        if self.totalPages != clampedTotal { self.totalPages = clampedTotal }
+        if !self.isActive { self.isActive = true }
+    }
+
+    func reset() {
+        if isActive { isActive = false }
+        if !chapterTitle.isEmpty { chapterTitle = "" }
+        if chapterIndex != 0 { chapterIndex = 0 }
+        if pageIndex != 0 { pageIndex = 0 }
+        if totalPages != 1 { totalPages = 1 }
+    }
+}
+
+struct ReaderLiveScrollPageInfoOverlay: View {
+    @ObservedObject var status: ReaderLiveScrollStatus
+    let fallbackChapterTitle: String
+    let fallbackChapterIndex: Int
+    let fallbackPageIndex: Int
+    let fallbackTotalPages: Int
+    let chapterCount: Int
+    let visibility: ReaderPageInfoVisibility
+    let widgetInsets: ReaderPageWidgetInsets
+    let snapshot: ReaderPageInfoSnapshot
+    let safeAreaInsets: UIEdgeInsets
+    let fontSize: CGFloat
+    let textColor: Color
+    let bookTitle: String
+
+    var body: some View {
+        let activeTitle = status.isActive ? status.chapterTitle : fallbackChapterTitle
+        let activeChapterIndex = status.isActive ? status.chapterIndex : fallbackChapterIndex
+        let activePageIndex = status.isActive ? status.pageIndex : fallbackPageIndex
+        let activeTotalPages = status.isActive ? status.totalPages : fallbackTotalPages
+        let chapterPageText = ReaderPageInfoText.chapterPage(pageIndex: activePageIndex, totalPages: max(activeTotalPages, 1))
+        let bookProgressText = ReaderPageInfoText.bookProgress(
+            chapterIndex: activeChapterIndex,
+            pageIndex: activePageIndex,
+            totalPages: activeTotalPages,
+            chapterCount: chapterCount
+        )
+        let progressText = ReaderPageInfoText.progress(
+            chapterPageText: chapterPageText,
+            bookProgressText: bookProgressText,
+            visibility: visibility
+        )
+        ReaderScrollPageInfoOverlay(
+            chapterTitle: ReaderInlineMedia.displayTitle(contentTitle: "", chapterTitle: activeTitle),
+            progressText: progressText,
+            visibility: visibility,
+            widgetInsets: widgetInsets,
+            snapshot: snapshot,
+            safeAreaInsets: safeAreaInsets,
+            fontSize: fontSize,
+            textColor: textColor,
+            bookTitle: bookTitle
+        )
+    }
+}
+
 struct ReaderScrollPageInfoOverlay: View {
     let chapterTitle: String
     let progressText: String
