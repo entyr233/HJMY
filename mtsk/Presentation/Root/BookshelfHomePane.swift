@@ -33,7 +33,7 @@ enum HomeImportMenuItemID: String, Codable, CaseIterable, Identifiable, Sendable
         case .scanSourceQRCode: return (String(localized: "扫码导入书源"), "qrcode.viewfinder", "home.import.scanQR")
         case .importSourceFromClipboard: return (String(localized: "从剪贴板导入书源"), "doc.on.clipboard", "home.import.clipboard")
         case .wifiTransfer: return (String(localized: "Wi-Fi 传书"), "wifi", "home.import.wifiTransfer")
-        case .lanReading: return (String(localized: "局域网阅读"), "desktopcomputer", "lanReading.open")
+        case .lanReading: return (String(localized: "局域网阅读"), "antenna.radiowaves.left.and.right", "lanReading.open")
         }
     }
 }

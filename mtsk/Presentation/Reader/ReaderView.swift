@@ -273,6 +273,8 @@ private struct ReaderScreen: View {
     @State private var isShowingTTSConfigSheet = false
     @State private var listeningRequest: SpeechListeningRequest?
     @State private var didRequestReaderExit = false
+    /// 加入书架失败的原因；非空时弹出提示，并暂停目录手势避免误触。
+    @State private var bookshelfSaveError: String?
     @State private var currentPage = 0
     @State private var totalPages = 1
     @State private var currentPageLocation: ReaderPageLocation = .initial
@@ -1306,6 +1308,12 @@ private struct ReaderScreen: View {
             let progressInfo = conflict.existingChapterTitle != nil ? "（已读至：\(conflict.existingChapterTitle!)）" : ""
             Text("书架中已存在该书源的《\(conflict.bookTitle)》\(progressInfo)。请选择直接打开已有书籍，或使用当前进度覆盖它。")
         }
+        .alert("加入书架失败", isPresented: Binding(
+            get: { bookshelfSaveError != nil },
+            set: { if !$0 { bookshelfSaveError = nil } }
+        )) {
+            Button("知道了", role: .cancel) { bookshelfSaveError = nil }
+        } message: { Text(bookshelfSaveError ?? "请稍后重试。") }
         .sheet(item: $pendingPaymentPayload, onDismiss: runDeferredPaymentAction) { payload in
             ReaderActionChoiceSheet(
                 title: "确认购买或解锁",
@@ -2019,9 +2027,7 @@ private struct ReaderScreen: View {
         )
         let footerHeight = ReaderViewportLayout.resolvedFooterHeight(
             for: pageInfoVisibility,
-            availableWidth: footerWidth,
-            snapshot: pageInfoSnapshot,
-            sampleProgressText: progressDisplayText
+            availableWidth: footerWidth
         )
         return max(safeBottom + 16, footerBottom + footerHeight + 12)
     }
@@ -2162,6 +2168,7 @@ private struct ReaderScreen: View {
             || pendingPaymentPayload != nil
             || recapState != nil
             || viewModel.sourceSwitchConflict != nil
+            || bookshelfSaveError != nil
             || typographyEditorSession != nil
             || appearanceManagerMode != nil
             || wallpaperPaywallFeature != nil
@@ -2491,7 +2498,11 @@ private struct ReaderScreen: View {
             onExportTXT: { exportBook(format: .txt) },
             onExportEPUB: { exportBook(format: .epub) },
             onDiagnostics: { copyDiagnosticsToPasteboard() },
-            onRetryCatalog: { Task { _ = await viewModel.reloadCatalog() } }
+            onRetryCatalog: { Task { _ = await viewModel.reloadCatalog() } },
+            onAddToBookshelf: saveToBookshelf,
+            isPersistedBookshelfEntry: viewModel.isPersistedBookshelfEntry,
+            isAddingToBookshelf: viewModel.isAddingToBookshelf,
+            isSwitchingSource: viewModel.isSwitchingSource
         )
     }
 
@@ -4522,30 +4533,6 @@ private struct ReaderScreen: View {
         }
     }
 
-    private var progressDisplayText: String {
-        // 与 UIKit 阅读页脚共用同一套合成规则：两个开关都关闭时返回空串，
-        // 不做任何兜底回退（旧版在这里强制回落成章节页数，是重复显示的根因之一）。
-        ReaderPageInfoText.progress(
-            chapterPageText: chapterPageProgressText,
-            bookProgressText: bookProgressText,
-            visibility: pageInfoVisibility
-        )
-    }
-
-    private var chapterPageProgressText: String {
-        "\(max(currentPage + 1, 1))/\(max(totalPages, 1))"
-    }
-
-    private var bookProgressText: String {
-        // 与阅读内核共用同一条公式，两层的百分比才不会对不上。
-        ReaderPageInfoText.bookProgress(
-            chapterIndex: visibleChapterIndex,
-            pageIndex: currentPage,
-            totalPages: totalPages,
-            chapterCount: viewModel.chapters.count
-        )
-    }
-
     private func applyVisiblePageUIState(
         _ selection: ReaderVisiblePageSelection,
         confirmed: ReaderVisiblePageSelection?
@@ -5846,7 +5833,9 @@ private struct ReaderScreen: View {
             currentPageNumber: currentPage + 1,
             totalPageCount: max(totalPages, 1),
             bookProgress: currentToolbarProgress,
-            bookTitle: ChineseConverter.convert(viewModel.bookTitle, mode: effectiveFanjianMode)
+            bookTitle: ChineseConverter.convert(viewModel.bookTitle, mode: effectiveFanjianMode),
+            chapterIndex: visibleChapterIndex,
+            chapterCount: max(viewModel.chapters.count, 1)
         )
         typographyEditorSession = TypographyEditorSession(
             context: context,
@@ -6188,8 +6177,6 @@ private struct ReaderScreen: View {
         ReaderReturnToSpeechCapsule(
             widgetInsets: widgetInsets,
             visibility: pageInfoVisibility,
-            snapshot: pageInfoSnapshot,
-            sampleProgressText: progressDisplayText,
             onReturn: returnToReadAloudPosition,
             onListenFromHere: listenFromCurrentPage
         )
@@ -6481,6 +6468,25 @@ private struct ReaderScreen: View {
         UIPasteboard.general.string = viewModel.diagnosticSummary
         #endif
         presentToast("已复制诊断信息")
+    }
+
+    /// 阅读器工具栏的「加入书架」：成功提示并同步书源事件，失败保留原因弹窗。
+    private func saveToBookshelf() {
+        guard !viewModel.isAddingToBookshelf else { return }
+        Task { @MainActor in
+            guard !viewModel.isPersistedBookshelfEntry else { return }
+            let source = legadoContentSource
+            let book = viewModel.readerBookReviewMetadata
+            do {
+                try await viewModel.addToBookshelf()
+                if let source {
+                    container.legadoAccessActionService.enqueueBookshelfEvent(.addBookShelf, source: source, book: book)
+                }
+                await showToast("已加入书架")
+            } catch {
+                bookshelfSaveError = error.localizedDescription
+            }
+        }
     }
 
     private func presentToast(_ message: String) {

@@ -82,6 +82,19 @@ enum BookshelfDrawerPolicy {
         return .horizontal
     }
 
+    /// 滚动容器的尺寸是否属于「横向滚动区」（发现页频道栏、筛选项、横向书单等）。
+    /// 这类容器自己消费横向滑动：从它们上面起手时不拉起抽屉，避免和容器滚动同时发生。
+    ///
+    /// 判定要求横向真的溢出、纵向不溢出：纵向主滚动页（内容同时超出高度）与抽屉自身的
+    /// 纵向菜单都会排除，即使其内容宽度有轻微溢出也不影响抽屉手势。
+    /// 容差 1pt 吸收像素取整；容器尚未布局（宽或高为 0）时不算横向滚动区。
+    static func isHorizontalScroller(contentSize: CGSize, boundsSize: CGSize) -> Bool {
+        guard boundsSize.width > 0, boundsSize.height > 0 else { return false }
+        let horizontalOverflow = contentSize.width > boundsSize.width + 1
+        let verticalOverflow = contentSize.height > boundsSize.height + 1
+        return horizontalOverflow && !verticalOverflow
+    }
+
     /// 判断右滑退回上一页是否达到提交阈值（拖过距离阈值，或短促甩动且预测位移足够）。
     static func shouldCommitStepBack(
         pageWidth: CGFloat,
