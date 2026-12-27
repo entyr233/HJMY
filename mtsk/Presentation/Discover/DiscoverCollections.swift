@@ -227,6 +227,16 @@ struct DiscoverCollections<TrailingActions: View>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .background {
+                    if item == .categories {
+                        GeometryReader { geo in
+                            Color.clear.preference(
+                                key: DiscoverCategoryBoundaryPreferenceKey.self,
+                                value: geo.frame(in: .named(DiscoverScrollCoordinateSpace.name)).minX
+                            )
+                        }
+                    }
+                }
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("discover.collection.tab.\(item.rawValue)")
             }

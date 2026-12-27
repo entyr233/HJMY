@@ -629,6 +629,7 @@ struct HomeDockHeader<Trailing: View>: View {
     let title: String
     let subtitle: String?
     let showsDynamicGreeting: Bool
+    let prioritizesSingleLineTitle: Bool
     let horizontalPadding: CGFloat
     @ViewBuilder let trailing: () -> Trailing
 
@@ -636,25 +637,28 @@ struct HomeDockHeader<Trailing: View>: View {
         title: String,
         subtitle: String? = nil,
         showsDynamicGreeting: Bool = false,
+        prioritizesSingleLineTitle: Bool = false,
         horizontalPadding: CGFloat = 24,
         @ViewBuilder trailing: @escaping () -> Trailing
     ) {
         self.title = title
         self.subtitle = subtitle
         self.showsDynamicGreeting = showsDynamicGreeting
+        self.prioritizesSingleLineTitle = prioritizesSingleLineTitle
         self.horizontalPadding = horizontalPadding
         self.trailing = trailing
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: 0) {
                 titleText
                     .foregroundStyle(InkPaper.primaryText)
-                    .lineLimit(2)
+                    .lineLimit(prioritizesSingleLineTitle ? 1 : 2)
+                    .layoutPriority(prioritizesSingleLineTitle ? 2 : 0)
                     .minimumScaleFactor(0.9)
                     .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: AppSpacing.xSmall)
+                Spacer(minLength: prioritizesSingleLineTitle ? 10 : 12)
                 trailing().layoutPriority(1)
             }
             .frame(minHeight: homeDockHeaderRowHeight)

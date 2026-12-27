@@ -352,7 +352,6 @@ struct RootView: View {
     @ObservedObject private var localReaderPresentation: LocalReaderPresentationState = .shared
     @ObservedObject private var miniPillDismissal: ListeningMiniPillDismissal = .shared
     @ObservedObject private var voicePackCoordinator: VoicePackImportCoordinator = .shared
-    @State private var sourcePickerSearchText = ""
     @State private var pendingDiscoverSourceAlias: String?
     @State private var sourcePickerSettingsAlias: String?
     /// 底部半屏书源选择器点击齿轮后，待弹窗关闭再推入书源详情的别名。
@@ -702,8 +701,7 @@ struct RootView: View {
                     SiteManagerReplicaView(viewModel: sourceLibraryViewModel)
                         .appContainerEnvironment(container)
                 case .sourceDetail(let alias):
-                    SourceDetailLoader(alias: alias, library: sourceLibraryViewModel)
-                        .appContainerEnvironment(container)
+                    sourceDetailDestination(alias: alias)
                 case .meSettings(let initialDestination):
                     if initialDestination == .shelfCustomization {
                         BookshelfCustomizationView()
@@ -1540,7 +1538,7 @@ struct RootView: View {
                     .accessibilityIdentifier("root.siteManager.button")
                 }
             case .discover:
-                HomeDockHeader(title: String(localized: "发现")) {
+                HomeDockHeader(title: String(localized: "发现"), prioritizesSingleLineTitle: true) {
                     discoverDockHeaderTrailing
                 }
             case .stats:
@@ -1562,14 +1560,17 @@ struct RootView: View {
             isDockMode: true,
             dockHasSearch: visibleHomeDockItems.contains(.search)
         )
-        return AppGlassGroup(spacing: 6) {
-            HStack(spacing: 6) {
-                discoverSourceSwitchCapsule
-                discoverHeaderActionPill(
-                    showsSearch: showsSearch,
-                    searchAccessibilityID: "home.dock.header.search"
-                )
-                .fixedSize(horizontal: true, vertical: false)
+        return DiscoverDockHeaderTrailingContainer {
+            AppGlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    discoverSourceSwitchCapsule
+                    discoverHeaderActionPill(
+                        showsSearch: showsSearch,
+                        searchAccessibilityID: "home.dock.header.search"
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
+                }
             }
         }
     }
@@ -1598,6 +1599,7 @@ struct RootView: View {
                 .accessibilityLabel("返回书架")
                 .accessibilityIdentifier("root.discover.back.button")
                 .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
 
                 discoverSourceSwitchCapsule
 
@@ -1608,6 +1610,7 @@ struct RootView: View {
                     searchAccessibilityID: "root.search.button"
                 )
                 .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
             }
         }
         .frame(minHeight: 48)
@@ -1622,7 +1625,7 @@ struct RootView: View {
             discoverViewModel.isSourceSheetPresented = true
         } label: {
             HStack(spacing: 5) {
-                Text(discoverSourceName.replacingOccurrences(of: "🦁", with: ""))
+                Text(verbatim: DiscoverHeaderPolicy.sourceLabel(discoverSourceName))
                     .modifier(InkDiscoverTitleFont())
                     .foregroundStyle(InkPaper.primaryText)
                     .lineLimit(1)
@@ -1900,10 +1903,11 @@ struct RootView: View {
         onSelect: @escaping (SourceSummary) -> Void
     ) -> some View {
         DiscoverSourcePickerView(
-            sections: DiscoverSourcePickerView.sections(for: discoverViewModel.sources, query: sourcePickerSearchText),
-            current: sourcePickerSearchText.isEmpty ? discoverViewModel.selectedSource.map(SourceSummary.init) : nil,
+            catalog: discoverViewModel.sourceCatalog,
+            current: discoverViewModel.selectedSource.map { selected in
+                discoverViewModel.sourceCatalog.summary(for: selected.alias) ?? SourceSummary(selected)
+            },
             selectedAlias: pendingDiscoverSourceAlias,
-            isSearching: !sourcePickerSearchText.isEmpty,
             compactSheet: compactSheet,
             onOpenSourceSettings: { alias in
                 if let selected = discoverViewModel.selectedSource, selected.alias == alias {
@@ -1935,11 +1939,6 @@ struct RootView: View {
                 },
                 onSelect: { _ in }
             )
-            .searchable(
-                text: $sourcePickerSearchText,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: String(localized: "搜索名称与 host")
-            )
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") {
@@ -1953,12 +1952,21 @@ struct RootView: View {
     }
 
     private func handleSourcePickerSheetDismiss() {
-        sourcePickerSearchText = ""
         sourcePickerClosedAt = ProcessInfo.processInfo.systemUptime
         if let alias = pendingSourcePickerSettingsAlias {
             pendingSourcePickerSettingsAlias = nil
             navigationCoordinator.present(.sourceDetail(alias: alias))
         }
+    }
+
+    private func sourceDetailDestination(alias: String) -> some View {
+        SourceDetailLoader(
+            alias: alias,
+            library: sourceLibraryViewModel,
+            initialSource: discoverViewModel.settingsSource
+        )
+        .id(alias)
+        .appContainerEnvironment(container)
     }
 
     private var sourcePickerPage: some View {
@@ -1979,10 +1987,8 @@ struct RootView: View {
             }
         )
         .compatibleNestedNavigationDestination(item: $sourcePickerSettingsAlias) { alias in
-            SourceDetailLoader(alias: alias, library: sourceLibraryViewModel)
-                .appContainerEnvironment(container)
+            sourceDetailDestination(alias: alias)
         }
-        .searchable(text: $sourcePickerSearchText, prompt: String(localized: "搜索名称与 host"))
         .onDisappear {
             // iOS 16.x path 驱动：齿轮进入书源设置是压在切换书源页之上的根路由 push，
             // 此时选择页只是被盖住，不算关闭。
@@ -4089,19 +4095,22 @@ extension View {
                 .background {
                     navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
                                           interactiveClose: interactiveClose, keepsInvisibleBar: true,
+                                          prefersHiddenBar: hidden,
                                           fullScreenBack: fullScreenBack)
                 }
         } else if #available(iOS 17.0, *) {
             toolbar(hidden ? .hidden : .visible, for: .navigationBar)
                 .background {
                     navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
-                                          interactiveClose: interactiveClose, fullScreenBack: fullScreenBack)
+                                          interactiveClose: interactiveClose, prefersHiddenBar: hidden,
+                                          fullScreenBack: fullScreenBack)
                 }
         } else {
             navigationBarHidden(hidden)
                 .background {
                     navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
-                                          interactiveClose: interactiveClose, fullScreenBack: fullScreenBack)
+                                          interactiveClose: interactiveClose, prefersHiddenBar: hidden,
+                                          fullScreenBack: fullScreenBack)
                 }
         }
         #else
@@ -4109,13 +4118,15 @@ extension View {
             toolbar(hidden ? .hidden : .visible, for: .navigationBar)
                 .background {
                     navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
-                                          interactiveClose: interactiveClose, fullScreenBack: fullScreenBack)
+                                          interactiveClose: interactiveClose, prefersHiddenBar: hidden,
+                                          fullScreenBack: fullScreenBack)
                 }
         } else {
             navigationBarHidden(hidden)
                 .background {
                     navigationBackGesture(isEnabled: allowsBackGesture, onInterceptedBack: onInterceptedBack,
-                                          interactiveClose: interactiveClose, fullScreenBack: fullScreenBack)
+                                          interactiveClose: interactiveClose, prefersHiddenBar: hidden,
+                                          fullScreenBack: fullScreenBack)
                 }
         }
         #endif
@@ -4124,10 +4135,12 @@ extension View {
     @ViewBuilder
     private func navigationBackGesture(isEnabled: Bool, onInterceptedBack: (() -> Void)?,
                                        interactiveClose: BookInteractiveCloseAction?, keepsInvisibleBar: Bool = false,
+                                       prefersHiddenBar: Bool = false,
                                        fullScreenBack: FullScreenBackAction? = nil) -> some View {
         #if canImport(UIKit)
         NavigationBackGesture(isEnabled: isEnabled, onInterceptedBack: onInterceptedBack,
                               interactiveClose: interactiveClose, keepsInvisibleBar: keepsInvisibleBar,
+                              prefersHiddenBar: prefersHiddenBar,
                               fullScreenBack: fullScreenBack)
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
@@ -4242,6 +4255,17 @@ extension UIView {
     }
 }
 #endif
+
+/// 从 `DiscoverView` 的环境读取下方「分类」边界算出的最大可用宽度，仅在悬浮顶栏模式下约束右侧组宽度。
+private struct DiscoverDockHeaderTrailingContainer<Content: View>: View {
+    @Environment(\.discoverDockHeaderTrailingMaxWidth) private var maxWidth
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .frame(maxWidth: maxWidth, alignment: .trailing)
+    }
+}
 
 /// 发现页单行顶栏的书源名文字样式：遵循 chromeCap 上限，防止特大字号撑破 38pt 胶囊。
 private struct InkDiscoverTitleFont: ViewModifier {

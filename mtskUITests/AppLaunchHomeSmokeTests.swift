@@ -154,6 +154,25 @@ final class AppLaunchHomeSmokeTests: XCTestCase {
         XCTAssertTrue(shelf.isSelected)
     }
 
+    @MainActor
+    func testSiteManagerBackButtonWorksWithoutSwiping() throws {
+        guard systemSupportsHomeDock else { throw XCTSkip("需要 iOS 26+ 的系统标签栏") }
+        XCTAssertTrue(waitForHomeDock())
+        app.dockItem("home.dock.discover").tap()
+        let more = app.buttons["discover.header.more"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 8))
+        more.tap()
+        let manage = app.buttons["管理书源"].firstMatch
+        XCTAssertTrue(manage.waitForExistence(timeout: 5))
+        manage.tap()
+        let back = app.buttons["source.manager.back.button"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 8))
+        XCTAssertTrue(back.isHittable)
+        back.tap()
+        XCTAssertTrue(more.waitForExistence(timeout: 8))
+        XCTAssertTrue(more.isHittable)
+    }
+
     /// 直接检查系统栏和书架按钮，避免把容器标识当作底栏已渲染的证据。
     @MainActor
     private func waitForHomeDock(timeout: TimeInterval = 25) -> Bool {

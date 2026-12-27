@@ -59,6 +59,7 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
     /// 页面要「隐藏」导航栏、但栏和返回键实际保留着（全透明）：iOS 26 起栏一隐藏（或没有返回键），
     /// 系统返回手势就收不到触摸。这里把栏占的安全区退回给页面，并让触摸穿过栏落到页面自己的顶栏上。
     var keepsInvisibleBar = false
+    var prefersHiddenBar = false
     var fullScreenBack: FullScreenBackAction? = nil
 
     func makeUIViewController(context: Context) -> Controller {
@@ -67,6 +68,7 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
         controller.onInterceptedBack = onInterceptedBack
         controller.interactiveClose = interactiveClose
         controller.keepsInvisibleBar = keepsInvisibleBar
+        controller.prefersHiddenBar = prefersHiddenBar
         controller.fullScreenBack = fullScreenBack
         return controller
     }
@@ -76,6 +78,7 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
         controller.onInterceptedBack = onInterceptedBack
         controller.interactiveClose = interactiveClose
         controller.keepsInvisibleBar = keepsInvisibleBar
+        controller.prefersHiddenBar = prefersHiddenBar
         controller.fullScreenBack = fullScreenBack
         controller.applyInvisibleBar()
         controller.installIfVisible()
@@ -97,6 +100,8 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
         private var hasAppeared = false
         private var isInAppearanceCycle = false
         var keepsInvisibleBar = false
+        var prefersHiddenBar = false
+        private var suppressesVisibleBar: Bool { keepsInvisibleBar || prefersHiddenBar }
         var fullScreenBack: FullScreenBackAction?
         private weak var activeBackPan: UIPanGestureRecognizer?
         private var releaseBackSwipe: (() -> Void)?
@@ -148,7 +153,7 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
             guard let scene = notification.object as? UIScene,
                   viewIfLoaded?.window?.windowScene === scene,
                   let navigation = visibleNavigationController,
-                  keepsInvisibleBar, Self.barOwners.object(forKey: navigation) === self else { return }
+                  suppressesVisibleBar, Self.barOwners.object(forKey: navigation) === self else { return }
             // UIKit can restore the bar opacity while taking the app switcher snapshot.
             // Hide its layer without changing the navigation bar's layout or gesture state.
             Self.setSnapshotBarHidden(true, in: navigation)
@@ -306,6 +311,21 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
                 owners.setObject(self, forKey: navigation)
                 observeBarRestyling(in: navigation)
                 Self.setBar(of: navigation, visible: false, alongsideTransition: alongsideTransition)
+            } else if prefersHiddenBar {
+                // 栈底隐藏栏页（如书架）：系统最终会真正隐藏导航栏，但从 iOS 26 透明栏详情页
+                // 返回期间，原生的液态玻璃返回键仍挂在未隐藏的栏里；在栏真正隐藏且转场结束前
+                // 接管并维持 alpha = 0，避免 `<` 按钮盖在「书架」标题上残留。
+                if navigation.isNavigationBarHidden && navigation.transitionCoordinator == nil {
+                    if owners.object(forKey: navigation) != nil {
+                        stopObservingBar()
+                        owners.removeObject(forKey: navigation)
+                        Self.setBar(of: navigation, visible: true, alongsideTransition: false)
+                    }
+                } else if owners.object(forKey: navigation) != nil {
+                    owners.setObject(self, forKey: navigation)
+                    observeBarRestyling(in: navigation)
+                    Self.setBar(of: navigation, visible: false, alongsideTransition: alongsideTransition)
+                }
             } else if owners.object(forKey: navigation) != nil {
                 stopObservingBar()
                 owners.removeObject(forKey: navigation)
@@ -323,15 +343,24 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
             let reconcile: @MainActor () -> Void = { [weak self, weak navigation] in
                 guard let self, let navigation,
                       (self.hasAppeared || self.isInAppearanceCycle),
-                      self.keepsInvisibleBar,
-                      // 交互式侧滑返回期间 UIKit 逐帧动画导航栏 opacity；此时 KVO 抢占重置
-                      // alpha 与安全区会与系统转场争帧，造成返回图标与入口图标重复、抖动、闪烁。
-                      navigation.transitionCoordinator == nil,
-                      self.visibleNavigationController === navigation,
+                      self.suppressesVisibleBar,
                       Self.barOwners.object(forKey: navigation) === self else { return }
-                UIView.performWithoutAnimation {
-                    self.applyInvisibleBar()
-                    navigation.navigationBar.layer.removeAnimation(forKey: "opacity")
+                if self.keepsInvisibleBar {
+                    // 交互式侧滑返回期间 UIKit 逐帧动画导航栏 opacity；此时 KVO 抢占重置
+                    // alpha 与安全区会与系统转场争帧，造成返回图标与入口图标重复、抖动、闪烁。
+                    guard navigation.transitionCoordinator == nil,
+                          self.visibleNavigationController === navigation else { return }
+                    UIView.performWithoutAnimation {
+                        self.applyInvisibleBar()
+                        navigation.navigationBar.layer.removeAnimation(forKey: "opacity")
+                    }
+                } else {
+                    guard navigation.topViewController === self.pageController(in: navigation),
+                          !navigation.isNavigationBarHidden else { return }
+                    UIView.performWithoutAnimation {
+                        navigation.navigationBar.alpha = 0
+                        navigation.navigationBar.layer.removeAnimation(forKey: "opacity")
+                    }
                 }
             }
             barOpacityObservation = bar.layer.observe(\.opacity, options: .new) { _, change in
@@ -365,6 +394,11 @@ struct NavigationBackGesture: UIViewControllerRepresentable {
         private func releaseBar() {
             guard let navigation = navigationController,
                   Self.barOwners.object(forKey: navigation) === self else { return }
+            if !keepsInvisibleBar && navigation.isNavigationBarHidden {
+                Self.barOwners.removeObject(forKey: navigation)
+                Self.setBar(of: navigation, visible: true, alongsideTransition: false)
+                return
+            }
             let restore = { [weak self, weak navigation] in
                 // 返回手势中途取消时本页又回到栈顶，栏保持透明。
                 guard let self, let navigation, Self.barOwners.object(forKey: navigation) === self,

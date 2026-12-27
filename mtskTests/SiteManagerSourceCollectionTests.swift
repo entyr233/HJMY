@@ -47,25 +47,44 @@ final class SiteManagerSourceCollectionTests: XCTestCase {
 
     @MainActor
     func testDiscoverPinFromSearchAndUnpinRestoresOriginalSections() {
-        typealias Picker = DiscoverSourcePickerView
-        let sources = [
+        let catalog = DiscoverSourceCatalog([
             makeSummary(alias: "first"),
-            makeSummary(alias: "second", name: "Café"),
-            makeSummary(alias: "comic", sourceType: "comic")
-        ]
-        let search = Picker.sections(for: sources, query: " CAFE ")
-        let filtered = Picker.grouped(search, pinned: ["second"])
-        XCTAssertEqual(filtered.map(\.id), ["pinned"])
-        XCTAssertEqual(filtered.flatMap(\.sources).map(\.alias), ["second"])
+            makeSummary(alias: "comic", sourceType: "comic"),
+            makeSummary(alias: "second", name: "Café")
+        ])
+        var search = DiscoverSourceCatalog.Listing(catalog: catalog, pinned: ["comic"], query: " CAFE ")
+        XCTAssertTrue(search.setPinned(true, alias: "second"))
+        XCTAssertEqual(Set(search.groups.keys), [.pinned])
+        XCTAssertEqual(search.groups[.pinned]?.map(\.alias), ["second"])
+        XCTAssertEqual(search.pinned, ["second", "comic"])
 
-        let all = Picker.sections(for: sources, query: "")
-        let pinned = Picker.grouped(all, pinned: ["second", "comic"])
-        XCTAssertEqual(pinned.map(\.id), ["pinned", "text"])
-        XCTAssertEqual(pinned.map { $0.sources.map(\.alias) }, [["second", "comic"], ["first"]])
+        var all = DiscoverSourceCatalog.Listing(catalog: catalog, pinned: search.pinned)
+        XCTAssertEqual(Set(all.groups.keys), [.pinned, .text])
+        XCTAssertEqual(all.groups[.pinned]?.map(\.alias), ["second", "comic"])
+        XCTAssertEqual(all.groups[.text]?.map(\.alias), ["first"])
 
-        let restored = Picker.grouped(all, pinned: [])
-        XCTAssertEqual(restored.map(\.id), ["text", "comic"])
-        XCTAssertEqual(restored.map { $0.sources.map(\.alias) }, [["first", "second"], ["comic"]])
+        XCTAssertTrue(all.setPinned(false, alias: "comic"))
+        XCTAssertTrue(all.setPinned(false, alias: "second"))
+        XCTAssertEqual(Set(all.groups.keys), [.text, .comic])
+        XCTAssertEqual(all.groups[.text]?.map(\.alias), ["first", "second"])
+        XCTAssertEqual(all.groups[.comic]?.map(\.alias), ["comic"])
+        XCTAssertTrue(all.pinned.isEmpty)
+    }
+
+    func testDiscoverFirstPinAndRepeatedMovesKeepCatalogOrder() {
+        let catalog = DiscoverSourceCatalog(["a", "b", "c"].map { makeSummary(alias: $0) })
+        var list = DiscoverSourceCatalog.Listing(catalog: catalog, pinned: [])
+        for alias in ["c", "a", "b"] {
+            XCTAssertTrue(list.setPinned(true, alias: alias))
+        }
+        XCTAssertNil(list.groups[.text])
+        XCTAssertEqual(list.groups[.pinned]?.map(\.alias), ["a", "b", "c"])
+        XCTAssertFalse(list.setPinned(true, alias: "b"))
+        for alias in ["b", "a", "c"] {
+            XCTAssertTrue(list.setPinned(false, alias: alias))
+        }
+        XCTAssertNil(list.groups[.pinned])
+        XCTAssertEqual(list.groups[.text], catalog.sources)
     }
 
     func testGroupFilterSelectsOnlyMembersAndUngroupedSelectsRest() {

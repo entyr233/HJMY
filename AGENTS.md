@@ -16,6 +16,7 @@
 以下规则适用于在本仓库工作的 AI 助手。
 
 - 提交前运行 [轻量协作检查](tools/check_collaboration.py) `python -X utf8 -B tools/check_collaboration.py`。审查已提交分支时用 `--base` 指定实际比较基线，报告错误、提醒与未验证项。此检查不构建应用，不能替代编译、单测、交互和视觉验证。
+- 合并上游或跨分支同步前，先运行 [合并防回退检查](tools/check_merge_regressions.py) 预演（`python -X utf8 -B tools/check_merge_regressions.py --base HEAD --incoming upstream/main`）；合并后提交前运行 `python -X utf8 -B tools/check_collaboration.py --base <合并前基线>`，遇到未解决 Git 冲突或关键检查点丢失时停止合并。
 - 只有用户明确要求本次构建时，才能执行本地构建、打包或触发远程构建（包括 GitHub Actions）。报告问题、要求修复或询问进度都不代表授权构建。上一次构建的授权不延续到下一次。
 - 开始工作前，先告知用户准备做什么。执行过程中主动同步关键发现、进展和阻碍。计划有变化时，先说明再行动。完成后说明实际改动和验证情况。
 
