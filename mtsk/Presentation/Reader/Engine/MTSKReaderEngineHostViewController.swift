@@ -622,12 +622,15 @@ public final class MTSKReaderEngineHostViewController: UIViewController, MTSKRea
 
     func hasScrollNeighborsLoaded(around chapterIndex: Int) -> Bool {
         guard turnPageType == 3, let scrollContainer else { return false }
-        let loaded = Set(scrollContainer.chapters.map(\.chapterIndex))
-        guard loaded.contains(chapterIndex) else { return false }
+        let chapters = scrollContainer.chapters
+        guard chapters.contains(where: { $0.chapterIndex == chapterIndex }) else { return false }
         let neighborWindow = window(around: chapterIndex)
-        if let prev = neighborWindow.previous.index, !loaded.contains(prev) { return false }
-        if let next = neighborWindow.next.index, !loaded.contains(next) { return false }
-        return true
+        // 拖动期间容器可能暂留旧目录切片，只有身份匹配才可跳过窗口补载。
+        func isLoaded(_ neighbor: ReaderChapterWindow.Neighbor) -> Bool {
+            if case .boundary = neighbor { return true }
+            return chapters.contains { neighbor.matches($0.chapterIndex, id: $0.chapterID) }
+        }
+        return isLoaded(neighborWindow.previous) && isLoaded(neighborWindow.next)
     }
 
     var isRestoringClampedPosition: Bool {

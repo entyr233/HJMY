@@ -2,6 +2,36 @@ import XCTest
 @testable import mtsk
 
 final class HomeImportMenuConfigurationTests: XCTestCase {
+    @MainActor
+    func testCustomMenuRoundTripsThroughFullAndSelectiveBackup() throws {
+        let key = HomeImportMenuConfiguration.storageKey
+        let suite = "HomeImportMenuBackup.\(UUID().uuidString)"
+        let source = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { source.removePersistentDomain(forName: suite) }
+        var menu = HomeImportMenuConfiguration.standard
+        menu.setEnabled(false, for: .scanSourceQRCode)
+        menu.setEnabled(true, for: .lanReading)
+        menu.move(fromOffsets: IndexSet(integer: 4), toOffset: 0)
+        let json = try XCTUnwrap(menu.encodedJSONString())
+        source.set(json, forKey: key)
+
+        let full = try BackupSettingsTransfer.collect(userDefaults: source, includeRSS: false)
+        let keys = LocalBackupSettingPartition.bookshelfAndHomeSettingKeys
+        let selective = try LocalBackupSettingPartition.validateSettingRecords(
+            BackupPreferenceCodec.collectRecords(for: keys, from: source),
+            allowedKeys: keys,
+            rejectUnknownKeys: true
+        )
+        for records in [full, selective] {
+            let targetSuite = "HomeImportMenuRestore.\(UUID().uuidString)"
+            let target = try XCTUnwrap(UserDefaults(suiteName: targetSuite))
+            defer { target.removePersistentDomain(forName: targetSuite) }
+            try BackupSettingsTransfer.apply(records, userDefaults: target, emitNotifications: false)
+            XCTAssertEqual(target.string(forKey: key), json)
+            XCTAssertEqual(HomeImportMenuConfiguration.decoded(from: target.string(forKey: key)), menu)
+        }
+    }
+
     func testStandardKeepsOnlyThreePrimaryImportItemsEnabled() {
         let config = HomeImportMenuConfiguration.standard
         XCTAssertEqual(config.entries.map(\.id), [

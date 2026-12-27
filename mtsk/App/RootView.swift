@@ -1660,9 +1660,7 @@ struct RootView: View {
             .padding(.horizontal, 12)
             .frame(height: homeDockHeaderRowHeight)
             .homeHeaderGlassCapsule(interactive: true)
-            .padding(.vertical, 3)
-            .contentShape(Capsule())
-            .padding(.vertical, -3)
+            .appControlTarget()
         }
         .buttonStyle(AppPressableButtonStyle())
         .accessibilityLabel("当前书源\(discoverSourceName)，切换书源")

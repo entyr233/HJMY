@@ -222,6 +222,7 @@ enum AppSettingRegistry {
         .init("bookshelf.resumeCardMode", .string, owner: .bookshelfAndHomeSettings, rule: .allowedStrings(resumeCardModes)),
         .init("bookshelf.active.shelf", .string, owner: .bookshelfAndHomeSettings),
         .init("bookshelf.batchExportFormat", .string, owner: .bookshelfAndHomeSettings),
+        .init("ui.homeImportMenu.configuration.v1", .string, owner: .bookshelfAndHomeSettings),
         .init("discover.displayMode", .string, owner: .bookshelfAndHomeSettings, rule: .allowedStrings(discoverModes)),
         .init("dengxia.discover.listGrid", .bool, owner: .bookshelfAndHomeSettings),
         .init("bookshelf.filter.finishedOnly", .bool, owner: .bookshelfAndHomeSettings),

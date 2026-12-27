@@ -1130,6 +1130,31 @@ final class ReaderScrollModeTests: XCTestCase {
         }
         XCTAssertTrue(host.hasScrollNeighborsLoaded(around: 1))
         XCTAssertFalse(host.hasScrollNeighborsLoaded(around: 9))
+
+        // 目录已更新，拖动中的容器仍挂着同下标的旧切片。
+        host.chapterWindow = { center in
+            ReaderChapterWindow(center: center, previous: .ready(index: 0, id: "ch-0"),
+                                next: .pending(index: 2, id: "new-2"))
+        }
+        XCTAssertFalse(host.hasScrollNeighborsLoaded(around: 1))
+        host.chapterWindow = { center in
+            ReaderChapterWindow(center: center, previous: .pending(index: 0, id: "new-0"),
+                                next: .ready(index: 2, id: "ch-2"))
+        }
+        XCTAssertFalse(host.hasScrollNeighborsLoaded(around: 1))
+
+        var replacement = makeCandidate(0, "新第一章")
+        replacement.nativeChapterID = "new-0"
+        host.chapterWindow = { center in
+            ReaderChapterWindow(center: center, previous: .ready(index: 0, id: "new-0"),
+                                next: .ready(index: 2, id: "ch-2"))
+        }
+        XCTAssertFalse(host.hasScrollNeighborsLoaded(around: 1))
+        host.updateAdjacentCandidates([replacement, makeCandidate(2, "第三章")])
+        for _ in 0..<100 where !host.hasScrollNeighborsLoaded(around: 1) {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(host.hasScrollNeighborsLoaded(around: 1))
     }
 }
 #endif

@@ -130,6 +130,7 @@ struct RecommendedBooksPage: View {
                             .padding(.horizontal, 12)
                             .frame(height: homeDockHeaderRowHeight)
                             .homeHeaderGlassCapsule(interactive: true)
+                            .appControlTarget()
                     }
                     .buttonStyle(AppPressableButtonStyle())
                     .accessibilityIdentifier("recommendations.clearProfile")
@@ -144,6 +145,7 @@ struct RecommendedBooksPage: View {
                             .padding(.horizontal, 12)
                             .frame(height: homeDockHeaderRowHeight)
                             .homeHeaderGlassCapsule(interactive: true)
+                            .appControlTarget()
                     }
                     .buttonStyle(AppPressableButtonStyle())
                 }
