@@ -92,9 +92,9 @@ struct MeTabView: View {
         List {
             if showsDockHeader {
                 Section {
-                    // 具名顶栏避免手势每帧重建 AnyView；insetGrouped 首节默认自带约 16pt 顶部留白，相减对齐其余三页顶栏高度。
-                    HomeDockHeader(title: String(localized: "设置"), horizontalPadding: 4)
-                        .padding(.top, max(0, topContentInset - 16))
+                    // 具名顶栏避免手势每帧重建 AnyView；contentMargins(.top, 0) 已清零顶部留白，insetGrouped 左边距 16pt + 8pt 与其余四页（24pt）对齐。
+                    HomeDockHeader(title: String(localized: "设置"), horizontalPadding: 8)
+                        .padding(.top, topContentInset)
                         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
