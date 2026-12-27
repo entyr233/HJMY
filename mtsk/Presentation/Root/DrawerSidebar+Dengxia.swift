@@ -37,7 +37,7 @@ extension DrawerSidebar {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.top, 8)
+            .padding(.top, topSafeAreaInset + 8)
             .padding(.bottom, 40)
         }
         .accessibilityIdentifier("drawer.menu.scroll")

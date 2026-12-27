@@ -352,13 +352,16 @@ struct DrawerSidebar: View {
         .accessibilityAddTraits(checked ? .isSelected : [])
     }
 
-    var topSpacerHeight: CGFloat {
+    var topSafeAreaInset: CGFloat {
         #if canImport(UIKit)
-        let safeAreaTop = WindowMetrics.currentSafeAreaInsetsIfAvailable?.top ?? 20
-        return safeAreaTop + AppControlMetrics.homeBarHeight
+        WindowMetrics.currentSafeAreaInsetsIfAvailable?.top ?? 20
         #else
-        return 20 + AppControlMetrics.homeBarHeight
+        20
         #endif
+    }
+
+    var topSpacerHeight: CGFloat {
+        topSafeAreaInset + AppControlMetrics.homeBarHeight
     }
 
     func isChecked(_ item: DrawerMenuItem) -> Bool {

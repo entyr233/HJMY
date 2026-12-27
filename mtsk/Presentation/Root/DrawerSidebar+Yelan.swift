@@ -37,7 +37,7 @@ extension DrawerSidebar {
                     yelanMenuGroup(group.section.title, items: group.items)
                 }
             }
-            .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 40)
+            .padding(.horizontal, 20).padding(.top, topSafeAreaInset + 8).padding(.bottom, 40)
         }
         .accessibilityIdentifier("drawer.menu.scroll")
     }
