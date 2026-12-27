@@ -78,7 +78,7 @@ class RepositoryChecks(unittest.TestCase):
         return result.stdout + result.stderr
 
     def snapshot(self, *parents):
-        self.git("add", "mtsk")
+        self.git("add", "-A")
         parent_args = [arg for parent in parents for arg in ("-p", parent)]
         return self.git("-c", "user.name=Fixture", "-c", "user.email=test@example.org",
                         "commit-tree", self.git("write-tree"), *parent_args, "-m", "Fixture")
@@ -95,16 +95,63 @@ class RepositoryChecks(unittest.TestCase):
         rollback = self.snapshot(base)
         self.write(path, call.replace(" ", "\n  "))
         self.run_check(script, "--base", base)
-        output = self.run_check(script, "--base", base, "--target", rollback, success=False)
+        output = self.run_check(script, "--base", base, "--target", rollback)
         self.assertIn("锁屏播放速率", output)
         self.assertIn("较早版本", output)
         (self.root / path).unlink()
-        self.assertIn("锁屏播放速率", self.run_check(script, "--base", base, success=False))
+        self.assertIn("锁屏播放速率", self.run_check(script, "--base", base))
+
+    def test_move_and_rename_preserve_features_but_test_literals_do_not(self):
+        script = "check_merge_regressions.py"
+        entry = '.accessibilityIdentifier("source.manager.back.button")'
+        self.write("mtsk/Header.swift", entry + "\nnext.setPinned(true)")
+        base = self.snapshot()
+        (self.root / "mtsk/Header.swift").unlink()
+        self.write("mtsk/New/Toolbar.swift", entry + "\nupdated.setPinned(true)")
+        self.run_check(script, "--base", base)
+        moved = self.snapshot(base)
+        self.run_check(script, "--base", base, "--target", moved)
+        self.write("mtsk/New/Toolbar.swift", ".accessibilityIdentifier(IDs.back)")
+        self.write("mtsk/IDs.swift", 'enum IDs { static let back = "source.manager.back.button" }')
+        self.run_check(script, "--base", moved)
+        (self.root / "mtsk/IDs.swift").unlink()
+        self.write("mtsk/New/Toolbar.swift", "// " + entry)
+        self.write("mtskUITests/Toolbar.swift", entry)
+        self.assertIn("source.manager.back.button", self.run_check(script, "--base", moved, success=False))
+
+    def test_lan_check_removal_and_resource_warning(self):
+        script = "check_merge_regressions.py"
+        self.write("mtsk/Service.swift", "a.allows(.lanReading)\nb.allows(.lanReading)\n")
+        self.write("mtsk/Header.swift", 'Image("hero").accessibilityIdentifier("other.button")')
+        base = self.snapshot()
+        self.write("mtsk/Header.swift", "EmptyView()")
+        warnings = self.run_check(script, "--base", base)
+        self.assertIn("other.button", warnings)
+        self.assertIn("hero", warnings)
+        self.write("mtsk/Service.swift", "gate.allows(.lanReading)\n")
+        self.write("mtsk/Presentation/Button.swift", "ui.allows(.lanReading)\n")
+        self.assertIn("局域网阅读", self.run_check(script, "--base", base, success=False))
+
+    def test_key_test_rename_is_allowed_but_an_unrelated_addition_is_not_a_replacement(self):
+        script = "check_merge_regressions.py"
+        path = "mtskTests/Rate.swift"
+        original = '@Test func pausedPublishesZeroRate() { check { expect("}") } }'
+        self.write(path, original)
+        base = self.snapshot()
+        self.write(path, original.replace("pausedPublishesZeroRate", "pausedRate"))
+        output = self.run_check(script, "--base", base)
+        self.assertIn("KEY_TESTS", output)
+        (self.root / path).unlink()
+        self.write("mtskTests/MovedRate.swift", original)
+        self.run_check(script, "--base", base)
+        (self.root / "mtskTests/MovedRate.swift").unlink()
+        self.write(path, "func testSomethingElse() { expect(true) }")
+        self.assertIn("pausedPublishesZeroRate", self.run_check(script, "--base", base, success=False))
 
     def test_merge_preview_checks_merged_tree_without_changing_worktree(self):
         script = "check_merge_regressions.py"
         path = "mtsk/Presentation/Root/BookshelfGroupManagerView.swift"
-        self.write(path, '"bookshelf.groups.inlineAdd.input"\n')
+        self.write(path, '.accessibilityIdentifier("bookshelf.groups.inlineAdd.input")\n')
         base = self.snapshot()
         self.write("mtsk/Local.swift", "let local = 1\n")
         local = self.snapshot(base)
@@ -114,7 +161,7 @@ class RepositoryChecks(unittest.TestCase):
         self.git("update-ref", "HEAD", incoming)
         before = self.git("status", "--porcelain")
         output = self.run_check(script, "--base", local, "--incoming", incoming, success=False)
-        self.assertIn("行内新建分组", output)
+        self.assertIn("bookshelf.groups.inlineAdd.input", output)
         self.assertEqual(self.git("status", "--porcelain"), before)
         self.assertEqual(self.git("rev-parse", "HEAD"), incoming)
         self.write(path, "let local = 2\n")
