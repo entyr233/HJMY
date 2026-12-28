@@ -2374,7 +2374,8 @@ private struct ReaderScreen: View {
                 },
                 onError: { message in
                     Task { await showToast(message) }
-                }
+                },
+                onOpenBackgroundManager: { appearanceManagerMode = .backgrounds }
             )
         case .interaction:
             readerInteractionToolbarPanel

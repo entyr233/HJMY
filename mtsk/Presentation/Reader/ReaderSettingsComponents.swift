@@ -309,24 +309,38 @@ struct ReaderQuickSettingsPanel: View {
                 .accessibilityIdentifier("reader.quickSettings.scopeNotice")
             }
 
-            // 字号与字重（加粗/变细）统一控制区；传入新绑定时追加字距、段距
-            VStack(spacing: 10) {
-                ReaderTypographyStepperRow(title: "字号", value: fontSize,
-                    range: ReaderTypographyLimits.fontSize, step: 1,
-                    onCommit: { fontSize = $0 }, onEditingChanged: { _ in })
-                ReaderTypographyStepperRow(title: "字重", value: fontWeight,
-                    range: ReaderTypographyLimits.fontWeight, step: 1,
-                    onCommit: { fontWeight = $0 }, onEditingChanged: { _ in })
+            // 两行两列紧凑步进卡（字号 / 字重 + 字距 / 段距），复用 ReaderCompactQuickStepper 支持点数值原位输入。
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    ReaderCompactQuickStepper(title: "字号", value: $fontSize,
+                        range: ReaderTypographyLimits.fontSize, step: 1,
+                        accessibilityIdentifierPrefix: "reader.quickSettings.fontSize")
+                    trayVerticalDivider
+                    ReaderCompactQuickStepper(title: "字重", value: $fontWeight,
+                        range: ReaderTypographyLimits.fontWeight, step: 1,
+                        accessibilityIdentifierPrefix: "reader.quickSettings.fontWeight")
+                }
                 if let wordSpacing, let paragraphSpacing {
-                    ReaderTypographyStepperRow(title: "字距", value: wordSpacing.wrappedValue,
-                        range: ReaderTypographyLimits.wordSpacing, step: 0.5,
-                        onCommit: { wordSpacing.wrappedValue = $0 }, onEditingChanged: { _ in },
-                        allowsDecimal: true)
-                    ReaderTypographyStepperRow(title: "段距", value: paragraphSpacing.wrappedValue,
-                        range: ReaderTypographyLimits.paragraphSpacing, step: 1,
-                        onCommit: { paragraphSpacing.wrappedValue = $0 }, onEditingChanged: { _ in })
+                    ReaderSettingsDivider()
+                    HStack(spacing: 0) {
+                        ReaderCompactQuickStepper(title: "字距", value: wordSpacing,
+                            range: ReaderTypographyLimits.wordSpacing, step: 0.5, allowsDecimal: true,
+                            accessibilityIdentifierPrefix: "reader.quickSettings.wordSpacing")
+                        trayVerticalDivider
+                        ReaderCompactQuickStepper(title: "段距", value: paragraphSpacing,
+                            range: ReaderTypographyLimits.paragraphSpacing, step: 1,
+                            accessibilityIdentifierPrefix: "reader.quickSettings.paragraphSpacing")
+                    }
                 }
             }
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(ReaderSettingsStyle.controlBackground)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(Color.black.opacity(0.52), lineWidth: 1.2)
+                    )
+            )
             .padding(.horizontal, AppSpacing.large)
             .padding(.top, AppSpacing.standard)
             .padding(.bottom, 14)
@@ -451,6 +465,10 @@ struct ReaderCompactQuickStepper: View {
         .accessibilityIdentifier(accessibilityIdentifierPrefix)
     }
 
+    private var accentColor: Color {
+        AppSkinLayout.active.readerSettings.isInk ? InkReader.accent : ReaderSettingsStyle.accent
+    }
+
     @ViewBuilder
     private var valueControl: some View {
         if editingText != nil {
@@ -464,8 +482,8 @@ struct ReaderCompactQuickStepper: View {
             .appChromeFont(size: 16, weight: .semibold)
             .foregroundStyle(InkReader.text)
             .frame(width: 40, height: 36)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(InkReader.accentSoft))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(InkReader.accent, lineWidth: 1.2))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(accentColor.opacity(0.16)))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(accentColor, lineWidth: 1.2))
             .onSubmit { commitEditing() }
             .onChange(of: fieldFocused) { focused in
                 if !focused { commitEditing() }
@@ -2989,8 +3007,8 @@ struct ReaderTypographyDraftControls: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(kind.title).foregroundStyle(.primary)
-                        if kind == .bookTitle {
-                            Text("每章首页")
+                        if kind == .bookTitle, draft.pageInfoBars[slot].contains(.chapterTitle) {
+                            Text("章首页交替")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(XiangseStyle.accent)
                                 .padding(.horizontal, 5)

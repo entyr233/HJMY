@@ -719,10 +719,17 @@ final class DependencyContainer: ObservableObject {
         )
         self.fetchSearchHistoryUseCase = FetchSearchHistoryUseCase()
         self.saveSearchHistoryUseCase = SaveSearchHistoryUseCase()
+        let migrationDatabase = database
         self.sanitizeReadingDataUseCase = SanitizeReadingDataUseCase(
             cacheRepository: cacheRepository,
             progressRepository: progressRepository,
-            logger: logger
+            logger: logger,
+            isCacheSanitizeCompleted: {
+                (try? await migrationDatabase.hasAppliedMigration(SanitizeReadingDataUseCase.cacheSanitizeMigrationID)) ?? false
+            },
+            markCacheSanitizeCompleted: {
+                try? await migrationDatabase.markMigrationApplied(SanitizeReadingDataUseCase.cacheSanitizeMigrationID)
+            }
         )
         // Heavy objects (JSRuntime, WebViewRunner, SourceActionRunner, network UseCases)
         // are lazy — initialized on first access when user navigates to discover/search/reader.
@@ -771,21 +778,25 @@ final class DependencyContainer: ObservableObject {
         let targetURL = webViewRequest.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let script = webViewRequest.js.trimmingCharacters(in: .whitespacesAndNewlines)
         let html = webViewRequest.html.trimmingCharacters(in: .whitespacesAndNewlines)
+        var headers = webViewRequest.headers
+        if !headers.keys.contains(where: { $0.caseInsensitiveCompare(CookieManager.cookieJarHeader) == .orderedSame }) {
+            headers[CookieManager.cookieJarHeader] = "1"
+        }
         return RequestDescriptor(
             url: targetURL,
             method: .get,
-            headers: [CookieManager.cookieJarHeader: "1"],
+            headers: headers,
             queryItems: [:],
             bodyParams: [:],
             bodyData: nil,
-            forbidCookie: false,
+            forbidCookie: webViewRequest.forbidCookie,
             forbidCache: false,
             cacheTime: nil,
             sourceRegex: webViewRequest.sourceRegex,
             useWebView: true,
             webViewHTML: html.isEmpty ? nil : html,
             webViewJs: script.isEmpty ? "document.documentElement.outerHTML" : script,
-            webViewJsDelay: 0,
+            webViewJsDelay: webViewRequest.jsDelay,
             webViewSkipUrls: [],
             webViewSkipUrlsUnless: [],
             webViewFinishOnCommit: false,

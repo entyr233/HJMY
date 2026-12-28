@@ -138,6 +138,20 @@ actor Database {
         return try Self.queryRows(SQLiteStatement(sql, bindings: bindings), dbPointer: dbPointer)
     }
 
+    func hasAppliedMigration(_ id: String) throws -> Bool {
+        guard let dbPointer else {
+            throw ReaderError.storageFailure(unavailableMessage ?? "database unavailable")
+        }
+        return try Self.migrationApplied(id, dbPointer: dbPointer)
+    }
+
+    func markMigrationApplied(_ id: String) throws {
+        try execute(
+            "INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?);",
+            bindings: [.text(id), .double(Date().timeIntervalSince1970)]
+        )
+    }
+
     /// Guarded immediate transaction for transient source-switch replacement.
     ///
     /// The bookshelf guard (bookshelf progress row or any book_extra row),

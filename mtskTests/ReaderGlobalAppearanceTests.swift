@@ -32,6 +32,23 @@ final class ReaderGlobalAppearanceTests: XCTestCase {
         super.tearDown()
     }
 
+    func testCustomXMSExportCanBeImportedWithItsColors() async throws {
+        let original = try await library.addTheme(
+            title: "XMS 往返测试", imageData: nil,
+            background: "F4EFE4", text: "222222", secondary: "666666"
+        )
+        let exported = try library.exportTheme(original)
+        let contents = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: exported, options: [], format: nil) as? [String: Any]
+        )
+        XCTAssertEqual(contents["title"] as? String, original.title)
+        let imported = try await library.importThemeData(exported)
+        XCTAssertEqual(imported.backgroundHex, original.backgroundHex)
+        XCTAssertEqual(imported.textHex, original.textHex)
+        XCTAssertEqual(imported.secondaryHex, original.secondaryHex)
+        XCTAssertNil(imported.imageFileName)
+    }
+
     func testGlobalSchemeAppliesToAllBooksAndRestoresDefaultsWhenDisabled() async throws {
         let storeA = ReaderPreferencesStore(defaults: defaults, premiumGate: nil)
         storeA.fontSize = 19
