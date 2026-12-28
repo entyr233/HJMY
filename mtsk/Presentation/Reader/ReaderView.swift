@@ -6640,15 +6640,6 @@ private struct ReaderScreen: View {
 private enum ReaderAdjacentChapterSide: Equatable, Sendable {
     case previous
     case next
-
-    var visualCoordinate: Int {
-        switch self {
-        case .previous:
-            return -1
-        case .next:
-            return 1
-        }
-    }
 }
 
 private struct ReaderStableColorSchemeModifier: ViewModifier {

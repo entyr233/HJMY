@@ -2219,16 +2219,6 @@ enum ReaderSettingsStyle {
         accent
     }
 
-    static var thumbGradient: LinearGradient {
-        LinearGradient(
-            colors: [
-                Color(red: 0.38, green: 0.38, blue: 0.38),
-                Color(red: 0.24, green: 0.24, blue: 0.24)
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
 }
 
 struct ReaderThemeTextureView: View {
@@ -2367,117 +2357,6 @@ struct ReaderTypographySectionPicker: View {
     }
 }
 
-/// iOS 15-compatible wrapping horizontal chip container for footer multi-select toggles.
-private struct ReaderFlowChipItem: Identifiable {
-    let id: String
-    let title: String
-    let isSelected: Bool
-    let accessibilityID: String
-    let onToggle: () -> Void
-}
-
-private struct ReaderFlowChipHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-private struct ReaderFlowChipContainer: View {
-    let items: [ReaderFlowChipItem]
-    var horizontalSpacing: CGFloat = 8
-    var verticalSpacing: CGFloat = 8
-
-    @State private var measuredHeight: CGFloat = 44
-
-    var body: some View {
-        GeometryReader { geometry in
-            generateContent(in: geometry.size.width)
-                .background(
-                    GeometryReader { contentGeo in
-                        Color.clear.preference(key: ReaderFlowChipHeightKey.self, value: contentGeo.size.height)
-                    }
-                )
-        }
-        .frame(height: max(measuredHeight, 44))
-        .onPreferenceChange(ReaderFlowChipHeightKey.self) { height in
-            if height > 0, abs(height - measuredHeight) > 0.5 {
-                measuredHeight = height
-            }
-        }
-    }
-
-    private func generateContent(in availableWidth: CGFloat) -> some View {
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-        let maxWidth = max(availableWidth, 120)
-
-        return ZStack(alignment: .topLeading) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                chipButton(item)
-                    .padding(.trailing, horizontalSpacing)
-                    .padding(.bottom, verticalSpacing)
-                    .alignmentGuide(.leading) { dimension in
-                        if abs(width - dimension.width) > maxWidth {
-                            width = 0
-                            height -= dimension.height
-                        }
-                        let result = width
-                        if index == items.count - 1 {
-                            width = 0
-                        } else {
-                            width -= dimension.width
-                        }
-                        return result
-                    }
-                    .alignmentGuide(.top) { _ in
-                        let result = height
-                        if index == items.count - 1 {
-                            height = 0
-                        }
-                        return result
-                    }
-            }
-        }
-    }
-
-    private func chipButton(_ item: ReaderFlowChipItem) -> some View {
-        let accent = ReaderSettingsStyle.accent
-        let isInk = AppSkinLayout.active.readerSettings.isInk
-        let unselectedFill = isInk ? InkReader.fill : ReadingChromeStyle.wellFill
-        let unselectedText = isInk ? InkReader.text.opacity(0.82) : ReadingChromeStyle.onChrome(0.78)
-        return Button {
-            AppHaptics.selection()
-            item.onToggle()
-        } label: {
-            HStack(spacing: 5) {
-                if item.isSelected {
-                    Image(systemName: "checkmark")
-                        .appChromeFont(size: 11, weight: .bold)
-                }
-                Text(item.title)
-                    .appChromeFont(size: 13.5, weight: item.isSelected ? .semibold : .regular)
-                    .lineLimit(1)
-            }
-            .foregroundStyle(item.isSelected ? accent : unselectedText)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 44)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(item.isSelected ? accent.opacity(0.15) : unselectedFill)
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .stroke(item.isSelected ? accent.opacity(0.65) : Color.clear, lineWidth: 1)
-            )
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(item.isSelected ? .isSelected : [])
-        .accessibilityIdentifier(item.accessibilityID)
-    }
-}
-
 /// Unified 4-tab draft controls for the typography editor (`正文` / `标题` / `页眉` / `页脚`).
 /// Edits `draft` exclusively — never mutates persisted preferences directly.
 private enum ReaderPageInfoModuleGroup: String, CaseIterable, Identifiable {
@@ -2554,10 +2433,6 @@ struct ReaderTypographyDraftControls: View {
         return ReadingChromeStyle.onChrome(0.05)
     }
 
-    private var anyFooterItemEnabled: Bool {
-        draft.showTime || draft.showBatteryView || draft.showBatteryLabel
-            || draft.showChapterProgress || draft.showBookProgress
-    }
 
     /// 当前分区内最长标题的实测宽度（含缓冲）：所有行的标题列都用它，数值框与加减号因此纵向对齐。
     private var labelColumnWidth: CGFloat {
@@ -2611,19 +2486,6 @@ struct ReaderTypographyDraftControls: View {
         ReaderViewportLayout.effectiveFooterBottomRange(safeAreaBottom: referenceSafeAreaInsets.bottom)
     }
 
-    private var headerTopConstraintHint: String? {
-        if draft.widgetTitleTop < headerTopRange.lowerBound - 0.001 {
-            return "已保留跨设备偏移，当前设备下限为 \(Int(headerTopRange.lowerBound.rounded()))（已贴边）"
-        }
-        return nil
-    }
-
-    private var footerBottomConstraintHint: String? {
-        if draft.widgetBottom < footerBottomRange.lowerBound - 0.001 {
-            return "已保留跨设备偏移，当前设备下限为 \(Int(footerBottomRange.lowerBound.rounded()))（已贴边）"
-        }
-        return nil
-    }
 
     private var referenceViewportLayout: ReaderViewportLayout {
         let resolvedSize = CGSize(

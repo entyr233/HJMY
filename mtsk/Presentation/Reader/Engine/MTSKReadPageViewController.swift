@@ -608,6 +608,7 @@ public final class MTSKReadPageViewController: UIViewController, UIGestureRecogn
         footerBarView.isHidden = footerResult.isEmpty
     }
 
+
     // MARK: - 长按选词与放大镜 (Long Press & Loupe)
 
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {

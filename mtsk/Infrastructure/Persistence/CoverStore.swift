@@ -14,7 +14,7 @@ actor CoverStore {
     private let fileManager: FileManager
     private let directoryURL: URL
     private let session: URLSession
-    private enum DownloadOutcome {
+    private enum DownloadOutcome: Sendable {
         case stored(String)
         /// HTTP 4xx/5xx or a non-image body: retrying soon will not help.
         case permanentFailure
@@ -22,7 +22,44 @@ actor CoverStore {
         case transientFailure
     }
 
-    private var inFlightDownloads: [String: Task<DownloadOutcome, Never>] = [:]
+    /// 一次共享下载及其等待者集合。等待者取消只移除自己；只有没有任何有效等待者时才取消共享任务。
+    private final class InFlightDownload: @unchecked Sendable {
+        let task: Task<DownloadOutcome, Never>
+        private let lock = NSLock()
+        private var waiters: Set<UUID>
+        private var abandoned = false
+
+        init(task: Task<DownloadOutcome, Never>, waiterID: UUID) {
+            self.task = task
+            self.waiters = [waiterID]
+        }
+
+        func addWaiter(_ id: UUID) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !abandoned else { return false }
+            waiters.insert(id)
+            return true
+        }
+
+        /// 返回 true 表示已无有效等待者，调用方应取消共享任务。
+        func removeWaiter(_ id: UUID, cancelIfEmpty: Bool) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard waiters.remove(id) != nil else { return false }
+            guard cancelIfEmpty, waiters.isEmpty else { return false }
+            abandoned = true
+            return true
+        }
+
+        var waiterCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return waiters.count
+        }
+    }
+
+    private var inFlightDownloads: [String: InFlightDownload] = [:]
     private var failedDownloadTimes: [String: (at: Date, ttl: TimeInterval)] = [:]
     private let permanentFailureTTL: TimeInterval = 600
     private let transientFailureTTL: TimeInterval = 20
@@ -59,6 +96,7 @@ actor CoverStore {
         requestHeaders: [String: String] = [:],
         dataTransformer: DataTransformer? = nil
     ) async -> String? {
+        guard !Task.isCancelled else { return nil }
         guard let remoteURLString = normalizedRemoteURLString(remoteURLString) else { return nil }
         if let existing = cachedPath(forRemoteURL: remoteURLString, cacheKeySalt: cacheKeySalt) {
             return existing
@@ -68,23 +106,37 @@ actor CoverStore {
         guard !isRecentlyFailed(requestKey) else {
             return nil
         }
-        if let inFlight = inFlightDownloads[requestKey] {
-            if case .stored(let path) = await inFlight.value { return path }
-            return nil
+        let waiterID = UUID()
+        let inFlight: InFlightDownload
+        if let existing = inFlightDownloads[requestKey], existing.addWaiter(waiterID) {
+            inFlight = existing
+        } else {
+            let task = Task { [remoteURL, remoteURLString, cacheKeySalt, requestHeaders, dataTransformer] in
+                await self.downloadAndCacheCover(
+                    remoteURL: remoteURL,
+                    remoteURLString: remoteURLString,
+                    cacheKeySalt: cacheKeySalt,
+                    requestHeaders: requestHeaders,
+                    dataTransformer: dataTransformer
+                )
+            }
+            inFlight = InFlightDownload(task: task, waiterID: waiterID)
+            inFlightDownloads[requestKey] = inFlight
         }
-
-        let task = Task { [remoteURL, remoteURLString, cacheKeySalt, requestHeaders, dataTransformer] in
-            await self.downloadAndCacheCover(
-                remoteURL: remoteURL,
-                remoteURLString: remoteURLString,
-                cacheKeySalt: cacheKeySalt,
-                requestHeaders: requestHeaders,
-                dataTransformer: dataTransformer
-            )
+        let outcome = await withTaskCancellationHandler {
+            await inFlight.task.value
+        } onCancel: {
+            // 每个等待者的取消只移除自己；仍有其他等待者时共享下载继续完成。
+            if inFlight.removeWaiter(waiterID, cancelIfEmpty: true) {
+                inFlight.task.cancel()
+            }
         }
-        inFlightDownloads[requestKey] = task
-        let outcome = await task.value
-        inFlightDownloads[requestKey] = nil
+        inFlight.removeWaiter(waiterID, cancelIfEmpty: false)
+        if inFlightDownloads[requestKey] === inFlight, inFlight.waiterCount == 0 {
+            inFlightDownloads[requestKey] = nil
+        }
+        // 调用方取消不算下载失败：不写失败 TTL，直接返回 nil。
+        if Task.isCancelled { return nil }
         switch outcome {
         case .stored(let path):
             failedDownloadTimes[requestKey] = nil
@@ -105,20 +157,52 @@ actor CoverStore {
         requestHeaders: [String: String],
         dataTransformer: DataTransformer?
     ) async -> DownloadOutcome {
-        var request = URLRequest(url: remoteURL)
+        let primary = await downloadCoverAttempt(
+            url: remoteURL,
+            originalRemoteURLString: remoteURLString,
+            cacheKeySalt: cacheKeySalt,
+            requestHeaders: requestHeaders,
+            dataTransformer: dataTransformer
+        )
+        if case .stored = primary { return primary }
+        // 封面经 images.weserv.nl 等代理失败时，回退直连原图重试一次。
+        if let directString = CoverRequestReference.directImageURL(from: remoteURLString),
+           let directURL = URL(string: directString), directURL != remoteURL {
+            return await downloadCoverAttempt(
+                url: directURL,
+                originalRemoteURLString: remoteURLString,
+                cacheKeySalt: cacheKeySalt,
+                requestHeaders: requestHeaders,
+                dataTransformer: dataTransformer
+            )
+        }
+        return primary
+    }
+
+    private func downloadCoverAttempt(
+        url: URL,
+        originalRemoteURLString: String,
+        cacheKeySalt: String?,
+        requestHeaders: [String: String],
+        dataTransformer: DataTransformer?
+    ) async -> DownloadOutcome {
+        if Task.isCancelled { return .transientFailure }
+        var request = URLRequest(url: url)
         request.timeoutInterval = requestTimeout
-        for (key, value) in requestHeaders {
+        // 代理是第三方：不要把书源的 Authorization / Cookie / Referer 发给它。
+        let headers = CoverRequestReference.headersForRequest(requestHeaders, url: url)
+        for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
         do {
             let (data, response) = try await session.data(for: request)
-            guard !data.isEmpty else { return .permanentFailure }
-
+            if Task.isCancelled { return .transientFailure }
             if let http = response as? HTTPURLResponse,
                !(200 ... 299).contains(http.statusCode) {
                 // 5xx 多为站点瞬时抖动，短时间后值得再试；4xx 通常是防盗链/不存在。
                 return http.statusCode >= 500 ? .transientFailure : .permanentFailure
             }
+            guard !data.isEmpty else { return .permanentFailure }
 
             let imageData: Data
             if let dataTransformer {
@@ -139,7 +223,7 @@ actor CoverStore {
             }
 
             let localURL = localFileURL(
-                forRemoteURLString: remoteURLString,
+                forRemoteURLString: originalRemoteURLString,
                 cacheKeySalt: cacheKeySalt
             )
             try imageData.write(to: localURL, options: [.atomic])
