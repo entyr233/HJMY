@@ -46,6 +46,102 @@ enum BookRecommendationPreference {
         UserDefaults.standard.removeObject(forKey: clearedAtKey)
         profileVersion += 1
         BookTasteProfileStore.clear()
+        RecommendationFeedbackStore.clear()
+    }
+}
+
+// MARK: - 推荐反馈（曝光 / 点击 / 负反馈，全部端侧）
+
+/// 单本书的曝光记录：键为归一化书名 + 作者，跨书源同一本书共享一条。
+struct RecommendationExposure: Codable, Equatable {
+    var count: Int = 0
+    var lastExposedAt: Date = Date()
+    var clicked: Bool = false
+}
+
+/// 排序引擎消费的反馈快照：曝光衰减、作者 / 题材级负权重（反馈疲劳）、书源评分。
+struct RecommendationFeedback: Equatable {
+    var exposures: [String: RecommendationExposure] = [:]
+    /// 作者 → 最近一次「不感兴趣」时间，30 天内降权并随时间衰减。
+    var negativeAuthors: [String: Date] = [:]
+    /// 题材 → 最近一次「不感兴趣」时间，同上。
+    var negativeGenres: [String: Date] = [:]
+    /// 书源 ID → 换源评分累积（SourceScoreStore），正负均可。
+    var sourceScores: [String: Int] = [:]
+
+    static let empty = RecommendationFeedback()
+}
+
+/// 反馈仅在用户开启个性化后记录（与画像同一授权），一键清除画像时同步清空。
+enum RecommendationFeedbackStore {
+    private static let key = "bs_recommendationFeedback.v1"
+    /// 曝光日志上限，超出按最近曝光时间淘汰，避免无界增长。
+    private static let exposureLimit = 400
+
+    static func load() -> RecommendationFeedback {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let feedback = try? JSONDecoder().decode(StoredFeedback.self, from: data) else {
+            return .empty
+        }
+        return RecommendationFeedback(
+            exposures: feedback.exposures,
+            negativeAuthors: feedback.negativeAuthors,
+            negativeGenres: feedback.negativeGenres
+        )
+    }
+
+    static func recordExposures(keys: [String], now: Date = Date()) {
+        guard !keys.isEmpty else { return }
+        var feedback = load()
+        for key in keys {
+            var record = feedback.exposures[key] ?? RecommendationExposure()
+            record.count += 1
+            record.lastExposedAt = now
+            feedback.exposures[key] = record
+        }
+        if feedback.exposures.count > exposureLimit {
+            let keep = feedback.exposures
+                .sorted { $0.value.lastExposedAt > $1.value.lastExposedAt }
+                .prefix(exposureLimit)
+            feedback.exposures = Dictionary(uniqueKeysWithValues: Array(keep))
+        }
+        save(feedback)
+    }
+
+    static func recordClick(key: String, now: Date = Date()) {
+        var feedback = load()
+        var record = feedback.exposures[key] ?? RecommendationExposure()
+        record.clicked = true
+        record.lastExposedAt = now
+        feedback.exposures[key] = record
+        save(feedback)
+    }
+
+    static func recordNegative(author: String?, genre: String?, now: Date = Date()) {
+        var feedback = load()
+        if let author, !author.isEmpty { feedback.negativeAuthors[author] = now }
+        if let genre, !genre.isEmpty { feedback.negativeGenres[genre] = now }
+        save(feedback)
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+
+    private struct StoredFeedback: Codable {
+        var exposures: [String: RecommendationExposure] = [:]
+        var negativeAuthors: [String: Date] = [:]
+        var negativeGenres: [String: Date] = [:]
+    }
+
+    private static func save(_ feedback: RecommendationFeedback) {
+        let stored = StoredFeedback(
+            exposures: feedback.exposures,
+            negativeAuthors: feedback.negativeAuthors,
+            negativeGenres: feedback.negativeGenres
+        )
+        guard let data = try? JSONEncoder().encode(stored) else { return }
+        UserDefaults.standard.set(data, forKey: key)
     }
 }
 
@@ -100,36 +196,46 @@ enum BookTasteProfileStore {
 /// 书源分类字段高度不统一，这里收敛到一组稳定的中文题材桶；
 /// 无法识别时返回 nil，排序时退化为作者 / 简介关键词 / 热度信号，不硬塞错标签。
 enum BookRecommendationGenre {
+    /// 11 个题材桶保留兼容；关键词已清理单字误判（道/剑/唐/宋/明/清），改用复合词。
     static let all: [(name: String, keywords: [String])] = [
-        ("玄幻", ["玄幻", "异世", "穿越", "修真", "斗气", "魔法", "魔幻"]),
-        ("仙侠", ["仙侠", "修仙", "修真", "道", "剑", "灵气", "飞升"]),
+        ("玄幻", ["玄幻", "异世", "穿越", "斗气", "魔法", "魔幻"]),
+        ("仙侠", ["仙侠", "修仙", "修真", "剑修", "大道", "灵气", "飞升", "宗门"]),
         ("都市", ["都市", "现实", "职场", "商战", "校园", "青春", "婚姻", "情感"]),
         ("言情", ["言情", "爱情", "古言", "现言", "穿越言情", "甜宠", "虐恋", "女主"]),
         ("科幻", ["科幻", "未来", "星际", "机甲", "赛博", "末世", "废土"]),
-        ("历史", ["历史", "架空历史", "王朝", "宫廷", "三国", "唐", "宋", "明", "清"]),
+        ("历史", ["历史", "架空历史", "王朝", "宫廷", "三国", "唐朝", "宋代", "明朝", "清朝"]),
         ("悬疑", ["悬疑", "推理", "惊悚", "恐怖", "犯罪", "侦探", "灵异"]),
         ("军事", ["军事", "战争", "特种", "军旅", "谍战"]),
         ("游戏", ["游戏", "网游", "电竞", "虚拟", "副本"]),
         ("动漫", ["动漫", "漫画", "二次元", "轻小说", "同人"]),
-        ("出版", ["出版", "文学", "小说", "散文", "传记", "经管", "社科", "历史读物"])
+        ("出版", ["出版", "文学", "散文", "传记", "经管", "社科", "历史读物"])
     ]
 
-    static func normalize(_ raw: String?, description: String? = nil) -> String? {
-        let text = [raw ?? "", description ?? ""]
-            .joined(separator: " ")
-            .lowercased()
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        var best: (name: String, hits: Int)?
+    /// 多标签匹配：分类字段命中权重 1.0，简介命中降权 0.3（简介噪声大），
+    /// 置信度封顶 1.0，低于 0.3 的弱命中丢弃；按置信度降序返回。
+    static func match(category: String?, description: String? = nil) -> [(name: String, confidence: Double)] {
+        let categoryText = (category ?? "").lowercased()
+        let descriptionText = (description ?? "").lowercased()
+        guard !categoryText.isEmpty || !descriptionText.isEmpty else { return [] }
+        var results: [(name: String, confidence: Double)] = []
         for entry in all {
-            let hits = entry.keywords.reduce(0) { count, keyword in
-                count + (text.contains(keyword.lowercased()) ? 1 : 0)
+            var score = 0.0
+            for keyword in entry.keywords {
+                let needle = keyword.lowercased()
+                if categoryText.contains(needle) {
+                    score += 1.0
+                } else if descriptionText.contains(needle) {
+                    score += 0.3
+                }
             }
-            if hits > 0, (best == nil || hits > best!.hits) {
-                best = (entry.name, hits)
+            let confidence = min(1.0, score)
+            if confidence >= 0.3 {
+                results.append((entry.name, confidence))
             }
         }
-        return best?.name
+        return results.sorted { $0.confidence > $1.confidence }
     }
+
 }
 
 // MARK: - 推荐结果

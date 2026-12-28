@@ -59,6 +59,7 @@ final class DependencyContainer: ObservableObject {
     let bookExtraRepository: SQLiteBookExtraRepository
     let bookmarkRepository: SQLiteBookmarkRepository
     let bookAnnotationRepository: SQLiteBookAnnotationRepository
+    let bookCategoryRepository: SQLiteBookCategoryRepository
     /// 阅读统计 PR2：按天累加阅读秒数，供「阅读统计」页读取。
     let readingStatsRepository: SQLiteReadingStatsRepository
     var backupBookDataStore: BackupBookDataStore {
@@ -678,6 +679,7 @@ final class DependencyContainer: ObservableObject {
         self.bookExtraRepository = SQLiteBookExtraRepository(database: database)
         self.bookmarkRepository = SQLiteBookmarkRepository(database: database)
         self.bookAnnotationRepository = SQLiteBookAnnotationRepository(database: database, didSave: onReadingDataChange)
+        self.bookCategoryRepository = SQLiteBookCategoryRepository(database: database)
         self.readingStatsRepository = SQLiteReadingStatsRepository(database: database)
         self.bookshelfRemovalRepository = SQLiteBookshelfRemovalRepository(database: database)
         self.sourceSwitchMigrationRepository = SQLiteSourceSwitchMigrationRepository(database: database)

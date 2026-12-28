@@ -104,8 +104,13 @@ final class RecommendationFeedViewModel: ObservableObject {
     private let sourceRepository: SourceRepositoryProtocol
     private let fetchChapterListUseCase: FetchChapterListUseCase
     private let historyViewModel: ReadingHistoryViewModel
+    private let bookmarkRepository: (any BookmarkRepositoryProtocol)?
+    private let annotationRepository: (any BookAnnotationRepositoryProtocol)?
+    private let categoryRepository: (any BookCategoryRepositoryProtocol)?
 
     private var candidates: [String: SearchBookItem] = [:]
+    /// 候选的召回通道（个性化优先于热门/探索），供配额混排与探索理由标注。
+    private var candidateLanes: [String: RecommendationLane] = [:]
     private var runtimeKinds: [String: String] = [:]
     private var batchSeed = 0
     private var keywordRotation = 0
@@ -114,6 +119,7 @@ final class RecommendationFeedViewModel: ObservableObject {
     private var loadedOnce = false
     private var runID = 0
     private var activeTask: Task<Void, Never>?
+    private var primaryLane: RecommendationLane = .popular
 
     /// 由装配层显式注入所需依赖，避免 ViewModel 直接依赖整个 DependencyContainer（M02 模块边界）。
     init(
@@ -125,7 +131,10 @@ final class RecommendationFeedViewModel: ObservableObject {
         sourceRepository: SourceRepositoryProtocol,
         fetchChapterListUseCase: FetchChapterListUseCase,
         progressRepository: ReadingHistoryRepositoryProtocol,
-        localBookLibrary: LocalBookLibrary
+        localBookLibrary: LocalBookLibrary,
+        bookmarkRepository: (any BookmarkRepositoryProtocol)? = nil,
+        annotationRepository: (any BookAnnotationRepositoryProtocol)? = nil,
+        categoryRepository: (any BookCategoryRepositoryProtocol)? = nil
     ) {
         self.searchBooksUseCase = searchBooksUseCase
         self.fetchBookDetailUseCase = fetchBookDetailUseCase
@@ -134,6 +143,9 @@ final class RecommendationFeedViewModel: ObservableObject {
         self.logger = logger
         self.sourceRepository = sourceRepository
         self.fetchChapterListUseCase = fetchChapterListUseCase
+        self.bookmarkRepository = bookmarkRepository
+        self.annotationRepository = annotationRepository
+        self.categoryRepository = categoryRepository
         self.historyViewModel = ReadingHistoryViewModel(
             progressRepository: progressRepository,
             sourceRepository: sourceRepository,
@@ -176,6 +188,10 @@ final class RecommendationFeedViewModel: ObservableObject {
 
     func clearProfile() {
         BookRecommendationPreference.clearProfile()
+        // 本地分类缓存一并清空（经仓库层异步执行，不阻塞清除与回退榜单）。
+        if let categoryRepository {
+            Task { try? await categoryRepository.clearAll() }
+        }
         enabled = false
         profile = nil
         dismissedIDs = []
@@ -188,7 +204,30 @@ final class RecommendationFeedViewModel: ObservableObject {
         BookRecommendationPreference.dismiss(entry.item.searchResultID)
         BookRecommendationPreference.dismiss(BookRankingEngine.normalized(entry.item.bookName))
         dismissedIDs = BookRecommendationPreference.dismissedBookIDs
+        // 负反馈升级：同作者 / 同题材 30 天疲劳降权（与画像同一授权，未开启不记录）。
+        if enabled {
+            RecommendationFeedbackStore.recordNegative(author: entry.item.author, genre: entry.genre)
+        }
         publishFeed()
+    }
+
+    /// 本次会话已计曝光的书，避免流式重排反复计数；换一批 / 刷新后重新计。
+    private var exposedKeysThisSession: Set<String> = []
+
+    /// 页面曝光回流：仅授权个性化时记录，曝光多次未点将在后续排序中衰减。
+    func recordExposures(_ entries: [RecommendedBook]) {
+        guard enabled else { return }
+        let keys = entries.map { BookRankingEngine.feedbackKey(for: $0.item) }
+            .filter { !exposedKeysThisSession.contains($0) }
+        guard !keys.isEmpty else { return }
+        exposedKeysThisSession.formUnion(keys)
+        RecommendationFeedbackStore.recordExposures(keys: keys)
+    }
+
+    /// 点击回流：点过的书不再受曝光衰减惩罚。
+    func recordClick(_ entry: RecommendedBook) {
+        guard enabled else { return }
+        RecommendationFeedbackStore.recordClick(key: BookRankingEngine.feedbackKey(for: entry.item))
     }
 
     /// 推荐页视口日志：用于定位宽度溢出类布局问题。
@@ -209,7 +248,7 @@ final class RecommendationFeedViewModel: ObservableObject {
     func handleSearchProgress(items: [SearchBookItem], completed: Int, runID: Int) {
         guard runID == self.runID else { return }
         completedSourceCount = max(completedSourceCount, completed)
-        merge(items)
+        merge(items, lane: primaryLane)
         publishFeed()
         let total = max(targetSourceCount, completedSourceCount)
         progressText = String(localized: "已搜索 \(completedSourceCount)/\(total) 个书源 · 已发现 \(feed.count) 本")
@@ -218,6 +257,7 @@ final class RecommendationFeedViewModel: ObservableObject {
     // MARK: - 主流程
 
     private func reload(advanceKeyword: Bool) {
+        exposedKeysThisSession = []
         activeTask?.cancel()
         if advanceKeyword {
             keywordRotation += 1
@@ -256,7 +296,9 @@ final class RecommendationFeedViewModel: ObservableObject {
             let built = await BookTasteProfileBuilder.build(
                 stats: readingStatsRepository,
                 history: historyViewModel,
-                candidates: Array(candidates.values)
+                candidates: Array(candidates.values),
+                engagement: await engagementSignals(),
+                localCategories: await loadLocalCategories()
             )
             guard id == runID, !Task.isCancelled else { return }
             profile = built
@@ -264,22 +306,26 @@ final class RecommendationFeedViewModel: ObservableObject {
             profile = nil
         }
 
-        // 2. 关键词规划：画像题材 / 作者 / 代表书名 → 搜索历史 → 热门词兜底
+        // 2. 多路召回规划：个性化 / 热门 / 换口味三通道，冷启动分层决定配比
         let historyKeywords = fetchSearchHistoryUseCase.execute().map(\.keyword)
-        let keywords = RecommendationKeywordPlanner.plan(
+        let routes = RecommendationKeywordPlanner.planRoutes(
             profile: enabled ? profile : nil,
             historyKeywords: historyKeywords,
+            historyCount: enabled ? historyViewModel.items.count : 0,
             rotation: keywordRotation
         )
+        let keywords = routes.map(\.keyword)
         activeKeywords = keywords
-        logger.log("[recommend] pipeline keywords=\(keywords.joined(separator: "|")) personalized=\(enabled) candidates=\(candidates.count)", category: "diagnostic")
-        guard let primary = keywords.first else {
+        logger.log("[recommend] pipeline routes=\(routes.map { "\($0.lane.rawValue):\($0.keyword)" }.joined(separator: "|")) personalized=\(enabled) candidates=\(candidates.count)", category: "diagnostic")
+        guard let primaryRoute = routes.first else {
             lastError = String(localized: "暂无可用的推荐关键词")
             publishFeed()
             return
         }
 
         // 3. 主关键词：全源聚合搜索（流式，边搜边出）
+        let primary = primaryRoute.keyword
+        primaryLane = primaryRoute.lane
         statusText = String(localized: "正在全源搜索「\(primary)」…")
         let observer = RecommendationSearchObserver(owner: self, runID: id)
         let searchStartedAt = ProcessInfo.processInfo.systemUptime
@@ -292,7 +338,7 @@ final class RecommendationFeedViewModel: ObservableObject {
                 observer: observer
             )
             guard id == runID, !Task.isCancelled else { return }
-            merge(response.items)
+            merge(response.items, lane: primaryRoute.lane)
             publishFeed()
             let ms = Int((ProcessInfo.processInfo.systemUptime - searchStartedAt) * 1000)
             logger.log("[recommend] search keyword=\(primary) targets=\(response.targetSourceCount) items=\(response.items.count) feed=\(feed.count) ms=\(ms)", category: "diagnostic")
@@ -306,7 +352,8 @@ final class RecommendationFeedViewModel: ObservableObject {
         }
 
         // 4. 补充关键词：串行补量，结果到了就并入重排
-        for keyword in keywords.dropFirst().prefix(2) {
+        for route in routes.dropFirst() {
+            let keyword = route.keyword
             guard id == runID, !Task.isCancelled else { return }
             statusText = String(localized: "正在全源补充搜索「\(keyword)」…")
             let supplementStartedAt = ProcessInfo.processInfo.systemUptime
@@ -317,7 +364,7 @@ final class RecommendationFeedViewModel: ObservableObject {
                 page: 1
             ) {
                 guard id == runID, !Task.isCancelled else { return }
-                merge(response.items)
+                merge(response.items, lane: route.lane)
                 publishFeed()
                 let ms = Int((ProcessInfo.processInfo.systemUptime - supplementStartedAt) * 1000)
                 logger.log("[recommend] search keyword=\(keyword) items=\(response.items.count) feed=\(feed.count) ms=\(ms)", category: "diagnostic")
@@ -329,6 +376,61 @@ final class RecommendationFeedViewModel: ObservableObject {
         await scrapeMissingMetadata(id: id)
         guard id == runID else { return }
         logFeedSnapshot(tag: "final")
+    }
+
+    /// 本地分类读取（仅授权个性化时参与画像）；失败回退空表走候选池反查。
+    private func loadLocalCategories() async -> [String: String] {
+        guard let categoryRepository else { return [:] }
+        return (try? await categoryRepository.fetchAll()) ?? [:]
+    }
+
+    /// 分类回填：搜索/刮削拿到分类即写入本地表，下次画像构建免候选池反查。
+    /// 仅授权个性化时记录，与画像同一授权；写入失败静默（下次再回填）。
+    private func backfillLocalCategory(_ item: SearchBookItem) {
+        guard enabled, let categoryRepository,
+              let category = item.category?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !category.isEmpty else { return }
+        let key = BookRankingEngine.feedbackKey(for: item)
+        Task { try? await categoryRepository.save(bookKey: key, category: category) }
+    }
+
+    /// 强正信号聚合（仅授权个性化时调用）：笔记 > 书签 > 划线 > 阅读进度，按成本分级封顶。
+    /// 键为归一化书名，与画像构建对齐；书架分组无历史条目字段可达，未纳入。
+    private func engagementSignals() async -> [String: Double] {
+        var signals: [String: Double] = [:]
+        func add(_ title: String, _ value: Double, cap: Double) {
+            let key = BookRankingEngine.normalized(title)
+            guard !key.isEmpty else { return }
+            signals[key] = min(cap, (signals[key] ?? 0) + value)
+        }
+        if let bookmarkRepository, let bookmarks = try? await bookmarkRepository.fetchAll() {
+            for bookmark in bookmarks { add(bookmark.bookTitle, 0.15, cap: 0.6) }
+        }
+        if let annotationRepository, let annotations = try? await annotationRepository.fetchAll() {
+            let titleByBookID = Dictionary(
+                historyViewModel.items.compactMap { item in item.onlineBookID.map { ($0, item.title) } },
+                uniquingKeysWith: { first, _ in first }
+            )
+            for annotation in annotations {
+                guard let title = titleByBookID[annotation.bookID] else { continue }
+                let hasNote = !(annotation.noteText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                add(title, hasNote ? 0.3 : 0.1, cap: 0.9)
+            }
+        }
+        for item in historyViewModel.items {
+            // 阅读进度摘要形如「已读 45%」时按进度小幅加权，读得越深信号越强。
+            if let percent = Self.progressPercent(item.progressSummary), percent > 0 {
+                add(item.title, 0.3 * percent, cap: 1.2)
+            }
+        }
+        return signals
+    }
+
+    private static func progressPercent(_ summary: String) -> Double? {
+        guard let range = summary.range(of: "%") else { return nil }
+        let digits = summary[..<range.lowerBound].reversed().prefix(while: { $0.isNumber || $0 == "." })
+        guard let value = Double(String(digits.reversed())), value > 0 else { return nil }
+        return min(1.0, value / 100.0)
     }
 
     /// 推荐结果快照日志：条数、媒介分布、封面来源与可解释理由，便于线上定位文案 / 封面问题。
@@ -345,9 +447,14 @@ final class RecommendationFeedViewModel: ObservableObject {
 
     // MARK: - 候选合并与排序
 
-    private func merge(_ items: [SearchBookItem]) {
+    private func merge(_ items: [SearchBookItem], lane: RecommendationLane = .popular) {
         for raw in items {
             let item = raw.withCover(RecommendationCoverURL.upscale(raw.cover))
+            // 通道归属：个性化路命中的书不被后续热门/探索路降级。
+            if candidateLanes[item.id] != .personalized {
+                candidateLanes[item.id] = lane
+            }
+            backfillLocalCategory(item)
             if let existing = candidates[item.id] {
                 candidates[item.id] = existing.mergingMissingMetadata(from: item)
             } else {
@@ -372,6 +479,15 @@ final class RecommendationFeedViewModel: ObservableObject {
         for item in historyViewModel.items {
             excluded.insert(BookRankingEngine.normalized(item.title))
         }
+        // 反馈快照仅在授权个性化时参与排序；书源评分来自既有换源评分存储。
+        var feedback = RecommendationFeedback.empty
+        if enabled {
+            feedback = RecommendationFeedbackStore.load()
+            for sourceID in Set(candidates.values.map(\.sourceID)) {
+                let score = SourceScoreStore.shared.sourceScore(origin: sourceID)
+                if score != 0 { feedback.sourceScores[sourceID] = score }
+            }
+        }
         feed = BookRankingEngine.rank(
             candidates: Array(candidates.values),
             profile: enabled ? profile : nil,
@@ -380,7 +496,9 @@ final class RecommendationFeedViewModel: ObservableObject {
             mediaFilter: mediaFilter,
             seed: batchSeed,
             limit: 60,
-            runtimeKinds: runtimeKinds
+            runtimeKinds: runtimeKinds,
+            feedback: feedback,
+            lanes: candidateLanes
         )
     }
 
@@ -424,6 +542,7 @@ final class RecommendationFeedViewModel: ObservableObject {
             guard id == runID, !Task.isCancelled else { return }
             for item in enriched {
                 candidates[item.id] = item
+                backfillLocalCategory(item)
                 scrapedIDs.insert(item.id)
                 recordRuntimeKind(for: item)
             }
