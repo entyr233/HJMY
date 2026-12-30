@@ -1172,13 +1172,15 @@ final class ParagraphBubbleLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(frame.maxX, 400)
     }
 
-    // iPad 双栏左栏满行 99+：右界是本栏宽度，不伸入右栏
+    // iPad 双栏左栏满行 99+：右侧余量不足 12pt 时改放本栏左页边距，不覆盖末字也不伸入右栏
     func testDualColumnLeftFullLineStaysInColumn() {
         let glyph = CGRect(x: 430, y: 100, width: 20, height: 24)
         let frame = MTSKTextReadTV.paragraphBubbleFrame(
             glyphRect: glyph, columnWidth: 470,
             bubbleSize: CGSize(width: 40, height: 18), leadingGap: 4)
-        XCTAssertGreaterThanOrEqual(frame.minX, glyph.maxX)
+        XCTAssertEqual(frame.minX, 2)
+        XCTAssertGreaterThanOrEqual(frame.width, 12)
+        XCTAssertFalse(frame.intersects(glyph))
         XCTAssertLessThanOrEqual(frame.maxX, 468)
     }
 

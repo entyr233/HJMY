@@ -123,10 +123,11 @@ struct LANComicReadingTests {
         #expect(storedLocator?.chapterIndex == 3)
         #expect(storedLocator?.pageIndex == 1)
 
-        // 用最新版本提交：成功且两表协同更新。
+        // 用最新版本提交：成功且两表协同更新（既有文字 locator 字段保持不被漫画页码覆盖）。
+        let generalBefore = try await progress.fetch(bookID: bookID)
         let freshRevision = LANComicReading.revision(
             locator: try await comicProgress.fetch(bookID: bookID),
-            general: try await progress.fetch(bookID: bookID)
+            general: generalBefore
         )
         let webLocator = makeLocator(chapterIndex: 4, pageIndex: 6, fraction: 0.9, updatedAt: Date(), bookID: bookID)
         let outcome = try await LANComicReading.saveProgress(
@@ -138,7 +139,11 @@ struct LANComicReadingTests {
         let generalAfter = try await progress.fetch(bookID: bookID)
         #expect(generalAfter?.offset == 6)
         #expect(generalAfter?.chapterURL == webLocator.chapterURL)
-        #expect(generalAfter?.locator == nil)
+        #expect(generalAfter?.locator?.sourceID == generalBefore?.locator?.sourceID)
+        #expect(generalAfter?.locator?.chapterID == generalBefore?.locator?.chapterID)
+        #expect(generalAfter?.locator?.textOffset == generalBefore?.locator?.textOffset)
+        #expect(generalAfter?.locator?.scrollOffset == generalBefore?.locator?.scrollOffset)
+        #expect(generalAfter?.locator?.pageIndex == generalBefore?.locator?.pageIndex)
         #expect(outcome.revision == LANComicReading.revision(locator: after, general: generalAfter))
 
         // 重放旧版本：拒绝。

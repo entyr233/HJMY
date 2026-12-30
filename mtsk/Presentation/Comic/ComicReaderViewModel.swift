@@ -772,23 +772,24 @@ final class ComicReaderViewModel: ObservableObject {
                 }
                 let nextCount = plan.nextChapterDisplayCount
                 let revision = manifest.revision
-                let diskTask = Task(priority: .background) { [weak self] in
+                let diskTask = Task(priority: .utility) { [weak self] in
                     defer {
                         if self?.chapterDiskPrefetchTask?.id == diskID {
                             self?.chapterDiskPrefetchTask = nil
                         }
                     }
                     var hadFailure = false
-                    // 并发上限 2：留出按源并发门（默认 3）给前台可见页 .userInitiated 请求。
+                    // 并发上限 2：留出按源并发门（默认 3）给前台可见页 .userInitiated 请求；
+                    // 使用 .utility 而非 .background，避免低 QoS 线程饥饿导致预缓存长时间无法完成。
                     await withTaskGroup(of: (Int, Bool).self) { group in
                         var iterator = diskPages.makeIterator()
                         func enqueueNext() {
                             guard !Task.isCancelled, let page = iterator.next() else { return }
-                            group.addTask(priority: .background) {
+                            group.addTask(priority: .utility) {
                                 do {
                                     _ = try await pipeline.prefetchToDisk(ComicImageLoadRequest.make(
                                         page: page, manifest: manifest, bundle: source,
-                                        maxPixelDimension: maxDimension, priority: .background
+                                        maxPixelDimension: maxDimension, priority: .utility
                                     ))
                                     return (page.pageIndex, true)
                                 } catch {

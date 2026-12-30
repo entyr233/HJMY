@@ -315,7 +315,7 @@ actor ComicOfflineManager {
                             manifest: manifest,
                             bundle: bundle,
                             maxPixelDimension: maxPixelDimension,
-                            priority: .background,
+                            priority: .utility,
                             requireDiskPersistence: true
                         ))
                         return (pageIndex, .success(()))

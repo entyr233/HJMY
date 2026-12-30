@@ -908,7 +908,7 @@ actor ComicImagePipeline {
         Self.stageLog.debug("[comicImage] gateWait \(request.page.pageID, privacy: .public)")
         try await gate.acquire()
         Self.stageLog.debug("[comicImage] gateAcquired \(request.page.pageID, privacy: .public)")
-        defer { Task { await gate.release() } }
+        defer { Task(priority: .userInitiated) { await gate.release() } }
         do {
             try Task.checkCancellation()
             Self.stageLog.debug("[comicImage] fetchStart \(request.page.pageID, privacy: .public)")
