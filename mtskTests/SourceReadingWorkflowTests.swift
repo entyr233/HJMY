@@ -653,6 +653,7 @@ final class SourceReadingWorkflowTests: XCTestCase {
             )
             let bookID = item.id
 
+            @MainActor
             func makeViewModel(detailError: Error) -> BookDetailViewModel {
                 let runner = WorkflowRunner(detailError: detailError)
                 return BookDetailViewModel(
