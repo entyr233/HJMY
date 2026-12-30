@@ -1675,13 +1675,17 @@ struct BookDetailView: View {
     }
 
     private func applyCustomCover(_ data: Data?) async throws {
-        let addedToBookshelf = try await viewModel.updateCustomCover(data)
-        if addedToBookshelf {
+        let result = await viewModel.updateCustomCover(data) {
             enqueueBookshelfAddedEventIfNeeded()
         }
+        if let coverError = result.coverError {
+            if coverError is CancellationError { throw coverError }
+            throw LocalBookImportError.invalid(result.userFacingErrorMessage ?? coverError.localizedDescription)
+        }
+        guard result.didUpdateCover else { return }
         if data == nil {
             bookshelfNotice = String(localized: "已恢复原封面")
-        } else if addedToBookshelf {
+        } else if result.addedToBookshelf {
             bookshelfNotice = String(localized: "已加入书架并更新书籍封面")
         } else {
             bookshelfNotice = String(localized: "已更新书籍封面")

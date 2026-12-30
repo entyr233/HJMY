@@ -714,6 +714,164 @@ final class SourceReadingWorkflowTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAutoAddToBookshelfPreservesShelfAndEventOnceWhenCoverSaveFailsThenRetries() async throws {
+        try await withSource { container, source in
+            let validPNG = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAADwAAABUCAAAAAD7MAuZAAAALElEQVR4nO3LoQEAAAwCIP9/2n1gXYFOMnXaV5ZlWZZlWZZlWZZlWZbl/ucD45nOsHai4toAAAAASUVORK5CYII="))
+            let item = SearchBookItem(
+                sourceID: source.alias,
+                sourceName: source.normalized.sourceName,
+                sourceType: "text",
+                weight: 0,
+                bookName: "换封重试测试书",
+                author: "作者",
+                detailUrl: WorkflowRunner.book,
+                url: WorkflowRunner.book,
+                cover: nil,
+                desc: nil,
+                category: nil,
+                status: nil,
+                lastChapterTitle: nil,
+                wordCount: nil
+            )
+            let bookID = item.id
+            let runner = WorkflowRunner()
+            let extraRepo = FailingCoverSaveBookExtraRepository(
+                base: container.bookExtraRepository,
+                coverSaveError: ReaderError.storageFailure("磁盘写入失败")
+            )
+            let viewModel = BookDetailViewModel(
+                item: item,
+                searchBooksUseCase: container.searchBooksUseCase,
+                fetchBookDetailUseCase: FetchBookDetailUseCase(sourceRepository: container.sourceRepository, runner: runner),
+                fetchChapterListUseCase: FetchChapterListUseCase(
+                    sourceRepository: container.sourceRepository,
+                    cacheRepository: container.cacheRepository,
+                    runner: runner
+                ),
+                fetchChapterContentUseCase: container.fetchChapterContentUseCase,
+                saveReadingProgressUseCase: container.saveReadingProgressUseCase,
+                progressRepository: container.progressRepository,
+                bookExtraRepository: extraRepo,
+                removeBookFromBookshelfUseCase: container.removeBookFromBookshelfUseCase,
+                sourceRepository: container.sourceRepository,
+                commitPreparedSourceSwitchUseCase: container.commitPreparedSourceSwitchUseCase
+            )
+            var createdCoverURL: URL?
+            defer {
+                if let createdCoverURL {
+                    try? FileManager.default.removeItem(at: createdCoverURL)
+                }
+            }
+
+            await viewModel.load()
+            XCTAssertNotNil(viewModel.detail)
+            XCTAssertFalse(viewModel.isInBookshelf)
+
+            var addedEventCount = 0
+            // 1. 首次自动入架成功但封面保存失败：保留在架状态，仅触发一次入架事件，明确提示“已加入书架，封面未更新”。
+            let failedFirst = await viewModel.updateCustomCover(validPNG) {
+                addedEventCount += 1
+            }
+            XCTAssertTrue(failedFirst.addedToBookshelf)
+            XCTAssertFalse(failedFirst.didUpdateCover)
+            XCTAssertNotNil(failedFirst.coverError)
+            XCTAssertTrue(failedFirst.userFacingErrorMessage?.contains("已加入书架，封面未更新") == true)
+            XCTAssertEqual(addedEventCount, 1)
+            XCTAssertTrue(viewModel.isInBookshelf)
+            XCTAssertNil(viewModel.bookExtra?.customCover)
+            let persistedProgress = try await container.progressRepository.fetch(bookID: bookID)
+            XCTAssertEqual(persistedProgress?.isInBookshelf, true)
+            let persistedExtraAfterFail = try await container.bookExtraRepository.fetch(bookID: bookID)
+            XCTAssertNil(persistedExtraAfterFail?.customCover)
+
+            // 2. 解除失败注入后重试：已在架，不重复发入架事件，封面成功落盘并更新状态。
+            await extraRepo.setCoverSaveError(nil)
+            let retried = await viewModel.updateCustomCover(validPNG) {
+                addedEventCount += 1
+            }
+            XCTAssertFalse(retried.addedToBookshelf)
+            XCTAssertTrue(retried.didUpdateCover)
+            XCTAssertNil(retried.coverError)
+            XCTAssertEqual(addedEventCount, 1)
+            let savedCover = try XCTUnwrap(viewModel.bookExtra?.customCover)
+            let savedURL = try XCTUnwrap(BookCustomCoverFiles.url(for: savedCover))
+            createdCoverURL = savedURL
+            XCTAssertTrue(FileManager.default.fileExists(atPath: savedURL.path))
+
+            // 3. 已在架且已有自定义封面时再次保存失败：不误提示“已加入书架”，旧封面文件与记录完好保留。
+            await extraRepo.setCoverSaveError(ReaderError.storageFailure("磁盘写入失败"))
+            let failedReplace = await viewModel.updateCustomCover(validPNG) {
+                addedEventCount += 1
+            }
+            XCTAssertFalse(failedReplace.addedToBookshelf)
+            XCTAssertFalse(failedReplace.didUpdateCover)
+            XCTAssertNotNil(failedReplace.coverError)
+            XCTAssertFalse(failedReplace.userFacingErrorMessage?.contains("已加入书架") == true)
+            XCTAssertEqual(addedEventCount, 1)
+            XCTAssertEqual(viewModel.bookExtra?.customCover, savedCover)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: savedURL.path))
+        }
+    }
+
+}
+
+private actor FailingCoverSaveBookExtraRepository: BookExtraRepositoryProtocol {
+    private let base: any BookExtraRepositoryProtocol
+    private var coverSaveError: ReaderError?
+
+    init(base: any BookExtraRepositoryProtocol, coverSaveError: ReaderError? = nil) {
+        self.base = base
+        self.coverSaveError = coverSaveError
+    }
+
+    func setCoverSaveError(_ error: ReaderError?) {
+        coverSaveError = error
+    }
+
+    nonisolated func fetch(bookID: String) async throws -> BookExtraEntry? {
+        try await base.fetch(bookID: bookID)
+    }
+
+    nonisolated func fetchAll() async throws -> [BookExtraEntry] {
+        try await base.fetchAll()
+    }
+
+    nonisolated func save(_ entry: BookExtraEntry) async throws {
+        try await base.save(entry)
+    }
+
+    @discardableResult
+    func update(bookID: String, _ mutation: @Sendable (inout BookExtraEntry) throws -> Void) async throws -> BookExtraEntry {
+        let injectedError = coverSaveError
+        return try await base.update(bookID: bookID) { current in
+            let previousCover = current.customCover
+            try mutation(&current)
+            if let injectedError, current.customCover != previousCover {
+                throw injectedError
+            }
+        }
+    }
+
+    nonisolated func remove(bookID: String) async throws {
+        try await base.remove(bookID: bookID)
+    }
+
+    nonisolated func setGroupID(_ groupID: String?, bookID: String) async throws {
+        try await base.setGroupID(groupID, bookID: bookID)
+    }
+
+    nonisolated func setGroupID(_ groupID: String?, shelfBookIDs: [String]) async throws -> Set<String> {
+        try await base.setGroupID(groupID, shelfBookIDs: shelfBookIDs)
+    }
+
+    nonisolated func clearGroupID(_ groupID: String) async throws {
+        try await base.clearGroupID(groupID)
+    }
+
+    nonisolated func isCustomCoverReferenced(_ fileName: String) async throws -> Bool {
+        try await base.isCustomCoverReferenced(fileName)
+    }
 }
 
 private actor DetailOverrideHTTP: XBSHTTPLoading {

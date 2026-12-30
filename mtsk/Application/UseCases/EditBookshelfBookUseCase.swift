@@ -3,13 +3,14 @@ import Foundation
 struct EditBookshelfBookUseCase {
     let repository: any BookExtraRepositoryProtocol
 
+    @discardableResult
     func execute(
         bookID: String,
         title: String?,
         coverData: Data?,
         removeCustomCover: Bool,
         isPreparedCover: Bool = false
-    ) async throws {
+    ) async throws -> BookExtraEntry {
         let trimmedTitle: String?
         if let title {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -41,8 +42,9 @@ struct EditBookshelfBookUseCase {
         }
         let replacementCover = extra.customCover
         let changesCover = coverData != nil || removeCustomCover
+        let updatedExtra: BookExtraEntry
         do {
-            try await repository.update(bookID: bookID) { current in
+            updatedExtra = try await repository.update(bookID: bookID) { current in
                 if let trimmedTitle {
                     current.customTitle = trimmedTitle
                     guard current.customTitle == trimmedTitle else {
@@ -60,5 +62,6 @@ struct EditBookshelfBookUseCase {
             try? FileManager.default.removeItem(at: oldURL)
         }
         await MainActor.run { BookshelfChangeEvent.post(.bookUpserted(bookID: bookID)) }
+        return updatedExtra
     }
 }

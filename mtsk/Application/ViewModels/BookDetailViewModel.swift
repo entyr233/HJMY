@@ -741,51 +741,100 @@ final class BookDetailViewModel: ObservableObject {
         syncLocalBookSnapshot()
     }
 
+    struct CustomCoverUpdateResult {
+        /// 本次操作刚将书籍自动加入书架（入架持久化成功即为 true，即使后续封面保存失败）。
+        let addedToBookshelf: Bool
+        /// 封面是否已成功保存或清除。
+        let didUpdateCover: Bool
+        /// 封面保存/清除失败时的错误；nil 表示未发生错误。
+        let coverError: Error?
+
+        /// 面向界面的统一错误文案：自动入架成功但换封失败时明确告知“已加入书架，封面未更新”。
+        var userFacingErrorMessage: String? {
+            guard let coverError else { return nil }
+            let detail = coverError.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard addedToBookshelf else {
+                return detail.isEmpty ? "封面更新失败。" : detail
+            }
+            return detail.isEmpty ? "已加入书架，封面未更新。" : "已加入书架，封面未更新：\(detail)"
+        }
+    }
+
     /// 传入 nil 仅清除自定义封面，保留书源或本地文件自带的封面。
-    /// 未加入书架的在线书在应用新封面时先校验图片再自动加入书架，避免坏图污染书架或产生孤立 `book_extra`。
-    /// - Returns: 本次操作是否顺带将书籍加入了书架。
+    /// 未加入书架的在线书在应用新封面时先校验图片再自动加入书架，避免坏图污染书架或产生孤立 `book_extra`；
+    /// 自动入架成功后即使封面写入失败，仍保留在架状态并在入架完成时立刻触发一次 `onBookshelfAdded`。
     @discardableResult
-    func updateCustomCover(_ coverData: Data?) async throws -> Bool {
+    func updateCustomCover(
+        _ coverData: Data?,
+        onBookshelfAdded: (@MainActor () -> Void)? = nil
+    ) async -> CustomCoverUpdateResult {
         if isLocalBook {
-            try await editLocalBook(title: nil, coverData: coverData, removeCustomCover: coverData == nil)
-            return false
+            do {
+                try await editLocalBook(title: nil, coverData: coverData, removeCustomCover: coverData == nil)
+                return CustomCoverUpdateResult(addedToBookshelf: false, didUpdateCover: true, coverError: nil)
+            } catch {
+                return CustomCoverUpdateResult(addedToBookshelf: false, didUpdateCover: false, coverError: error)
+            }
         }
         let expectedBookID = bookID
         var addedToBookshelf = false
         var preparedCoverData = coverData
         var isPreparedCover = false
         if !isInBookshelf {
-            guard let rawCoverData = coverData else { return false }
-            guard detail != nil else {
-                throw LocalBookImportError.invalid("书籍详情还在加载，请稍后再更换封面。")
+            guard let rawCoverData = coverData else {
+                return CustomCoverUpdateResult(addedToBookshelf: false, didUpdateCover: false, coverError: nil)
             }
-            preparedCoverData = try await Task.detached(priority: .utility) {
-                try BookCoverImage.prepare(rawCoverData)
-            }.value
-            guard bookID == expectedBookID else { return false }
+            guard detail != nil else {
+                return CustomCoverUpdateResult(
+                    addedToBookshelf: false,
+                    didUpdateCover: false,
+                    coverError: LocalBookImportError.invalid("书籍详情还在加载，请稍后再更换封面。")
+                )
+            }
+            do {
+                preparedCoverData = try await Task.detached(priority: .utility) {
+                    try BookCoverImage.prepare(rawCoverData)
+                }.value
+            } catch {
+                return CustomCoverUpdateResult(addedToBookshelf: false, didUpdateCover: false, coverError: error)
+            }
+            guard bookID == expectedBookID else {
+                return CustomCoverUpdateResult(addedToBookshelf: false, didUpdateCover: false, coverError: nil)
+            }
             isPreparedCover = true
             if !isInBookshelf {
                 guard await addToBookshelf() else {
-                    throw LocalBookImportError.invalid(errorMessage ?? "请先将书籍加入书架。")
+                    return CustomCoverUpdateResult(
+                        addedToBookshelf: false,
+                        didUpdateCover: false,
+                        coverError: LocalBookImportError.invalid(errorMessage ?? "请先将书籍加入书架。")
+                    )
                 }
-                guard bookID == expectedBookID else { return false }
+                guard bookID == expectedBookID else {
+                    return CustomCoverUpdateResult(addedToBookshelf: false, didUpdateCover: false, coverError: nil)
+                }
                 addedToBookshelf = true
+                onBookshelfAdded?()
             }
         }
-        try await EditBookshelfBookUseCase(repository: bookExtraRepository).execute(
-            bookID: expectedBookID,
-            title: nil,
-            coverData: preparedCoverData,
-            removeCustomCover: coverData == nil,
-            isPreparedCover: isPreparedCover
-        )
-        guard bookID == expectedBookID else { return addedToBookshelf }
-        let updatedExtra = try await bookExtraRepository.fetch(bookID: expectedBookID)
-        guard bookID == expectedBookID else { return addedToBookshelf }
-        // 使 addToBookshelf 通知触发的在途 checkBookshelfStatus 失效，避免旧 extra 回写冲掉刚保存的 customCover。
-        bookshelfStatusRequestID = nil
-        bookExtra = updatedExtra
-        return addedToBookshelf
+        do {
+            let updatedExtra = try await EditBookshelfBookUseCase(repository: bookExtraRepository).execute(
+                bookID: expectedBookID,
+                title: nil,
+                coverData: preparedCoverData,
+                removeCustomCover: coverData == nil,
+                isPreparedCover: isPreparedCover
+            )
+            guard bookID == expectedBookID else {
+                return CustomCoverUpdateResult(addedToBookshelf: addedToBookshelf, didUpdateCover: false, coverError: nil)
+            }
+            // 使 addToBookshelf 通知触发的在途 checkBookshelfStatus 失效，避免旧 extra 回写冲掉刚保存的 customCover。
+            bookshelfStatusRequestID = nil
+            bookExtra = updatedExtra
+            return CustomCoverUpdateResult(addedToBookshelf: addedToBookshelf, didUpdateCover: true, coverError: nil)
+        } catch {
+            return CustomCoverUpdateResult(addedToBookshelf: addedToBookshelf, didUpdateCover: false, coverError: error)
+        }
     }
 
     @discardableResult
