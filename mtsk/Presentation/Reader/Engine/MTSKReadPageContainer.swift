@@ -1568,8 +1568,8 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
     var inlineMediaViewFactory: ReaderInlineMediaViewFactory?
     var annotationProvider: ((MTSKPageViewModel) -> (left: [ReaderTextAnnotationItem], right: [ReaderTextAnnotationItem]))?
 
-    var paragraphLayer: ReaderParagraphLayer? {
-        didSet { if oldValue !== paragraphLayer, isViewLoaded { refreshAnnotations() } }
+    var paragraphLayers: [String: ReaderParagraphLayer] = [:] {
+        didSet { if oldValue != paragraphLayers, isViewLoaded { refreshAnnotations() } }
     }
 
     func refreshAnnotations() {
@@ -1578,9 +1578,9 @@ public final class MTSKReadPageContainer: UIPageViewController, UIPageViewContro
 
     private func applyAnnotations(to vc: MTSKReadPageViewController) {
         let page = vc.pageModel
-        vc.textViewL.setParagraphLayer(paragraphLayer, chapterID: page?.chapterID ?? "", sourceID: page?.sourceID ?? "",
+        vc.textViewL.setParagraphLayer(page.flatMap { paragraphLayers[$0.chapterID] }, chapterID: page?.chapterID ?? "", sourceID: page?.sourceID ?? "",
                                        range: page?.sourceUTF16Range ?? NSRange())
-        vc.textViewR.setParagraphLayer(paragraphLayer, chapterID: page?.chapterID ?? "", sourceID: page?.sourceID ?? "",
+        vc.textViewR.setParagraphLayer(page.flatMap { paragraphLayers[$0.chapterID] }, chapterID: page?.chapterID ?? "", sourceID: page?.sourceID ?? "",
                                        range: page?.secondarySourceUTF16Range ?? NSRange())
         guard let model = page, let provider = annotationProvider else {
             vc.applyAnnotations(left: [], right: [])

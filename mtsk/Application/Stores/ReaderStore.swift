@@ -2034,11 +2034,15 @@ final class ReaderStore: ObservableObject {
         return sourceError ?? "暂无段评"
     }
 
-    func loadChapterReviews() {
-        let chapter = currentChapter
+    /// 连续翻页时可见章与打开阅读器时的当前章不是同一章，面板按可见章取评论；
+    /// 不传下标时沿用当前章（目录跳章等显式导航后的旧路径）。
+    func loadChapterReviews(chapterIndex visibleIndex: Int? = nil) {
+        let chapter = visibleIndex.flatMap { chapters.indices.contains($0) ? chapters[$0] : nil } ?? currentChapter
         let key = chapterReviewCacheKey(for: chapter)
-        inlineParagraphComments = content.map { Self.inlineParagraphComments(in: $0) } ?? []
-        hasInlineParagraphCommentBubbles = content.map { Self.canDisplayInlineParagraphCommentBubbles(in: $0) } ?? false
+        let visibleContent = visibleIndex.flatMap { contentForChapter(at: $0) }
+            ?? (chapter.id == currentChapter.id ? content : nil)
+        inlineParagraphComments = visibleContent.map { Self.inlineParagraphComments(in: $0) } ?? []
+        hasInlineParagraphCommentBubbles = visibleContent.map { Self.canDisplayInlineParagraphCommentBubbles(in: $0) } ?? false
         if chapterReviewsKey == key, !chapterReviews.isEmpty {
             return
         }

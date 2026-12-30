@@ -158,6 +158,17 @@ private struct ReaderVisibleChapterContext: Equatable {
     }
 }
 
+/// 一章的段评计数目标。连续阅读时同时覆盖可见章与相邻章，
+/// 跨章前气泡层就已就绪；key 绑定正文版本与繁简模式，内容变了才重查。
+private struct ReaderParagraphReviewTarget {
+    let entry: ChapterItem
+    let layerChapterID: String
+    let sourceID: String
+    let chapterIndex: Int
+    let text: String
+    let key: String
+}
+
 enum ReaderPageRestoreResolver {
     static func initialPage(
         chapterID: String,
@@ -320,8 +331,17 @@ private struct ReaderScreen: View {
     @State private var sourceToastScopeKey: String?
     @State private var bookReviewContext: XBSCommunityContext?
     @State private var paragraphSource: ReaderParagraphSource?
-    @State private var paragraphLayer: ReaderParagraphLayer?
-    @State private var titleReviews: ReaderParagraphSelection?
+    /// 按章节保存的段评气泡层（键为页面模型的 chapterID）。
+    /// 连续翻页只更新可见章、不更新 currentChapter，单层绑定首章会让后续章节永远没气泡。
+    @State private var paragraphLayers: [String: ReaderParagraphLayer] = [:]
+    /// 每章已成功计数的请求 key，避免窗口刷新时重复请求同一章。
+    /// 失败不写入：预查失败的章节翻入可见后、或点「刷新段评」时要能重试。
+    @State private var paragraphLayerKeys: [String: String] = [:]
+    /// 手动刷新段评时递增，强制计数任务重跑（只重试未成功的章节）。
+    @State private var paragraphRetryNonce = 0
+    /// 气泡层缓存的最近使用顺序（旧 → 新），超出上限的章节淘汰。
+    @State private var paragraphLayerOrder: [String] = []
+    @State private var titleReviewsByChapter: [String: ReaderParagraphSelection] = [:]
     @State private var paragraphSelection: ReaderParagraphSelection?
     @State private var legadoContentSource: LegadoBookSource?
     @State private var isOpeningSourceReviews = false
@@ -996,7 +1016,7 @@ private struct ReaderScreen: View {
                 showsReviewSources = false
                 openReviewsPanel()
             }
-                .id(viewModel.currentChapter.id)
+                .id(visibleChapterID)
                 .preferredColorScheme(readerPreferredColorScheme)
         }
         .sheet(item: $paragraphSelection) { selection in
@@ -1702,7 +1722,7 @@ private struct ReaderScreen: View {
                         mediaHTML: content.cleanContent,
                         contentTitle: ChineseConverter.convert(content.title ?? "", mode: effectiveFanjianMode),
                         onInlineAction: handleReaderInlineAction,
-                        paragraphLayer: paragraphLayer,
+                        paragraphLayers: paragraphLayers,
                         backgroundTheme: readerTheme,
                         viewportInsets: activeWindowSafeAreaInsets,
                         isViewportReady: hasMeasuredViewport,
@@ -2895,7 +2915,9 @@ private struct ReaderScreen: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 ReaderToolbarTextButton(title: "刷新段评", isSelected: false) {
-                    viewModel.loadChapterReviews()
+                    // 章评列表与段评计数是两条链路：计数失败的章节靠递增 nonce 重跑任务重试。
+                    paragraphRetryNonce += 1
+                    viewModel.loadChapterReviews(chapterIndex: visibleChapterIndex)
                 }
                 ReaderSettingsVerticalDivider()
                 ReaderToolbarTextButton(title: "段评来源", isSelected: false) { showsReviewSources = true }
@@ -2944,7 +2966,7 @@ private struct ReaderScreen: View {
                     .padding(.vertical, AppSpacing.compact)
                 } else {
                     VStack(spacing: 6) {
-                        Text(paragraphLayer?.marks.isEmpty == false
+                        Text(paragraphLayers[visibleChapterID]?.marks.isEmpty == false
                              ? String(localized: "请点正文段末的气泡查看段评")
                              : viewModel.chapterReviewsMessage ?? "暂无段评")
                             .appChromeFont(size: 14, weight: .medium)
@@ -2967,7 +2989,8 @@ private struct ReaderScreen: View {
 
     private func inlineCommentRow(_ comment: ReaderInlineMedia.ParagraphComment) -> some View {
         Button {
-            let chapter = viewModel.currentChapter
+            let chapter = viewModel.chapters.indices.contains(visibleChapterIndex)
+                ? viewModel.chapters[visibleChapterIndex] : viewModel.currentChapter
             handleReaderInlineAction(comment.action, sourceID: chapter.sourceID,
                                      chapterURL: chapter.url, chapterTitle: chapter.title)
         } label: {
@@ -5393,39 +5416,141 @@ private struct ReaderScreen: View {
         }
     }
 
+    /// 段评目标：可见章 + 下一可读章。连续翻页不更新 currentChapter，
+    /// 只绑当前章会让后续章节永远不发计数请求，所以目标必须跟可见章走；
+    /// 下一章提前查好，跨章瞬间气泡就在。上一章不预查，靠缓存或翻回去时再查。
+    private var paragraphReviewTargets: [ReaderParagraphReviewTarget] {
+        guard let source = paragraphSource,
+              source.sourceID == viewModel.currentChapter.sourceID else { return [] }
+        let candidates = displayedPageWindowCandidates().filter {
+            $0.bookID == viewModel.bookID && $0.sourceID == source.sourceID
+        }
+        let targetIndexes = Set(ReaderParagraphPrefetchPolicy.targetChapterIndexes(
+            visibleIndex: visibleChapterIndex,
+            currentIndex: viewModel.chapterIndex,
+            candidateIndexes: candidates.map(\.chapterIndex)
+        ))
+        var targets: [ReaderParagraphReviewTarget] = []
+        var seenChapterIDs: Set<String> = []
+        for candidate in candidates where targetIndexes.contains(candidate.chapterIndex) {
+            let layerChapterID = candidate.nativeChapterID ?? candidate.chapter.id
+            guard seenChapterIDs.insert(layerChapterID).inserted else { continue }
+            let text = candidate.nativeDisplayText ?? candidate.displayContent
+            guard !text.isEmpty else { continue }
+            targets.append(ReaderParagraphReviewTarget(
+                entry: candidate.chapter,
+                layerChapterID: layerChapterID,
+                sourceID: candidate.sourceID,
+                chapterIndex: candidate.chapterIndex,
+                text: text,
+                key: "\(viewModel.bookID)|\(source.sourceID)|\(layerChapterID)|\(candidate.contentRevision)|\(effectiveFanjianMode)"
+            ))
+        }
+        // 页面窗口还没收录当前章时（刚打开、繁简转换未就绪）用已渲染正文兜底，
+        // 保持首章段评的旧行为不退化；当前章已在候选里时不兜底，
+        // 避免连续阅读后把打开时的首章又拉回目标。
+        if targets.isEmpty,
+           !candidates.contains(where: { $0.chapter.id == viewModel.currentChapter.id }),
+           readerDisplayKey == readerTextUpdateKey, !readerDisplayText.isEmpty {
+            let entry = viewModel.currentChapter
+            targets.append(ReaderParagraphReviewTarget(
+                entry: entry,
+                layerChapterID: entry.id,
+                sourceID: entry.sourceID,
+                chapterIndex: viewModel.chapterIndex,
+                text: readerDisplayText,
+                key: "\(viewModel.bookID)|\(source.sourceID)|\(entry.id)|\(viewModel.contentRevision)|\(effectiveFanjianMode)"
+            ))
+        }
+        return targets.sorted { $0.chapterIndex < $1.chapterIndex }
+    }
+
     private var paragraphRequestID: String? {
-        guard paragraphSource?.sourceID == viewModel.currentChapter.sourceID,
-              readerDisplayKey == readerTextUpdateKey, !readerDisplayText.isEmpty else { return nil }
-        return readerDisplayKey
+        let targets = paragraphReviewTargets
+        guard !targets.isEmpty else { return nil }
+        return targets.map(\.key).joined(separator: "\n") + "#\(paragraphRetryNonce)"
     }
 
     private func loadParagraphReviews() async {
-        paragraphLayer = nil
-        paragraphSelection = nil
-        titleReviews = nil
-        guard let key = paragraphRequestID, let source = paragraphSource else { return }
-        let entry = viewModel.currentChapter
-        let context = source.context
-        let chapter = ParagraphReviewChapter(
-            url: entry.url, title: entry.title, index: viewModel.chapterIndex,
-            book: viewModel.readerBookReviewMetadata, variables: entry.ruleVariables
-        )
-        let text = readerDisplayText
-        // 计数失败不阻塞正文，过期结果不能覆盖新章节或新书源。
-        guard let counts = try? await context.counts(for: chapter),
-              !Task.isCancelled, key == paragraphRequestID, !counts.isEmpty else { return }
-        let byIndex = Dictionary(counts.map { ($0.index, $0) }, uniquingKeysWith: { _, last in last })
-        if let title = byIndex[-1] {
-            titleReviews = .summary(context: context, chapter: chapter, count: title)
+        guard let source = paragraphSource,
+              source.sourceID == viewModel.currentChapter.sourceID else {
+            paragraphLayers = [:]
+            paragraphLayerKeys = [:]
+            paragraphLayerOrder = []
+            titleReviewsByChapter = [:]
+            paragraphSelection = nil
+            return
         }
-        let marks = await ReaderParagraphMark.resolve(in: text, indexes: Set(byIndex.keys),
-                                                      counts: byIndex.compactMapValues(\.count))
-        guard !Task.isCancelled, key == paragraphRequestID, !marks.isEmpty else { return }
-        let selected = $paragraphSelection
-        paragraphLayer = ReaderParagraphLayer(chapterID: entry.id, sourceID: entry.sourceID, marks: marks) { mark in
-            var target = mark
-            target.data = byIndex[mark.index]?.data
-            selected.wrappedValue = ReaderParagraphSelection(context: context, chapter: chapter, mark: target)
+        let targets = paragraphReviewTargets
+        // 目标暂时为空（正文/转换未就绪）时保留缓存，等窗口就绪后任务会重跑。
+        guard !targets.isEmpty else { return }
+        let targetIDs = Set(targets.map(\.layerChapterID))
+        // 跨书/换源的旧缓存直接清掉，避免气泡串书；同书最近读过的章节保留。
+        let cachePrefix = "\(viewModel.bookID)|\(source.sourceID)|"
+        paragraphLayerKeys = paragraphLayerKeys.filter { $0.value.hasPrefix(cachePrefix) }
+        paragraphLayerOrder = ReaderParagraphPrefetchPolicy.updatedOrder(
+            paragraphLayerOrder.filter { paragraphLayerKeys[$0] != nil || targetIDs.contains($0) },
+            touching: targets.map(\.layerChapterID),
+            keeping: targetIDs
+        )
+        let cachedIDs = Set(paragraphLayerOrder)
+        paragraphLayers = paragraphLayers.filter { cachedIDs.contains($0.key) && $0.value.sourceID == source.sourceID }
+        paragraphLayerKeys = paragraphLayerKeys.filter { cachedIDs.contains($0.key) }
+        titleReviewsByChapter = titleReviewsByChapter.filter { cachedIDs.contains($0.key) }
+        if let selection = paragraphSelection,
+           !targets.contains(where: { $0.entry.url == selection.chapter.url && $0.chapterIndex == selection.chapter.index }) {
+            paragraphSelection = nil
+        }
+        let context = source.context
+        // 可见章优先，下一章随后预查，慢请求不挡眼前这一章的气泡。
+        let orderedTargets = targets.sorted {
+            let left = abs($0.chapterIndex - visibleChapterIndex)
+            let right = abs($1.chapterIndex - visibleChapterIndex)
+            return left == right ? $0.chapterIndex < $1.chapterIndex : left < right
+        }
+        for target in orderedTargets where paragraphLayerKeys[target.layerChapterID] != target.key {
+            // 埋点：复测日志能直接核对每章是否发了计数请求、发的是哪一章。
+            logReaderEvent("[paragraph] load chapterIndex=\(target.chapterIndex) chapterID=\(Self.shortLogID(target.layerChapterID)) visibleIndex=\(visibleChapterIndex) currentIndex=\(viewModel.chapterIndex)")
+            let entry = target.entry
+            let chapter = ParagraphReviewChapter(
+                url: entry.url, title: entry.title, index: target.chapterIndex,
+                book: viewModel.readerBookReviewMetadata, variables: entry.ruleVariables
+            )
+            // 计数失败不阻塞正文，也不记已成功：任务 id 只随目标章集合或手动刷新变化，
+            // 所以失败章翻入可见、或点「刷新段评」时会重试，但不会原地无界重试。
+            // 任务被窗口变化取消时同样不记，新任务会重试这一章。
+            let counts: [ParagraphReviewChapter.Count]
+            do {
+                counts = try await context.counts(for: chapter)
+            } catch {
+                guard !Task.isCancelled else { return }
+                paragraphLayers[target.layerChapterID] = nil
+                titleReviewsByChapter[target.layerChapterID] = nil
+                logReaderEvent("[paragraph] failed chapterIndex=\(target.chapterIndex) error=\(error.localizedDescription)")
+                continue
+            }
+            guard !Task.isCancelled else { return }
+            let byIndex = Dictionary(counts.map { ($0.index, $0) }, uniquingKeysWith: { _, last in last })
+            titleReviewsByChapter[target.layerChapterID] = byIndex[-1].map {
+                .summary(context: context, chapter: chapter, count: $0)
+            }
+            let marks = await ReaderParagraphMark.resolve(in: target.text, indexes: Set(byIndex.keys),
+                                                          counts: byIndex.compactMapValues(\.count))
+            guard !Task.isCancelled else { return }
+            paragraphLayerKeys[target.layerChapterID] = target.key
+            if marks.isEmpty {
+                paragraphLayers[target.layerChapterID] = nil
+            } else {
+                let selected = $paragraphSelection
+                paragraphLayers[target.layerChapterID] = ReaderParagraphLayer(
+                    chapterID: target.layerChapterID, sourceID: target.sourceID, marks: marks
+                ) { mark in
+                    var tapped = mark
+                    tapped.data = byIndex[mark.index]?.data
+                    selected.wrappedValue = ReaderParagraphSelection(context: context, chapter: chapter, mark: tapped)
+                }
+            }
+            logReaderEvent("[paragraph] loaded chapterIndex=\(target.chapterIndex) counts=\(counts.count) marks=\(marks.count)")
         }
     }
 
@@ -6870,7 +6995,8 @@ private struct ReaderScreen: View {
     }
 
     private var currentTitleReviews: ReaderParagraphSelection? {
-        guard let titleReviews, titleReviews.chapter.url == viewModel.currentChapter.url,
+        // 章评跟可见章走：连续翻页后打开段评来源，看到的应是眼前这一章的章评。
+        guard let titleReviews = titleReviewsByChapter[visibleChapterID],
               titleReviews.context.reviewSourceID == paragraphSource?.context.reviewSourceID,
               paragraphRequestID != nil else { return nil }
         return titleReviews
@@ -6878,7 +7004,7 @@ private struct ReaderScreen: View {
 
     private func openReviewsPanel() {
         openPanel(.reviews)
-        viewModel.loadChapterReviews()
+        viewModel.loadChapterReviews(chapterIndex: visibleChapterIndex)
     }
 }
 
