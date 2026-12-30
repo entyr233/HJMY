@@ -139,7 +139,26 @@ struct BookDetailView: View {
     }
 
     private var coverMenu: DetailCoverMenu {
-        DetailCoverMenu(viewModel: viewModel, notice: $bookshelfNotice)
+        DetailCoverMenu(
+            canRestoreOriginal: viewModel.localBook?.customCoverPath != nil || viewModel.bookExtra?.customCover != nil,
+            notice: $bookshelfNotice,
+            onApplyCover: { data in
+                try await applyCustomCover(data)
+            }
+        )
+    }
+
+    /// 四套主题共用的详情页封面交互：轻点打开跨源选封、长按支持相册/文件换封与恢复原封面。
+    private func interactiveDetailCover<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        Button {
+            openCoverPicker()
+        } label: {
+            content().contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("更换封面")
+        .accessibilityIdentifier("detail.changeCover.button")
+        .modifier(coverMenu)
     }
 
     init(
@@ -243,7 +262,7 @@ struct BookDetailView: View {
             }
             #if canImport(UIKit)
             .sheet(item: $sourcePickerMode, onDismiss: flushPendingMatchNotice) { mode in
-                if let detail = viewModel.detail, viewModel.isInBookshelf {
+                if let detail = viewModel.detail, mode == .cover || (isLocalBook && viewModel.isInBookshelf) {
                     SourceCoverPickerSheet(
                         initialTitle: detail.displayTitle,
                         author: detail.author,
@@ -255,8 +274,7 @@ struct BookDetailView: View {
                         initialReplaceCover: viewModel.localBook?.effectiveCoverPath == nil,
                         onMatchLocal: localMatchAction
                     ) { data in
-                        try await viewModel.updateCustomCover(data)
-                        bookshelfNotice = String(localized: "已更新书籍封面")
+                        try await applyCustomCover(data)
                     }
                 }
             }
@@ -624,22 +642,8 @@ struct BookDetailView: View {
         .clipped()
         .accessibilityHidden(true)
 
-        return Group {
-            if viewModel.isInBookshelf {
-                Button {
-                    openCoverPicker()
-                } label: {
-                    image.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("更换封面")
-                .accessibilityIdentifier("detail.changeCover.button")
-                .modifier(coverMenu)
-            } else {
-                image
-            }
-        }
-        .bookCoverAnchor(detailCoverAnchorID)
+        return interactiveDetailCover { image }
+            .bookCoverAnchor(detailCoverAnchorID)
     }
 
     /// 书名区压暗强度：日间封面偏亮，要多补一点；夜间已经有暗色雾。
@@ -766,13 +770,12 @@ struct BookDetailView: View {
         // 书名列与操作按钮行同宽：长书名缩字或换行后，两侧仍留安全边距，不贴屏边。
         let heroHorizontalMargin: CGFloat = 24
         return VStack(spacing: 0) {
-            DengxiaCover(sourceID: detail.sourceID, coverURL: detail.cover, localPath: viewModel.customCoverLocalPath, title: detail.displayTitle,
-                         author: detail.author, width: coverWidth, height: coverHeight, cornerRadius: 7, shadow: false)
-                .modifier(DengxiaLiftedShadow())
-                .bookCoverAnchor(detailCoverAnchorID)
-                .contentShape(Rectangle())
-                .onTapGesture(perform: openCoverPicker)
-                .modifier(coverMenu)
+            interactiveDetailCover {
+                DengxiaCover(sourceID: detail.sourceID, coverURL: detail.cover, localPath: viewModel.customCoverLocalPath, title: detail.displayTitle,
+                             author: detail.author, width: coverWidth, height: coverHeight, cornerRadius: 7, shadow: false)
+                    .modifier(DengxiaLiftedShadow())
+                    .bookCoverAnchor(detailCoverAnchorID)
+            }
             .padding(.top, 70)
             Text(detail.displayTitle)
                 .kerning(2)
@@ -929,19 +932,18 @@ struct BookDetailView: View {
     /// 封面在左；右侧从顶部起依次为：书名、作者、类别，各占一行。
     private func inkHero(detail: BookDetailModel) -> some View {
         HStack(alignment: .top, spacing: 18) {
-            AppBookCoverView(
-                sourceID: detail.sourceID,
-                coverURL: detail.cover,
-                localPath: viewModel.customCoverLocalPath,
-                title: detail.title,
-                sourceType: viewModel.currentSourceType,
-                preset: appearance.heroCoverPreset
-            )
-            .bookCoverAnchor(detailCoverAnchorID)
-            .shadow(color: .black.opacity(appearance.heroCoverShadowOpacity), radius: appearance.heroCoverShadowRadius, x: 0, y: appearance.heroCoverShadowY)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: openCoverPicker)
-            .modifier(coverMenu)
+            interactiveDetailCover {
+                AppBookCoverView(
+                    sourceID: detail.sourceID,
+                    coverURL: detail.cover,
+                    localPath: viewModel.customCoverLocalPath,
+                    title: detail.title,
+                    sourceType: viewModel.currentSourceType,
+                    preset: appearance.heroCoverPreset
+                )
+                .bookCoverAnchor(detailCoverAnchorID)
+                .shadow(color: .black.opacity(appearance.heroCoverShadowOpacity), radius: appearance.heroCoverShadowRadius, x: 0, y: appearance.heroCoverShadowY)
+            }
 
             VStack(alignment: .leading, spacing: 8) {
                 Text(detail.displayTitle)
@@ -1398,18 +1400,17 @@ struct BookDetailView: View {
 
     private func bookSummarySection(detail: BookDetailModel) -> some View {
         HStack(alignment: .top, spacing: 14) {
-            AppBookCoverView(
-                sourceID: detail.sourceID,
-                coverURL: detail.cover,
-                localPath: viewModel.customCoverLocalPath,
-                title: detail.title,
-                sourceType: viewModel.currentSourceType,
-                preset: .detailHeader
-            )
-            .bookCoverAnchor(detailCoverAnchorID)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: openCoverPicker)
-            .modifier(coverMenu)
+            interactiveDetailCover {
+                AppBookCoverView(
+                    sourceID: detail.sourceID,
+                    coverURL: detail.cover,
+                    localPath: viewModel.customCoverLocalPath,
+                    title: detail.title,
+                    sourceType: viewModel.currentSourceType,
+                    preset: .detailHeader
+                )
+                .bookCoverAnchor(detailCoverAnchorID)
+            }
             VStack(alignment: .leading, spacing: 6) {
                 Text(detail.displayTitle)
                     .appFont(size: 18, weight: .semibold)
@@ -1665,9 +1666,31 @@ struct BookDetailView: View {
     }
 
     private func openCoverPicker() {
-        guard viewModel.isInBookshelf else { return }
+        guard viewModel.detail != nil else {
+            bookshelfNotice = String(localized: "书籍详情还在加载，请稍后再更换封面")
+            return
+        }
         cancelInlineEditing()
         sourcePickerMode = .cover
+    }
+
+    private func applyCustomCover(_ data: Data?) async throws {
+        let addedToBookshelf = try await viewModel.updateCustomCover(data)
+        if addedToBookshelf {
+            enqueueBookshelfAddedEventIfNeeded()
+        }
+        if data == nil {
+            bookshelfNotice = String(localized: "已恢复原封面")
+        } else if addedToBookshelf {
+            bookshelfNotice = String(localized: "已加入书架并更新书籍封面")
+        } else {
+            bookshelfNotice = String(localized: "已更新书籍封面")
+        }
+    }
+
+    private func enqueueBookshelfAddedEventIfNeeded() {
+        guard viewModel.isInBookshelf, let source = legadoContentSource else { return }
+        container.legadoAccessActionService.enqueueBookshelfEvent(.addBookShelf, source: source, book: legadoContentBook)
     }
 
     private func openLocalInfoEditor() {
@@ -1719,9 +1742,7 @@ struct BookDetailView: View {
             )
             guard succeeded else { return }
             bookshelfNotice = viewModel.isInBookshelf ? String(localized: "已加入书架") : String(localized: "已移出书架")
-            if viewModel.isInBookshelf, let source = legadoContentSource {
-                container.legadoAccessActionService.enqueueBookshelfEvent(.addBookShelf, source: source, book: legadoContentBook)
-            }
+            enqueueBookshelfAddedEventIfNeeded()
         }
     }
 
@@ -2003,7 +2024,7 @@ struct BookDetailView: View {
             message: message,
             actionTitle: "重试",
             action: {
-                Task { await viewModel.load() }
+                Task { await viewModel.load(suppressCachedRefreshError: false) }
             },
             secondaryActionTitle: viewModel.accessFailure?.kind == .authentication ? "登录后重试" : nil,
             secondaryAction: viewModel.accessFailure?.kind == .authentication ? {
@@ -2101,38 +2122,35 @@ private extension View {
 }
 
 private struct DetailCoverMenu: ViewModifier {
-    let viewModel: BookDetailViewModel
+    let canRestoreOriginal: Bool
     @Binding var notice: String?
+    let onApplyCover: @MainActor (Data?) async throws -> Void
     @State private var pickingPhoto = false
     @State private var importingFile = false
     @State private var busy = false
 
     func body(content: Content) -> some View {
-        if viewModel.isInBookshelf {
-            content
-                .contextMenu {
-                    Button { pickingPhoto = true } label: {
-                        Label("从照片选择", systemImage: "photo")
-                    }
-                    Button { importingFile = true } label: {
-                        Label("从文件选择", systemImage: "folder")
-                    }
-                    Button { save(nil) } label: {
-                        Label("恢复原封面", systemImage: "arrow.uturn.backward")
-                    }
-                    .disabled(viewModel.localBook?.customCoverPath == nil && viewModel.bookExtra?.customCover == nil)
+        content
+            .contextMenu {
+                Button { pickingPhoto = true } label: {
+                    Label("从照片选择", systemImage: "photo")
                 }
-                .disabled(busy)
-                .modifier(BookCoverImporters(pickingPhoto: $pickingPhoto, importingFile: $importingFile,
-                                             busy: $busy) { result in
-                    switch result {
-                    case .success(let data): save(data)
-                    case .failure(let error): notice = error.localizedDescription
-                    }
-                })
-        } else {
-            content
-        }
+                Button { importingFile = true } label: {
+                    Label("从文件选择", systemImage: "folder")
+                }
+                Button { save(nil) } label: {
+                    Label("恢复原封面", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(!canRestoreOriginal)
+            }
+            .disabled(busy)
+            .modifier(BookCoverImporters(pickingPhoto: $pickingPhoto, importingFile: $importingFile,
+                                         busy: $busy) { result in
+                switch result {
+                case .success(let data): save(data)
+                case .failure(let error): notice = error.localizedDescription
+                }
+            })
     }
 
     private func save(_ data: Data?) {
@@ -2141,8 +2159,7 @@ private struct DetailCoverMenu: ViewModifier {
         Task { @MainActor in
             defer { busy = false }
             do {
-                try await viewModel.updateCustomCover(data)
-                notice = data == nil ? String(localized: "已恢复原封面") : String(localized: "已更新书籍封面")
+                try await onApplyCover(data)
             } catch {
                 notice = error.localizedDescription
             }

@@ -234,7 +234,7 @@ struct MeTabView: View {
                 .inkListRowSurface()
             }
 
-            if search.contains(.text) || search.contains(.gestures) || search.contains(.comic)
+            if search.contains(.text) || search.contains(.comic) || search.contains(.gestures)
                 || search.contains(.tts) || search.contains(.dictionary)
                 || search.contains(.history) || search.contains(.stats) {
                 Section("阅读与听书") {
@@ -246,6 +246,14 @@ struct MeTabView: View {
                             destination: .readerSettings
                         )
                     }
+                    if search.contains(.comic) {
+                        settingsRow(
+                            title: String(localized: "漫画阅读"),
+                            systemImage: "rectangle.split.2x1",
+                            detail: search.hint(.comic) ?? ComicBackgroundColor.fromStoredValue(comicBackgroundRaw).title,
+                            destination: .comicReaderSettings
+                        )
+                    }
                     if search.contains(.gestures) {
                         MeRouteRow(
                             usesRootRoute: usesRootRouteNavigation,
@@ -255,14 +263,6 @@ struct MeTabView: View {
                                 SettingsRowLabel(title: String(localized: "阅读交互"), systemImage: "hand.draw", detail: search.hint(.gestures))
                             },
                             destination: { ReaderInteractionSettingsPage() }
-                        )
-                    }
-                    if search.contains(.comic) {
-                        settingsRow(
-                            title: String(localized: "漫画阅读"),
-                            systemImage: "rectangle.split.2x1",
-                            detail: search.hint(.comic) ?? ComicBackgroundColor.fromStoredValue(comicBackgroundRaw).title,
-                            destination: .comicReaderSettings
                         )
                     }
                     if search.contains(.tts) {
@@ -633,7 +633,7 @@ private struct MeDisclosureChevron: View {
     var body: some View {
         Image(systemName: "chevron.forward")
             .font(.caption.weight(.semibold))
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(InkPaper.tertiaryText)
             .accessibilityHidden(true)
     }
 }
@@ -850,7 +850,7 @@ private struct ReaderSettingsPage: View {
         } label: {
             HStack(spacing: 10) {
                 Text(title)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Color.primary)
                 Spacer(minLength: 8)
                 ZStack {
                     option.fallbackBackgroundColor
@@ -868,12 +868,13 @@ private struct ReaderSettingsPage: View {
                 )
                 Text(displayTitle)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
                     .lineLimit(1)
                 MeDisclosureChevron()
             }
             .contentShape(Rectangle())
         }
+        .buttonStyle(AppRowHighlightButtonStyle())
         .accessibilityIdentifier(accessibilityID)
     }
 
@@ -927,18 +928,20 @@ private struct ReaderSettingsPage: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("排版设置")
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(Color.primary)
                             Text(typographyDetailSummary)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.secondary)
                         }
                         Spacer(minLength: 8)
                         Text(activePresetSummary)
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                         MeDisclosureChevron()
                     }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(AppRowHighlightButtonStyle())
                 .accessibilityIdentifier("reader.settings.typographyEditor")
             } header: {
                 Text("字体与排版")
@@ -971,7 +974,7 @@ private struct ReaderSettingsPage: View {
                 } label: {
                     HStack {
                         Text("对话高亮")
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(Color.primary)
                         Spacer(minLength: 8)
                         ReaderDialogueHighlightStatusBadge(
                             settings: appearancePreferences.globalDialogueHighlight,
@@ -980,7 +983,9 @@ private struct ReaderSettingsPage: View {
                         )
                         MeDisclosureChevron()
                     }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(AppRowHighlightButtonStyle())
                 .accessibilityIdentifier("reader.settings.dialogueHighlight")
                 Picker("小说自动预缓存", selection: $prefetchForwardCount) {
                     ForEach(ReaderPrefetchPolicy.forwardCountChoices, id: \.self) { count in
@@ -1066,15 +1071,12 @@ private struct ReaderSettingsPage: View {
                 }
             case .dialogueHighlight:
                 CompatibleNavigationRoot {
-                    ScrollView {
-                        ReaderDialogueHighlightControls(
-                            preferences: appearancePreferences,
-                            bookID: nil,
-                            theme: appearance.readingTheme(for: appearancePreferences, systemScheme: readingSystemColorScheme),
-                            usesFormSurface: true
-                        )
-                        .padding(18)
-                    }
+                    ReaderDialogueHighlightControls(
+                        preferences: appearancePreferences,
+                        bookID: nil,
+                        theme: appearance.readingTheme(for: appearancePreferences, systemScheme: readingSystemColorScheme),
+                        usesFormSurface: true
+                    )
                     .appSettingsSurface()
                     .navigationTitle("对话高亮")
                     .navigationBarTitleDisplayMode(.inline)
@@ -1084,7 +1086,7 @@ private struct ReaderSettingsPage: View {
                         }
                     }
                 }
-                .readerNativeSheetPresentation(.half)
+                .readerNativeSheetPresentation(.large)
             }
         }
         .onReceive(PremiumGate.observedAccess(for: .dialogueHighlight)) { allowsDialogueHighlight = $0 }
@@ -1271,29 +1273,8 @@ private struct BookshelfSettingsPage: View {
     /// 这里不再逐个声明 `@AppStorage` 默认值（两处默认值曾经出现不一致）。
     @StateObject private var settings = ComicReaderSettings()
 
-    private var isScrollMode: Bool {
-        settings.pageTurn.isScroll
-    }
-
     var body: some View {
         Form {
-            Section("四向手势") {
-                ReaderSwipeGestureSettingsSection(
-                    scope: .comic,
-                    style: .formSection,
-                    title: "滑动方向",
-                    availableActions: ComicReaderSettings.onlineSwipeActions,
-                    conflictNotice: { config in
-                        ReaderSwipeGesturePolicy.comicPagingConflictNotice(
-                            configuration: config,
-                            supportedActions: ReaderSwipeGestureConfiguration.comicOnlineSupportedActions,
-                            isScrollMode: isScrollMode
-                        )
-                    }
-                )
-            }
-            .inkListRowSurface()
-
             Section("章节标题样式") {
                 Stepper(value: $settings.chapterFontSize,
                         in: ReaderPageHeaderStyle.fontSizeRange,
@@ -1807,8 +1788,8 @@ struct SettingsSearch {
         .groups: "书架 管理分组 书架分组 分组管理 自定义分组 新建分组 默认书架",
         .plus: "书架 书架加号菜单 导入书籍或书源 扫码导入书源 二维码 从剪贴板导入书源 传书开关",
         .text: "阅读与听书 文本阅读 小说阅读 阅读设置 正文处理 屏幕显示 阅读行为 明暗模式 跟随系统 日间 夜间 日间背景 夜间背景 日间主题 夜间主题 日间壁纸 夜间壁纸 默认壁纸 日夜壁纸 背景图片 纸张 纯色 相册 我的图片 阅读背景 配色 字体管理 自定义背景与 XMS 主题 导入字体 排版设置 排版方案 正文字号 字重 字距 行距 行间距 段距 段间距 首行缩进 边距 对齐 标题 页眉 页脚 页码 进度 精排 经典 对话高亮 高亮引号 包含引号 交替颜色 单色 对话颜色 繁简转换 简繁 小说自动预缓存 预加载 阅读时屏幕常亮 限时常亮 休眠 系统状态栏 时间 信号 电量 电池 状态栏颜色 状态栏文字 页码 自动深色模式 深色模式 阅读时自动隐藏小横条 轻点翻页动画 跟随系统减弱动态效果 宽屏时双栏阅读 iPad",
-        .gestures: "阅读与听书 阅读交互 小说手势 阅读手势 四向滑动手势 上滑 下滑 左滑 右滑 滑动提示 点击区域 点按翻页 九宫格 点击翻页区域 长按正文选字 选字工具栏 复制 划线 笔记 分享 词典 净化 搜索 角色 书签 换源 菜单 手势说明 使用教程",
-        .comic: "阅读与听书 漫画阅读 漫画手势 四向滑动手势 上滑 下滑 左滑 右滑 滑动提示 边读边自动缓存 预加载 漫画背景 章节标题 字号 字重 进度信息 显示章节页进度 显示全书百分比 快速滚动 显示分割线 显示滚动条",
+        .gestures: "阅读与听书 阅读交互 文本阅读 漫画阅读 小说手势 漫画手势 阅读手势 四向手势 四向滑动手势 上滑 下滑 左滑 右滑 滑动提示 点击区域 点按翻页 九宫格 点击翻页区域 长按正文选字 选字工具栏 复制 划线 笔记 分享 词典 净化 搜索 角色 书签 换源 菜单 手势说明 使用教程",
+        .comic: "阅读与听书 漫画阅读 边读边自动缓存 预加载 漫画背景 章节标题 字号 字重 进度信息 显示章节页进度 显示全书百分比 快速滚动 显示分割线 显示滚动条",
         .tts: "阅读与听书 听书设置 听书服务商 朗读 语音包 导入语音包 语音包管理 TTS 系统语音 语速 音色 播放 语音服务商 预取 合成 同角色合并合成 演播导演 角色 分段 隐私 HTTP 语音模型 自定义 AI 小米 MiMo BYOK API Key MiniMax 豆包 OpenAI",
         .dictionary: "阅读与听书 词典规则 字典 查词 导入词典 添加规则",
         .history: "阅读与听书 阅读足迹 阅读历史 阅读记录 最近阅读 浏览记录",

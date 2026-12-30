@@ -3,7 +3,13 @@ import Foundation
 struct EditBookshelfBookUseCase {
     let repository: any BookExtraRepositoryProtocol
 
-    func execute(bookID: String, title: String?, coverData: Data?, removeCustomCover: Bool) async throws {
+    func execute(
+        bookID: String,
+        title: String?,
+        coverData: Data?,
+        removeCustomCover: Bool,
+        isPreparedCover: Bool = false
+    ) async throws {
         let trimmedTitle: String?
         if let title {
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -22,7 +28,9 @@ struct EditBookshelfBookUseCase {
         }
         var createdURL: URL?
         if let coverData {
-            let data = try await Task.detached(priority: .utility) { try BookCoverImage.prepare(coverData) }.value
+            let data = isPreparedCover
+                ? coverData
+                : try await Task.detached(priority: .utility) { try BookCoverImage.prepare(coverData) }.value
             let url = BookCustomCoverFiles.root.appendingPathComponent(UUID().uuidString + ".jpg")
             try FileManager.default.createDirectory(at: BookCustomCoverFiles.root, withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)

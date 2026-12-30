@@ -397,7 +397,7 @@ final class BookDetailViewModel: ObservableObject {
         return .success(items)
     }
 
-    func load() async {
+    func load(suppressCachedRefreshError: Bool = true) async {
         guard !isLocalBook else {
             syncLocalBookSnapshot()
             return
@@ -480,16 +480,22 @@ final class BookDetailViewModel: ObservableObject {
             return
         } catch {
             // 联网失败时保留已经展示的本地快照，不要退回占位详情。
+            let hasCachedDetail = restoredCachedDetail && detail != nil
             if detail == nil { detail = fallbackDetail() }
             await updateCurrentSourceType(sourceID: item.sourceID)
             await checkBookshelfStatus()
             if let detail {
                 prepareChapterListViewModel(for: detail, initialProgress: currentProgress)
             }
-            accessFailure = SourceAccessFailure.from(error)
-            errorMessage = error.localizedDescription
+            let failure = SourceAccessFailure.from(error)
+            accessFailure = failure
+            // 已有本地详情快照展示时，后台刷新遇到非鉴权错误（离线、源站临时 5xx 等）不弹阻断提示，
+            // 避免打断浏览或把旧刷新错误带入换源页；需要重新登录或显式重试时仍照常提示。
+            if !(suppressCachedRefreshError && hasCachedDetail && failure?.kind != .authentication) {
+                errorMessage = error.localizedDescription
+            }
             appLogger?.log(
-                "book detail load failed: bookID=\(bookID) sourceID=\(item.sourceID) error=\(error.localizedDescription)",
+                "book detail load failed: bookID=\(bookID) sourceID=\(item.sourceID) cached=\(hasCachedDetail) error=\(DiagnosticDescription.error(error))",
                 category: .source,
                 level: .error
             )
@@ -501,7 +507,7 @@ final class BookDetailViewModel: ObservableObject {
     func reloadAfterAuthentication() async -> Bool {
         guard !isLocalBook else { return false }
         if !hasLoadedRemoteDetail {
-            await load()
+            await load(suppressCachedRefreshError: false)
             return hasLoadedRemoteDetail && errorMessage == nil
         }
         guard let detail else { return false }
@@ -736,15 +742,50 @@ final class BookDetailViewModel: ObservableObject {
     }
 
     /// 传入 nil 仅清除自定义封面，保留书源或本地文件自带的封面。
-    func updateCustomCover(_ coverData: Data?) async throws {
+    /// 未加入书架的在线书在应用新封面时先校验图片再自动加入书架，避免坏图污染书架或产生孤立 `book_extra`。
+    /// - Returns: 本次操作是否顺带将书籍加入了书架。
+    @discardableResult
+    func updateCustomCover(_ coverData: Data?) async throws -> Bool {
         if isLocalBook {
             try await editLocalBook(title: nil, coverData: coverData, removeCustomCover: coverData == nil)
-            return
+            return false
         }
-        guard isInBookshelf else { throw LocalBookImportError.invalid("请先将书籍加入书架。") }
-        try await EditBookshelfBookUseCase(repository: bookExtraRepository)
-            .execute(bookID: bookID, title: nil, coverData: coverData, removeCustomCover: coverData == nil)
-        bookExtra = try await bookExtraRepository.fetch(bookID: bookID)
+        let expectedBookID = bookID
+        var addedToBookshelf = false
+        var preparedCoverData = coverData
+        var isPreparedCover = false
+        if !isInBookshelf {
+            guard let rawCoverData = coverData else { return false }
+            guard detail != nil else {
+                throw LocalBookImportError.invalid("书籍详情还在加载，请稍后再更换封面。")
+            }
+            preparedCoverData = try await Task.detached(priority: .utility) {
+                try BookCoverImage.prepare(rawCoverData)
+            }.value
+            guard bookID == expectedBookID else { return false }
+            isPreparedCover = true
+            if !isInBookshelf {
+                guard await addToBookshelf() else {
+                    throw LocalBookImportError.invalid(errorMessage ?? "请先将书籍加入书架。")
+                }
+                guard bookID == expectedBookID else { return false }
+                addedToBookshelf = true
+            }
+        }
+        try await EditBookshelfBookUseCase(repository: bookExtraRepository).execute(
+            bookID: expectedBookID,
+            title: nil,
+            coverData: preparedCoverData,
+            removeCustomCover: coverData == nil,
+            isPreparedCover: isPreparedCover
+        )
+        guard bookID == expectedBookID else { return addedToBookshelf }
+        let updatedExtra = try await bookExtraRepository.fetch(bookID: expectedBookID)
+        guard bookID == expectedBookID else { return addedToBookshelf }
+        // 使 addToBookshelf 通知触发的在途 checkBookshelfStatus 失效，避免旧 extra 回写冲掉刚保存的 customCover。
+        bookshelfStatusRequestID = nil
+        bookExtra = updatedExtra
+        return addedToBookshelf
     }
 
     @discardableResult

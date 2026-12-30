@@ -954,7 +954,7 @@ struct RootView: View {
         }
     }
     // 本地阅读器以全屏模态覆盖根视图时，播放页由本地阅读器自己按会话状态呈现；
-    // 这里在本地阅读器打开期间让出 cover，避免两个 fullScreenCover 冲突（深链/实时活动“回到播放页”）。
+    // 这里在本地阅读器打开期间让出 cover，避免两个 fullScreenCover 冲突（深链“回到播放页”）。
     .fullScreenCover(isPresented: readAloudFullPlayerBinding) {
         AudioBookPlayerModalView(sessionStore: readAloudSession)
             .appContainerEnvironment(container)
@@ -1199,9 +1199,6 @@ struct RootView: View {
                 sourceLibraryViewModel: sourceLibraryViewModel,
                 discoverViewModel: discoverViewModel
             )
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            if #available(iOS 16.1, *) { ListeningActivityController.shared.foregrounded() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .bookshelfDidChange)) { notification in
             let event = BookshelfChangeEvent.decode(from: notification)
@@ -2352,12 +2349,6 @@ struct RootView: View {
             widgetOpeningTask?.cancel()
             pendingWidgetLink = link
             openPendingWidgetItem()
-            return
-        }
-        if url.scheme == "mtsk", url.host == "listening", url.pathComponents.count == 2,
-           #available(iOS 16.1, *), let owner = ListeningActivityController.shared.activeOwner(sessionID: url.lastPathComponent) {
-            if owner.kind == .audioBook { audioBookSession.openFullPlayer() }
-            else { readAloudSession.isFullPlayerPresented = true }
             return
         }
         if url.isFileURL {

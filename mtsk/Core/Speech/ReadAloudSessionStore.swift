@@ -1294,7 +1294,6 @@ final class ReadAloudSessionStore: ObservableObject {
                 self.errorMessage = nil
             }
         }
-        updateListeningActivity()
         refreshBackgroundGapSustain()
         if newPhase != oldPhase {
             logDiagnostic(
@@ -3423,22 +3422,10 @@ final class ReadAloudSessionStore: ObservableObject {
 
     /// 锁屏展示章节轴（硬化-3）：标题=书名/章节，时长/位置=章节累计，
     /// 与 App 内进度、±15s、线控 Seek 共用 `chapterTimelineStarts` 同一模型。
-    private func updateListeningActivity(elapsed: TimeInterval? = nil, duration: TimeInterval? = nil) {
-        guard #available(iOS 16.1, *), playbackOwnership === PlaybackOwnership.shared else { return }
-        if phase.isFailed || phase == .idle || phase == .ended {
-            ListeningActivityController.shared.finish(owner: playbackClaim)
-        } else if playbackOwnership.current == playbackClaim {
-            ListeningActivityController.shared.update(owner: playbackClaim, bookID: readAloudBookID ?? bookTitle,
-                title: bookTitle, state: .init(chapter: currentChapterTitle, playing: phase == .playing,
-                    elapsed: elapsed ?? chapterTimePosition, duration: duration ?? chapterTotalDuration, rate: Double(playbackRate)))
-        }
-    }
-
     private func updateNowPlaying() {
         guard playbackOwnership.current == playbackClaim || playbackOwnership.current == nil else { return }
         let elapsed = chapterTimePosition
         let duration = chapterTotalDuration
-        updateListeningActivity(elapsed: elapsed, duration: duration)
         if playbackOwnership.current == playbackClaim {
             loadNowPlayingArtworkIfNeeded()
         }

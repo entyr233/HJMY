@@ -693,7 +693,11 @@ final class ReaderStore: ObservableObject {
     }
 
     var readerActionBookURL: String {
-        currentChapter.bookUrl ?? bookDetailURL ?? ReadingDataHealth.detailURL(from: bookID) ?? chapterListURL ?? ""
+        Self.trimmedNonEmptyString(bookDetailURL)
+            ?? ReadingDataHealth.detailURL(from: bookID)
+            ?? Self.trimmedNonEmptyString(currentChapter.bookUrl)
+            ?? Self.trimmedNonEmptyString(chapterListURL)
+            ?? ""
     }
 
     var readerFilterBookScope: ReaderFilterBookScope? {

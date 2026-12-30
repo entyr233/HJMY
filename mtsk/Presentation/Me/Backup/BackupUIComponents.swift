@@ -27,7 +27,6 @@ struct BackupHubNavigationRow: View {
     let systemImage: String
     let title: String
     var subtitle: String? = nil
-    var trailingText: String? = nil
     var proFeature: PremiumFeature? = nil
     var premiumGate: PremiumGate? = nil
     var showsDisclosureIndicator: Bool = true
@@ -53,11 +52,6 @@ struct BackupHubNavigationRow: View {
                 }
             }
             Spacer(minLength: AppSpacing.small)
-            if let trailingText, !trailingText.isEmpty {
-                Text(trailingText)
-                    .font(.subheadline)
-                    .foregroundStyle(AppPalette.interactiveAccent)
-            }
             if showsDisclosureIndicator {
                 Image(systemName: "chevron.right")
                     .appChromeFont(size: 13, weight: .semibold)

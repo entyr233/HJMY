@@ -132,20 +132,23 @@ private struct ReaderInteractionPalette {
                 cardSurface: InkPaper.cardSurface,
                 hairline: InkPaper.separator
             )
-        case .formSection:
-            let accent = AppPalette.interactiveAccent
-            return Self(
-                accent: accent,
-                toggleTint: AppPalette.controlTint,
-                primary: .primary,
-                secondary: .secondary,
-                tertiary: .secondary.opacity(0.65),
-                tileFill: Color(.secondarySystemFill),
-                tileAccentFill: accent.opacity(0.14),
-                cardSurface: .clear,
-                hairline: InkPaper.separator
-            )
         }
+    }
+}
+
+private struct ReaderSwipeHintToggle: View {
+    @Binding var isOn: Bool
+    let palette: ReaderInteractionPalette
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            Text("滑动时显示提示")
+                .appChromeFont(size: 15, weight: .regular)
+                .foregroundStyle(palette.primary)
+        }
+        .toggleStyle(.switch)
+        .tint(palette.toggleTint)
+        .accessibilityIdentifier("reader.swipeGesture.showHint")
     }
 }
 
@@ -154,7 +157,6 @@ struct ReaderSwipeGestureSettingsSection: View {
     enum PresentationStyle {
         case readerChrome
         case formPage
-        case formSection
     }
 
     let scope: ReaderSwipeGestureStorageScope
@@ -292,19 +294,12 @@ struct ReaderSwipeGestureSettingsSection: View {
             }
 
             if showsHintToggle {
-                Toggle(isOn: $showSwipeHint) {
-                    Text("滑动时显示提示")
-                        .appChromeFont(size: 15, weight: .regular)
-                        .foregroundStyle(palette.primary)
-                }
-                .toggleStyle(.switch)
-                .tint(palette.toggleTint)
-                .padding(.top, 2)
-                .accessibilityIdentifier("reader.swipeGesture.showHint")
+                ReaderSwipeHintToggle(isOn: $showSwipeHint, palette: palette)
+                    .padding(.top, 2)
             }
         }
-        .padding(.horizontal, style == .formSection ? 0 : (style == .formPage ? 16 : AppSpacing.large))
-        .padding(.vertical, style == .formSection ? 4 : (style == .formPage ? 14 : 12))
+        .padding(.horizontal, style == .formPage ? 16 : AppSpacing.large)
+        .padding(.vertical, style == .formPage ? 14 : 12)
         .background(
             Group {
                 if style == .formPage {
@@ -406,6 +401,8 @@ struct ReaderInteractionPanelView: View {
     let onOpenTapZoneEditor: () -> Void
     let onOpenSelectionMenuEditor: () -> Void
     var onShowTutorial: (() -> Void)? = nil
+    var swipeSectionTitle: String = "滑动"
+    var showsSwipeHintToggle: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -468,6 +465,7 @@ struct ReaderInteractionPanelView: View {
                 ReaderSwipeGestureSettingsSection(
                     scope: .reader,
                     style: style == .formPage ? .formPage : .readerChrome,
+                    title: swipeSectionTitle,
                     availableActions: availableActions,
                     conflictNotice: { config in
                         ReaderSwipeGesturePolicy.pagingConflictNotice(
@@ -475,7 +473,8 @@ struct ReaderInteractionPanelView: View {
                             supportedActions: supportedActionSet,
                             turnPageType: turnPageType
                         )
-                    }
+                    },
+                    showsHintToggle: showsSwipeHintToggle
                 )
             }
         }
@@ -619,7 +618,7 @@ struct ReaderInteractionPanelView: View {
     }
 }
 
-/// 「我的 → 阅读设置 → 阅读交互」独立设置页，与阅读器内底部面板共用同一套交互控件。
+/// 「设置 → 阅读交互」独立设置页：统一归组管理文本阅读交互（点击、长按、四向滑动）与漫画阅读四向滑动。
 struct ReaderInteractionSettingsPage: View {
     @State private var showsTapZoneEditor = false
     @State private var showsSelectionMenuEditor = false
@@ -627,26 +626,66 @@ struct ReaderInteractionSettingsPage: View {
     @State private var tutorialStep = 0
 
     @AppStorage(ReaderPreferencesStore.readerTutorialNeverShowKey) private var hidesReaderTutorial = false
+    @AppStorage(ComicReaderSettings.Key.pageTurn) private var storedComicPageTurn = ComicPageTurnMode.scroll.rawValue
+    @AppStorage(ReaderSwipeGestureConfiguration.hintEnabledStorageKey) private var showSwipeHint = true
 
     private static let tutorialSteps: [(title: String, message: String)] = [
         ("轻点左右翻页，中间呼出菜单", "默认轻点屏幕左侧翻上一页、右侧翻下一页，点击中间区域可展开或收起工具栏；工具栏展开时右滑默认退出阅读。"),
-        ("四向滑动可自定义动作", "在「滑动」四格中点选即可绑定退出阅读、切换书签、打开目录等动作，立即生效。"),
+        ("四向滑动可自定义动作", "可在文本阅读与漫画阅读各自的「四向滑动」四格中点选绑定退出阅读、切换书签、打开目录等动作，立即生效。"),
         ("长按正文选字与划线", "开启「长按选字」后，长按正文可划线、写笔记、净化或搜索，工具栏项支持自定义开关与排序。")
     ]
 
+    private var isComicScrollMode: Bool {
+        ComicPageTurnPreference(storedMode: storedComicPageTurn, storedReversed: nil).mode.isScroll
+    }
+
+    private var formPalette: ReaderInteractionPalette {
+        .resolve(.formPage)
+    }
+
     var body: some View {
         ScrollView {
-            ReaderInteractionPanelView(
-                style: .formPage,
-                allowsSourceSwitch: true,
-                allowsBookmark: true,
-                onOpenTapZoneEditor: { showsTapZoneEditor = true },
-                onOpenSelectionMenuEditor: { showsSelectionMenuEditor = true },
-                onShowTutorial: {
-                    tutorialStep = 0
-                    showsTutorialSheet = true
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionGroupHeader(title: "文本阅读", systemImage: "book")
+                    ReaderInteractionPanelView(
+                        style: .formPage,
+                        allowsSourceSwitch: true,
+                        allowsBookmark: true,
+                        onOpenTapZoneEditor: { showsTapZoneEditor = true },
+                        onOpenSelectionMenuEditor: { showsSelectionMenuEditor = true },
+                        onShowTutorial: {
+                            tutorialStep = 0
+                            showsTutorialSheet = true
+                        },
+                        swipeSectionTitle: "四向滑动",
+                        showsSwipeHintToggle: false
+                    )
                 }
-            )
+
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionGroupHeader(title: "漫画阅读", systemImage: "rectangle.split.2x1")
+                    ReaderSwipeGestureSettingsSection(
+                        scope: .comic,
+                        style: .formPage,
+                        title: "四向滑动",
+                        availableActions: ComicReaderSettings.onlineSwipeActions,
+                        conflictNotice: { config in
+                            ReaderSwipeGesturePolicy.comicPagingConflictNotice(
+                                configuration: config,
+                                supportedActions: ReaderSwipeGestureConfiguration.comicOnlineSupportedActions,
+                                isScrollMode: isComicScrollMode
+                            )
+                        },
+                        showsHintToggle: false
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionGroupHeader(title: "通用", systemImage: nil)
+                    sharedSwipeHintCard
+                }
+            }
             .padding(.horizontal, 16)
             .padding(.top, 14)
             .padding(.bottom, 28)
@@ -699,5 +738,38 @@ struct ReaderInteractionSettingsPage: View {
                 }
             }
         }
+    }
+
+    private func sectionGroupHeader(title: String, systemImage: String?) -> some View {
+        HStack(spacing: 6) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(formPalette.secondary)
+                    .accessibilityHidden(true)
+            }
+            Text(title)
+                .appChromeFont(size: 13.5, weight: .semibold)
+                .foregroundStyle(formPalette.secondary)
+        }
+        .padding(.horizontal, 6)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var sharedSwipeHintCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ReaderSwipeHintToggle(isOn: $showSwipeHint, palette: formPalette)
+
+            Text("文本阅读与漫画阅读触发自定义四向滑动时共用此提示开关。")
+                .appChromeFont(size: 12)
+                .foregroundStyle(formPalette.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(formPalette.cardSurface)
+        )
     }
 }
