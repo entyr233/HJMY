@@ -209,6 +209,7 @@ struct XBSKernelService: XBSKernelExecuting {
         }
         let info = queryInfo(alias: normalized.alias, detailURL: inputURL, book: book)
         let detailURL = Self.text(info["detailUrl"])
+        let canonicalBookURL = Self.text(book["bookUrl"]) ?? detailURL ?? inputURL
         let params = XBSParserParams(actionID: .chapterList, queryInfo: info)
         let (output, report) = try await perform(config, source: source, normalized: normalized, params: params, requestURL: inputURL)
         let list = (output.value as? [String: Any])?["list"] as? [Any] ?? []
@@ -243,7 +244,7 @@ struct XBSKernelService: XBSKernelExecuting {
                 url: readerURL.isEmpty ? "\(inputURL)#volume-\(index)" : readerURL,
                 baseUrl: output.finalURL,
                 detailUrl: XBSKernelService.text(item["detailUrl"]),
-                bookUrl: inputURL,
+                bookUrl: canonicalBookURL,
                 index: index,
                 isVolume: readerURL.isEmpty,
                 ruleVariables: variables
@@ -290,15 +291,6 @@ struct XBSKernelService: XBSKernelExecuting {
             } else {
                 raw = Self.comicContent(contentString,
                                         baseURL: output.finalURL ?? inputURL, sourceURL: source.sourceUrl)
-            }
-        } else if source.sourceType == "video", raw.isEmpty {
-            // 视频源的 JSParser 不返回 content，而是把媒体地址放在 url/httpHeaders 键里
-            // （对应原版 VideoReadPlayerCon.lpNetWorkDelegateQueryFinish: 直接消费结果字典的行为）。
-            // 把整个结果字典 JSON 化后交出，ResolveVideoStreamUseCase 再经 XBSMediaContent.video() 解析。
-            if let url = dict["url"] as? String, !url.isEmpty {
-                raw = (JSONSerialization.isValidJSONObject(dict)
-                    ? (try? JSONSerialization.data(withJSONObject: dict)).flatMap { String(data: $0, encoding: .utf8) }
-                    : nil) ?? url
             }
         }
         // 文字源的净化规则与其它链路一致；漫画、有声、视频源的正文是标签或地址，原样交出。

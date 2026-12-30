@@ -6,38 +6,63 @@ struct ReaderDialogueHighlightControls: View {
     }
 
     @ObservedObject var preferences: ReaderPreferencesStore
-    let bookID: String
+    /// 传 nil 时仅编辑全局默认样式（用于「设置 → 文本阅读 → 对话高亮」）。
+    let bookID: String?
     let theme: ReaderThemeOption
+    /// 在系统设置页表单/弹窗内呈现时传 true，改用系统前景色与 `.surface` 分段样式，避免经典浅色主题下发白。
+    var usesFormSurface: Bool = false
     @State private var scope: Scope
 
-    init(preferences: ReaderPreferencesStore, bookID: String, theme: ReaderThemeOption) {
+    init(
+        preferences: ReaderPreferencesStore,
+        bookID: String? = nil,
+        theme: ReaderThemeOption,
+        usesFormSurface: Bool = false
+    ) {
         self.preferences = preferences
         self.bookID = bookID
         self.theme = theme
-        _scope = State(initialValue: preferences.hasDialogueHighlightOverride(for: bookID) ? .book : .global)
+        self.usesFormSurface = usesFormSurface
+        let initial: Scope = if let bookID, preferences.hasDialogueHighlightOverride(for: bookID) {
+            .book
+        } else {
+            .global
+        }
+        _scope = State(initialValue: initial)
     }
 
-    var body: some View {
-        let editingScope = scope
-        let settings = settings(in: editingScope)
-        let hasOverride = preferences.hasDialogueHighlightOverride(for: bookID)
-        let swatches = settings.mode == .solid ? settings.colors.prefix(1) : settings.colors[...]
-        return VStack(spacing: 4) {
-            AppSegmentedControl(
-                options: [
-                    (Scope.global, String(localized: "全局默认", table: "DialogueHighlight")),
-                    (Scope.book, String(localized: "本书", table: "DialogueHighlight"))
-                ],
-                selection: $scope,
-                style: .readerChrome,
-                height: 34,
-                accessibilityIdentifier: "reader.dialogueHighlight.scope"
-            )
+    private var hasBookScope: Bool { bookID != nil }
+    private var accentColor: Color { usesFormSurface ? AppPalette.interactiveAccent : ReaderSettingsStyle.accent }
+    private var controlTint: Color? { usesFormSurface ? AppPalette.controlTint : ReaderSettingsStyle.accent }
+    private var primaryTextColor: Color { usesFormSurface ? .primary : ReadingChromeStyle.onChrome(0.88) }
+    private var secondaryTextColor: Color { usesFormSurface ? .secondary : ReadingChromeStyle.onChrome(0.65) }
+    private var segmentedStyle: AppSegmentedStyle { usesFormSurface ? .surface : .readerChrome }
 
-            if editingScope == .global {
-                scopeHint(Text("未单独设置的书籍使用此设置", tableName: "DialogueHighlight"))
-            } else if !hasOverride {
-                scopeHint(Text("跟随全局"))
+    var body: some View {
+        let editingScope: Scope = hasBookScope ? scope : .global
+        let settings = settings(in: editingScope)
+        let hasOverride = bookID.map { preferences.hasDialogueHighlightOverride(for: $0) } ?? false
+        let swatches = settings.mode == .solid ? settings.colors.prefix(1) : settings.colors[...]
+        return VStack(spacing: 6) {
+            if hasBookScope {
+                AppSegmentedControl(
+                    options: [
+                        (Scope.global, String(localized: "全局默认", table: "DialogueHighlight")),
+                        (Scope.book, String(localized: "本书", table: "DialogueHighlight"))
+                    ],
+                    selection: $scope,
+                    style: segmentedStyle,
+                    height: 34,
+                    accessibilityIdentifier: "reader.dialogueHighlight.scope"
+                )
+
+                if editingScope == .global {
+                    scopeHint(Text("未单独设置的书籍使用此设置", tableName: "DialogueHighlight"))
+                } else if !hasOverride {
+                    scopeHint(Text("跟随全局"))
+                }
+            } else {
+                scopeHint(Text("未单独设置的书籍默认使用此对话高亮样式", tableName: "DialogueHighlight"))
             }
 
             Toggle(isOn: Binding(
@@ -51,11 +76,11 @@ struct ReaderDialogueHighlightControls: View {
                 }
             }
             .toggleStyle(.switch)
-            .tint(ReaderSettingsStyle.accent)
+            .tint(controlTint)
             .padding(.vertical, 6)
             .accessibilityIdentifier("reader.dialogueHighlight.enabled")
 
-            if editingScope == .book && hasOverride {
+            if editingScope == .book, let bookID, hasOverride {
                 Button {
                     preferences.clearDialogueHighlightOverride(for: bookID)
                 } label: {
@@ -72,7 +97,7 @@ struct ReaderDialogueHighlightControls: View {
                     set: { enabled in update(in: editingScope) { $0.includesQuotationMarks = enabled } }
                 ))
                 .toggleStyle(.switch)
-                .tint(ReaderSettingsStyle.accent)
+                .tint(controlTint)
                 .accessibilityIdentifier("reader.dialogueHighlight.includesQuotationMarks")
 
                 AppSegmentedControl(
@@ -86,7 +111,7 @@ struct ReaderDialogueHighlightControls: View {
                         get: { settings.mode },
                         set: { mode in update(in: editingScope) { $0.mode = mode } }
                     ),
-                    style: .readerChrome,
+                    style: segmentedStyle,
                     height: 34,
                     accessibilityIdentifier: "reader.dialogueHighlight.mode"
                 )
@@ -96,6 +121,13 @@ struct ReaderDialogueHighlightControls: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 8)
                     .background(theme.fallbackBackgroundColor, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(
+                                usesFormSurface ? Color.primary.opacity(0.10) : ReadingChromeStyle.onChrome(0.14),
+                                lineWidth: 0.5
+                            )
+                    )
                 ForEach(swatches.indices, id: \.self) { index in
                     colorRow(at: index, settings: settings, scope: editingScope)
                 }
@@ -115,16 +147,21 @@ struct ReaderDialogueHighlightControls: View {
             }
         }
         .appChromeFont(size: 14)
-        .foregroundStyle(ReadingChromeStyle.onChrome(0.88))
+        .foregroundStyle(primaryTextColor)
+        .tint(controlTint)
         .onChangeCompat(of: bookID) { id in
-            scope = preferences.hasDialogueHighlightOverride(for: id) ? .book : .global
+            if let id, preferences.hasDialogueHighlightOverride(for: id) {
+                scope = .book
+            } else {
+                scope = .global
+            }
         }
     }
 
     private func scopeHint(_ text: Text) -> some View {
         text
             .appChromeFont(size: 12)
-            .foregroundStyle(ReadingChromeStyle.onChrome(0.65))
+            .foregroundStyle(secondaryTextColor)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -162,16 +199,19 @@ struct ReaderDialogueHighlightControls: View {
     }
 
     private func settings(in scope: Scope) -> ReaderDialogueHighlightSettings {
-        scope == .global ? preferences.globalDialogueHighlight : preferences.dialogueHighlight(for: bookID)
+        guard scope == .book, let bookID else {
+            return preferences.globalDialogueHighlight
+        }
+        return preferences.dialogueHighlight(for: bookID)
     }
 
     private func update(in scope: Scope, _ edit: (inout ReaderDialogueHighlightSettings) -> Void) {
         var value = settings(in: scope)
         edit(&value)
-        if scope == .global {
-            preferences.setGlobalDialogueHighlight(value)
-        } else {
+        if scope == .book, let bookID {
             preferences.setDialogueHighlight(value, for: bookID)
+        } else {
+            preferences.setGlobalDialogueHighlight(value)
         }
     }
 
@@ -188,5 +228,111 @@ struct ReaderDialogueHighlightControls: View {
                 update(in: scope) { $0.setColor(hex, at: index) }
             }
         )
+    }
+}
+
+/// 在线与本地阅读器共用的独立「对话高亮」底部抽屉内容，保留 Pro 权限检查与上方正文实时预览。
+struct ReaderDialogueHighlightDrawerContent: View {
+    @ObservedObject var preferences: ReaderPreferencesStore
+    let bookID: String
+    let theme: ReaderThemeOption
+    let allowsDialogueHighlight: Bool
+
+    @State private var paywallFeature: PremiumFeature?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Group {
+            if allowsDialogueHighlight {
+                ReaderDialogueHighlightControls(
+                    preferences: preferences,
+                    bookID: bookID,
+                    theme: theme
+                )
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("对话高亮可将小说中引号内的角色对白按单色、逐句换色、混合或渐变着重显示，便于快速辨识对话。")
+                        .appChromeFont(size: 13)
+                        .foregroundStyle(ReadingChromeStyle.onChrome(0.70))
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Button {
+                        Task {
+                            do { try await PremiumGate.current?.requireResolved(.dialogueHighlight) }
+                            catch is CancellationError {}
+                            catch let required as PremiumRequiredError { paywallFeature = required.feature }
+                            catch { errorMessage = error.localizedDescription }
+                        }
+                    } label: {
+                        HStack {
+                            Text("解锁对话高亮")
+                                .appChromeFont(size: 15, weight: .semibold)
+                            Spacer()
+                            PremiumFeatureBadge()
+                        }
+                        .foregroundStyle(ReadingChromeStyle.onChrome(0.92))
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: AppControlMetrics.minimumTouchTarget)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(AppSkinLayout.active.readerSettings.isInk ? InkReader.fill : ReadingChromeStyle.onChrome(0.08))
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("reader.dialogueHighlight.pro")
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .premiumPaywallSheet(feature: $paywallFeature)
+        .alert("对话高亮", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("确定", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+}
+
+/// 紧凑的对话高亮状态与色点摘要，供右上角「更多」列表与设置页行尾复用。
+struct ReaderDialogueHighlightStatusBadge: View {
+    let settings: ReaderDialogueHighlightSettings
+    var isLocked: Bool = false
+    var usesFormSurface: Bool = false
+
+    private var previewHexes: [String] {
+        guard settings.enabled else { return [] }
+        if settings.mode == .solid {
+            return Array(settings.colors.prefix(1))
+        }
+        return Array(settings.colors.prefix(3))
+    }
+
+    var body: some View {
+        if isLocked {
+            PremiumFeatureBadge()
+        } else {
+            HStack(spacing: 5) {
+                if !previewHexes.isEmpty {
+                    HStack(spacing: 3) {
+                        ForEach(Array(previewHexes.enumerated()), id: \.offset) { _, hex in
+                            Circle()
+                                .fill(Color(uiColor: ReaderAppearanceColor.uiColor(hex)))
+                                .frame(width: 8, height: 8)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                }
+                Text(settings.enabled ? "已开启" : "关闭")
+                    .appChromeFont(size: 12.5, weight: .regular)
+                    .foregroundStyle(
+                        settings.enabled
+                            ? (usesFormSurface ? XiangseStyle.accent : InkReader.accent)
+                            : (usesFormSurface ? Color.secondary : InkReader.tertiary)
+                    )
+                    .lineLimit(1)
+            }
+        }
     }
 }

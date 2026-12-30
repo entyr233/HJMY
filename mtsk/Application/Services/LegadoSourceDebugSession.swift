@@ -11,7 +11,7 @@
 //  Debug key semantics:
 //    absolute URL  → 详情页 + 目录 + 正文 链式调试
 //    "xxx::url"    → 发现页 (url 部分) 调试
-//    "++url"       → 仅目录页调试
+//    "++url"       → 目录 + 正文 链式调试
 //    "--url"       → 仅正文页调试
 //    other         → 搜索调试
 //
@@ -51,7 +51,7 @@ enum LegadoSourceDebugSessionError: LocalizedError {
 final class LegadoSourceDebugSession: @unchecked Sendable {
     private let connection: LegadoWebSocketConnectionProtocol
     private let repository: SourceRepositoryProtocol
-    private let runner: SourceActionRunning
+    private let workflow: SourceReadingWorkflow
     private let logger: AppLogger?
 
     private let stateLock = NSLock()
@@ -61,12 +61,12 @@ final class LegadoSourceDebugSession: @unchecked Sendable {
     init(
         connection: LegadoWebSocketConnectionProtocol,
         repository: SourceRepositoryProtocol,
-        runner: SourceActionRunning,
+        workflow: SourceReadingWorkflow,
         logger: AppLogger?
     ) {
         self.connection = connection
         self.repository = repository
-        self.runner = runner
+        self.workflow = workflow
         self.logger = logger
     }
 
@@ -116,32 +116,31 @@ final class LegadoSourceDebugSession: @unchecked Sendable {
         guard let source = storedSource else {
             throw LegadoSourceDebugSessionError.sourceNotFound(tag)
         }
-        let normalized = source.normalized
 
-        stateLock.lock()
-        startTime = Date()
-        stateLock.unlock()
+        stateLock.withLock { startTime = Date() }
 
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if isAbsoluteURL(trimmedKey) {
             send("⇒开始访问详情页:\(trimmedKey)")
-            await debugDetailChain(source: normalized, detailURL: trimmedKey)
-        } else if trimmedKey.contains("::") {
-            let components = trimmedKey.components(separatedBy: "::")
-            let url = components.count > 1 ? components[1] : ""
-            send("⇒开始访问发现页:\(url)")
-            await debugExploreChain(source: normalized, url: url)
+            await debugDetailChain(source: source, detailURL: trimmedKey)
         } else if trimmedKey.hasPrefix("++") {
             let url = String(trimmedKey.dropFirst(2))
             send("⇒开始访问目录页:\(url)")
-            await debugTocChain(source: normalized, tocURL: url)
+            await debugTocChain(source: source, catalog: SourceProbeCatalog(url: url))
         } else if trimmedKey.hasPrefix("--") {
             let url = String(trimmedKey.dropFirst(2))
             send("⇒开始访问正文页:\(url)")
-            await debugContentChain(source: normalized, chapterURL: url)
+            await debugContentChain(source: source, catalog: nil,
+                request: SourceChapterRequest(url: url, next: nil, title: nil, book: [:], variables: [:]))
+        } else if let separator = trimmedKey.range(of: "::") {
+            // 只切一次，保留分类请求中的 IPv6 地址和规则参数。++ / -- 直达命令优先。
+            let title = trimmedKey[..<separator.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            let url = trimmedKey[separator.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+            send("⇒开始访问发现页:\(url)")
+            await debugExploreChain(source: source, title: title, url: url)
         } else {
             send("⇒开始搜索关键字:\(trimmedKey)")
-            await debugSearchChain(source: normalized, keyword: trimmedKey)
+            await debugSearchChain(source: source, keyword: trimmedKey)
         }
     }
 
@@ -168,17 +167,17 @@ final class LegadoSourceDebugSession: @unchecked Sendable {
 
     // MARK: - Debug chains (mirror legado Debug.startDebug)
 
-    private func debugSearchChain(source: NormalizedBookSource, keyword: String) async {
+    private func debugSearchChain(source: StoredSource, keyword: String) async {
         send("︾开始解析搜索页")
         do {
-            let (items, _) = try await runner.runSearch(source: source, keyword: keyword, page: 1)
+            let (items, _) = try await workflow.probeSearch(source: source, keyword: keyword)
             if let first = items.first {
                 send("︽搜索页解析完成")
                 send("◇书籍总数:\(items.count)")
                 let detailURL = first.detailUrl.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !detailURL.isEmpty {
                     send("⇒开始访问详情页:\(detailURL)")
-                    await debugDetailChain(source: source, detailURL: detailURL, book: Self.bookContext(from: first))
+                    await debugDetailChain(source: source, detailURL: detailURL, item: first)
                 } else {
                     send("≡搜索结果为文件链接,跳过详情页", state: 1000)
                 }
@@ -190,25 +189,23 @@ final class LegadoSourceDebugSession: @unchecked Sendable {
         }
     }
 
-    private func debugExploreChain(source: NormalizedBookSource, url: String) async {
+    private func debugExploreChain(source: StoredSource, title: String, url: String) async {
         send("︾开始解析发现页")
         do {
-            let (items, _) = try await runner.runBookWorld(
-                source: source,
-                category: url,
-                filterKey: nil,
-                filterValue: nil,
-                extraFilters: [:],
-                actionOverride: nil,
-                pageIndex: 1
-            )
+            // 各内核按分类键查找动作。遇到同名分类优先按配置的请求匹配，
+            // 仍允许旧客户端直接发送分类键，未匹配的动态条目交给原内核处理。
+            let actions = source.normalized.bookWorld
+            let matches = actions.keys.filter { !url.isEmpty && trimmedNonEmptyString(actions[$0]?.requestInfo) == url }
+            let key = matches.contains(title) ? title : matches.min()
+            let category = key ?? (actions[url] != nil || actions[title] == nil ? url : title)
+            let (items, _) = try await workflow.probeDiscovery(source: source, category: category)
             if let first = items.first {
                 send("︽发现页解析完成")
                 send("◇书籍总数:\(items.count)")
                 let detailURL = first.detailUrl.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !detailURL.isEmpty {
                     send("⇒开始访问详情页:\(detailURL)")
-                    await debugDetailChain(source: source, detailURL: detailURL, book: Self.bookContext(from: first))
+                    await debugDetailChain(source: source, detailURL: detailURL, item: first)
                 } else {
                     send("≡发现页结果缺少详情链接", state: 1000)
                 }
@@ -220,127 +217,51 @@ final class LegadoSourceDebugSession: @unchecked Sendable {
         }
     }
 
-    /// JS 源（mainJs）的函数拿到的是 `book` 对象，各阶段要带着同一本书的字段（Android 的 Debug 在阶段间传同一个
-    /// Book）。声明式书源保持原来每个阶段只给最小字典，调试行为不变。
-    private func carriesBookContext(_ source: NormalizedBookSource) -> Bool {
-        source.legadoSource?.isJsSource == true
-    }
-
-    static func bookContext(from item: SearchBookItem) -> [String: String] {
-        var context: [String: String] = ["name": item.bookName, "bookName": item.bookName]
-        func put(_ key: String, _ value: String?) {
-            if let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { context[key] = value }
-        }
-        put("author", item.author)
-        put("coverUrl", item.cover)
-        put("intro", item.desc)
-        put("kind", item.category)
-        put("wordCount", item.wordCount)
-        put("latestChapterTitle", item.lastChapterTitle)
-        put("infoHtml", item.infoHtml)
-        return context
-    }
-
-    private func debugDetailChain(
-        source: NormalizedBookSource,
-        detailURL: String,
-        book carried: [String: String] = [:]
-    ) async {
+    private func debugDetailChain(source: StoredSource, detailURL: String, item: SearchBookItem? = nil) async {
         send("︾开始解析详情页")
-        var book: [String: String] = carriesBookContext(source) ? carried : [:]
-        book["bookUrl"] = detailURL
-        book["url"] = detailURL
         do {
-            let (detail, _) = try await runner.runBookDetail(source: source, inputURL: detailURL, book: book)
-            let tocURL = detail.chapterListUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let tocURL, !tocURL.isEmpty {
-                send("︽详情页解析完成")
-                if !detail.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    send("◇书名:\(detail.title)")
-                }
-                send("⇒开始访问目录页:\(tocURL)")
-                var next = book
-                if carriesBookContext(source) {
-                    next["name"] = detail.displayTitle
-                    next["bookName"] = detail.displayTitle
-                    next["tocUrl"] = tocURL
-                    for (key, value) in [("author", detail.author), ("coverUrl", detail.cover), ("intro", detail.desc),
-                                         ("kind", detail.category), ("latestChapterTitle", detail.lastChapterTitle),
-                                         ("infoHtml", detail.infoHtml)] {
-                        if let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { next[key] = value }
-                    }
-                }
-                await debugTocChain(source: source, tocURL: tocURL, book: next)
-            } else {
+            let probe = try await workflow.probeDetail(source: source, url: detailURL, item: item)
+            guard !probe.catalog.url.isEmpty else {
                 send("︽详情页解析完成,但缺少目录链接", state: 1000)
+                return
             }
+            send("︽详情页解析完成")
+            if let title = trimmedNonEmptyString(probe.detail.title) { send("◇书名:\(title)") }
+            send("⇒开始访问目录页:\(probe.catalog.url)")
+            await debugTocChain(source: source, catalog: probe.catalog)
         } catch {
             send(error.sourceRuleDiagnosticMessage, state: -1)
         }
     }
 
-    private func debugTocChain(
-        source: NormalizedBookSource,
-        tocURL: String,
-        book carried: [String: String] = [:]
-    ) async {
+    private func debugTocChain(source: StoredSource, catalog: SourceProbeCatalog) async {
         send("︾开始解析目录页")
-        var book: [String: String] = carriesBookContext(source) ? carried : [:]
-        book["tocUrl"] = tocURL
-        book["chapterListUrl"] = tocURL
         do {
-            let (chapters, _) = try await runner.runChapterList(
-                source: source,
-                inputURL: tocURL,
-                book: book,
-                runPreUpdateJs: true
-            )
-            let readable = chapters.filter { !$0.isVolume }
+            let (readable, _) = try await workflow.probeCatalog(source: source, context: catalog)
             send("︽目录页解析完成")
             send("◇章节总数:\(readable.count)")
-            if let first = readable.first {
-                let url = first.url.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !url.isEmpty {
-                    send("⇒开始访问正文页:\(url)")
-                    await debugContentChain(
-                        source: source,
-                        chapterURL: url,
-                        chapterTitle: first.title,
-                        chapterVariables: first.ruleVariables,
-                        book: book
-                    )
-                } else {
-                    send("≡章节缺少链接", state: -1)
-                }
-            } else {
-                send("≡目录为空", state: -1)
+            guard let request = catalog.firstRequest(in: readable) else {
+                send("≡目录为空或章节缺少链接", state: -1)
+                return
             }
+            send("⇒开始访问正文页:\(request.url)")
+            await debugContentChain(source: source, catalog: catalog, request: request)
         } catch {
             send(error.sourceRuleDiagnosticMessage, state: -1)
         }
     }
 
-    private func debugContentChain(
-        source: NormalizedBookSource,
-        chapterURL: String,
-        chapterTitle: String? = nil,
-        chapterVariables: [String: String] = [:],
-        book carried: [String: String] = [:]
-    ) async {
+    private func debugContentChain(source: StoredSource, catalog: SourceProbeCatalog?, request: SourceChapterRequest) async {
         send("︾开始解析正文页")
         do {
-            let (content, _) = try await runner.runChapterContent(
-                source: source,
-                inputURL: chapterURL,
-                maxPageCount: 3,
-                nextChapterURL: nil,
-                chapterTitle: chapterTitle,
-                book: carriesBookContext(source) ? carried : [:],
-                chapterVariables: chapterVariables
-            )
-            let cleanLength = content.cleanContent.trimmingCharacters(in: .whitespacesAndNewlines).count
+            let (response, readable) = try await workflow.probeChapter(source: source, context: catalog, request: request)
+            let cleanLength = response.content.cleanContent.trimmingCharacters(in: .whitespacesAndNewlines).count
             send("︽正文页解析完成")
             send("◇正文长度:\(cleanLength)")
+            guard readable else {
+                send("≡正文为空或不可读", state: -1)
+                return
+            }
             send("≡调试完成", state: 1000)
         } catch {
             send(error.sourceRuleDiagnosticMessage, state: -1)

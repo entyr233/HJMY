@@ -231,7 +231,7 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
     public var themeBackgroundColor: UIColor = .systemBackground {
         didSet {
             guard oldValue != themeBackgroundColor else { return }
-            view.backgroundColor = themeBackgroundColor
+            viewIfLoaded?.backgroundColor = themeBackgroundColor
             tableView.backgroundColor = themeBackgroundColor
         }
     }
@@ -452,6 +452,22 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
             self.precomputedTitleWidth = precomputedTitleWidth
         }
 
+        func updatingIdentity(chapterID: String, chapterIndex: Int, chapterURL: String) -> ChapterSlice {
+            ChapterSlice(
+                chapterIndex: chapterIndex,
+                chapterID: chapterID,
+                chapterTitle: chapterTitle,
+                slices: slices,
+                heights: heights,
+                sourceID: sourceID,
+                chapterURL: chapterURL,
+                titleMediaSource: titleMediaSource,
+                contentRevision: contentRevision,
+                precomputedTitleBlock: precomputedTitleBlock,
+                precomputedTitleWidth: precomputedTitleWidth
+            )
+        }
+
         public static func == (lhs: ChapterSlice, rhs: ChapterSlice) -> Bool {
             guard lhs.chapterIndex == rhs.chapterIndex,
                   lhs.chapterID == rhs.chapterID,
@@ -541,8 +557,11 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         return false
     }
 
+    // UIKit 在无减速的松手回调内仍可能报告 isTracking。此时最后一次位置上报
+    // 必须按停稳处理，否则同一切片内不会再收到新的翻页事件来提交进度。
+    private var reportingSettledPosition = false
     public var isActivelyScrolling: Bool {
-        tableView.isTracking || tableView.isDragging || tableView.isDecelerating
+        !reportingSettledPosition && (tableView.isTracking || tableView.isDragging || tableView.isDecelerating)
     }
 
     private var activeSpeechChapterIndex: Int?
@@ -1187,6 +1206,82 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
         }
     }
 
+    /// 目录补齐仅改变同章 `chapterID / chapterIndex / chapterURL` 时原地更新切片元数据；
+    /// 若章序未变或当前仅单章则无需 `tableView.reloadData()`，多章且章序变化时同步裁剪并保持当前滚动位置。
+    func reconcileCurrentChapterIdentity(
+        from previousIndex: Int,
+        chapterID: String,
+        chapterIndex: Int,
+        chapterURL: String
+    ) {
+        guard let matchIndex = chapters.firstIndex(where: { $0.chapterIndex == previousIndex }) else { return }
+        let reconciled = chapters[matchIndex].updatingIdentity(
+            chapterID: chapterID,
+            chapterIndex: chapterIndex,
+            chapterURL: chapterURL
+        )
+        if currentChapterIndex == previousIndex { currentChapterIndex = chapterIndex }
+        if lastReportedChapterIndex == previousIndex { lastReportedChapterIndex = chapterIndex }
+        if activeSpeechChapterIndex == previousIndex { activeSpeechChapterIndex = chapterIndex }
+        if let pending = pendingClampedRestore, pending.chapterIndex == previousIndex {
+            pendingClampedRestore = PendingClampedRestore(
+                chapterIndex: chapterIndex,
+                desiredOffsetInSection: pending.desiredOffsetInSection,
+                targetTextOffset: pending.targetTextOffset,
+                targetLineOffsetFraction: pending.targetLineOffsetFraction,
+                targetHeaderOffset: pending.targetHeaderOffset
+            )
+        }
+        if let selection = activeSelection, selection.chapterIndex == previousIndex {
+            activeSelection = ScrollSelectionState(
+                chapterIndex: chapterIndex,
+                chapterID: chapterID,
+                chapterURL: chapterURL,
+                chapterTitle: selection.chapterTitle,
+                sourceID: selection.sourceID,
+                sliceIndex: selection.sliceIndex,
+                sliceSourceLocation: selection.sliceSourceLocation,
+                localRange: selection.localRange,
+                editingAnnotation: selection.editingAnnotation,
+                localAnchor: selection.localAnchor
+            )
+        }
+
+        let indexChanged = previousIndex != chapterIndex
+        if !indexChanged || chapters.count == 1 {
+            chapters[matchIndex] = reconciled
+            if indexChanged {
+                desiredChapters = nil
+            } else if var pending = desiredChapters,
+                      let pendingMatch = pending.firstIndex(where: { $0.chapterIndex == previousIndex }) {
+                pending[pendingMatch] = pending[pendingMatch].updatingIdentity(
+                    chapterID: chapterID,
+                    chapterIndex: chapterIndex,
+                    chapterURL: chapterURL
+                )
+                desiredChapters = pending
+            }
+            return
+        }
+
+        let savedOffset = tableView.contentOffset
+        let minY = -tableView.adjustedContentInset.top
+        let oldOffsetBeforeAnchor = sectionVerticalOffset(forChapter: previousIndex, in: chapters)
+        desiredChapters = nil
+        autoReadPath = nil
+        autoReadTailDistance = nil
+        isUpdatingChapters = true
+        UIView.performWithoutAnimation {
+            chapters = [reconciled]
+            tableView.reloadData()
+            let targetY = max(minY, savedOffset.y - oldOffsetBeforeAnchor)
+            if abs(tableView.contentOffset.y - targetY) > 0.001 {
+                tableView.contentOffset = CGPoint(x: savedOffset.x, y: targetY)
+            }
+        }
+        isUpdatingChapters = false
+    }
+
     public func syncChapters(_ updatedChapters: [ChapterSlice], anchorChapterIndex: Int) {
         let sortedUpdated = updatedChapters.sorted { $0.chapterIndex < $1.chapterIndex }
         guard sortedUpdated != chapters else {
@@ -1702,12 +1797,17 @@ public final class MTSKReadScrollContainer: UIViewController, UITableViewDataSou
 
     public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         guard !decelerate else { return }
-        didReportUserNavigation = false
-        flushDeferredChapterSyncIfNeeded()
-        scrollDelegate?.scrollContainerDidEndScrolling(self)
+        finishUserScroll()
     }
 
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        finishUserScroll()
+    }
+
+    private func finishUserScroll() {
+        guard !reportingSettledPosition else { return }
+        reportingSettledPosition = true
+        defer { reportingSettledPosition = false }
         didReportUserNavigation = false
         flushDeferredChapterSyncIfNeeded()
         scrollDelegate?.scrollContainerDidEndScrolling(self)

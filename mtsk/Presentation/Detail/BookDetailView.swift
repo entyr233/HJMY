@@ -100,6 +100,7 @@ struct BookDetailView: View {
     @State private var sourcePickerMode: SourceCoverPickerSheet.Mode?
     @State private var showsLocalInfoEditor = false
     @State private var activeAuthorSearch: AuthorSearchPresentation?
+    @State private var activeDownloadBook: DownloadManagementBook?
     @State private var pendingMatchNotice: String?
     @StateObject private var swipeBackGuard = SwipeBackGuard()
     private let autoPresentSourceSwitch: Bool
@@ -109,10 +110,22 @@ struct BookDetailView: View {
     private let authorSearchFactory: ((String) -> AnyView)?
     private let allowsRootFullScreenBack: Bool
     private let presentsReadersFullScreen: Bool
+    private let pushDownloadBook: ((DownloadManagementBook) -> Void)?
     /// 本地书没有在线阅读器模型：点开始阅读或目录章节时交给书架层打开本地阅读器。
     private let onOpenLocalReader: ((LocalBook, ChapterItem?) -> Void)?
+    /// 从已打开的阅读器里弹出详情页时：点「继续阅读」或章节直接回到原阅读器，避免叠开第二个阅读器。
+    private let onResumeReading: ((ChapterItem?) -> Void)?
 
     private var detailCoverAnchorID: String { "detail:\(viewModel.bookID)" }
+
+    /// 阅读器是否全屏模态呈现：卡片式详情原有通路，或 iOS 16.x path 驱动根栈
+    /// （栈内隐藏链接推阅读器会首帧冻结，见 ReaderPresentationPolicy）。
+    private var readerUsesFullScreenCover: Bool {
+        ReaderPresentationPolicy.usesFullScreenCover(
+            presentsReadersFullScreen: presentsReadersFullScreen,
+            pathDrivenStack: RootNavigationMechanism.usesPathDrivenStack
+        )
+    }
     private var isLocalBook: Bool { viewModel.isLocalBook }
 
     /// 在线书目录繁简跟随全局 `fanjianZi` 设置；本地书目录保持原文。
@@ -136,7 +149,9 @@ struct BookDetailView: View {
         authorSearchFactory: ((String) -> AnyView)? = nil,
         allowsRootFullScreenBack: Bool = false,
         presentsReadersFullScreen: Bool = false,
-        onOpenLocalReader: ((LocalBook, ChapterItem?) -> Void)? = nil
+        pushDownloadBook: ((DownloadManagementBook) -> Void)? = nil,
+        onOpenLocalReader: ((LocalBook, ChapterItem?) -> Void)? = nil,
+        onResumeReading: ((ChapterItem?) -> Void)? = nil
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
         self.autoPresentSourceSwitch = autoPresentSourceSwitch
@@ -144,10 +159,22 @@ struct BookDetailView: View {
         self.authorSearchFactory = authorSearchFactory
         self.allowsRootFullScreenBack = allowsRootFullScreenBack
         self.presentsReadersFullScreen = presentsReadersFullScreen
+        self.pushDownloadBook = pushDownloadBook
         self.onOpenLocalReader = onOpenLocalReader
+        self.onResumeReading = onResumeReading
     }
 
     var body: some View {
+        if pushDownloadBook != nil {
+            presentedContent
+        } else {
+            presentedContent.compatibleNavigationDestination(item: $activeDownloadBook) { book in
+                DownloadManagementBookView(service: container.downloadManagement, book: book)
+            }
+        }
+    }
+
+    private var presentedContent: some View {
         bodyContent
             .ignoresSafeArea(.keyboard, edges: (isLocalBook || editingField != nil) ? .bottom : [])
             .overlay(alignment: .top) {
@@ -408,7 +435,7 @@ struct BookDetailView: View {
             mediaCatalog { chapter in
                 beginReading(at: chapter) { mediaCatalogReader = $0 }
             }
-            .compatibleReaderDestination(item: $mediaCatalogReader, usesFullScreenCover: presentsReadersFullScreen) { presentation in
+            .compatibleReaderDestination(item: $mediaCatalogReader, usesFullScreenCover: readerUsesFullScreenCover) { presentation in
                 fullScreenReaderIfNeeded(
                     readerDestination(presentation) {
                         mediaCatalogReader = nil
@@ -417,7 +444,7 @@ struct BookDetailView: View {
             }
             .appZoomDestination(id: source, in: catalogTransitionNamespace)
         }
-        .compatibleReaderDestination(item: $activeReader, usesFullScreenCover: presentsReadersFullScreen) { presentation in
+        .compatibleReaderDestination(item: $activeReader, usesFullScreenCover: readerUsesFullScreenCover) { presentation in
             fullScreenReaderIfNeeded(readerDestination(presentation) { activeReader = nil })
         }
         .compatibleNavigationDestination(item: $sourceSwitchPresentation) { _ in
@@ -833,6 +860,21 @@ struct BookDetailView: View {
                 }
                 .accessibilityIdentifier("detail.local.matchInfo")
             } else {
+                if let detail = viewModel.detail, let book = downloadBook(for: detail) {
+                    Button {
+                        container.downloadManagement.register(
+                            book, detail: detail, chapters: viewModel.chapterListViewModel?.chapters ?? []
+                        )
+                        if let pushDownloadBook {
+                            pushDownloadBook(book)
+                        } else {
+                            activeDownloadBook = book
+                        }
+                    } label: {
+                        Label("下载管理", systemImage: "arrow.down.circle")
+                    }
+                    .accessibilityIdentifier("detail.downloadManagement.menuItem")
+                }
                 Section("书源阅读模式") {
                     ForEach(BookReadingModeOverride.allCases) { mode in
                         Toggle(isOn: .radio(isOn: viewModel.readingModeOverride == mode) {
@@ -868,6 +910,20 @@ struct BookDetailView: View {
         }
         .accessibilityLabel("更多")
         .accessibilityIdentifier("detail.more.menu")
+    }
+
+    private func downloadBook(for detail: BookDetailModel) -> DownloadManagementBook? {
+        let detailURL = detail.url ?? viewModel.item.detailUrl
+        guard !autoPresentSourceSwitch, !detailURL.isEmpty,
+              URLComponents(string: detailURL)?.fragment?.hasPrefix("bookWorld-") != true,
+              viewModel.supportsTextReader || viewModel.supportsComicReader else { return nil }
+        return DownloadManagementBook(
+            sourceID: detail.sourceID,
+            detailURL: detailURL,
+            title: detail.displayTitle,
+            bookID: viewModel.bookID,
+            kind: viewModel.supportsComicReader ? .comic : .novel
+        )
     }
 
     /// 封面在左；右侧从顶部起依次为：书名、作者、类别，各占一行。
@@ -1176,7 +1232,7 @@ struct BookDetailView: View {
 
     @ViewBuilder
     private func fullScreenReaderIfNeeded<Content: View>(_ content: Content) -> some View {
-        if presentsReadersFullScreen {
+        if readerUsesFullScreenCover {
             CompatibleNavigationRoot { content }
         } else {
             content
@@ -1816,6 +1872,10 @@ struct BookDetailView: View {
 
     private func beginReading(at chapter: ChapterItem?, assignReader: @escaping (ActiveReader) -> Void) {
         cancelInlineEditing()
+        if let onResumeReading {
+            onResumeReading(chapter)
+            return
+        }
         if let localBook = viewModel.localBook {
             onOpenLocalReader?(localBook, chapter)
             return
@@ -1893,8 +1953,15 @@ struct BookDetailView: View {
                                 "reader seed \(viewModel.lastSeedDiagnostic ?? "nil")",
                                 category: "reader"
                             )
+                            container.logger.log(
+                                "reader present mode=\(readerUsesFullScreenCover ? "fullScreenCover" : "push") chapters=\(readerVM.chapters.count)",
+                                category: "reader"
+                            )
                             let anchorID = detailCoverAnchorID
-                            let animated = BookOpenAnimator.shared.open(bookID: anchorID) {
+                            let animated = BookOpenAnimator.shared.open(
+                                bookID: anchorID,
+                                appearanceBookID: ReaderBookAppearanceScope.onlineBookID(readerVM.bookID)
+                            ) {
                                 var transaction = Transaction()
                                 transaction.disablesAnimations = true
                                 withTransaction(transaction) { assignReader(.text(readerVM)) }

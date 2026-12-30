@@ -3,7 +3,7 @@ import Foundation
 /// 排序权重：预测与价值分离，改权重即可调推荐性格，无需改引擎逻辑。
 /// 默认值沿用历史权重（题材 3.0 / 作者 1.4 / 媒介 0.9），新增项量级刻意压在口味信号之下，
 /// 负反馈则显著大于对应正信号（借鉴负反馈权重碾压正反馈的策略）。
-struct BookRankingWeights: Equatable {
+struct BookRankingWeights: Equatable, Sendable {
     var genre: Double = 3.0
     var author: Double = 1.4
     var media: Double = 0.9
@@ -37,6 +37,9 @@ enum BookRankingEngine {
     /// - Parameter runtimeKinds: 运行期按书记录的类型（BookRuntimeKindStore），key 为 `SearchBookItem.id`，
     ///   value 为 comic / audio / video 等；用于修正聚合源里漫画、听书条目 sourceType 仍是 text 的情况。
     /// - Parameter feedback: 曝光 / 负反馈 / 书源评分快照；未授权个性化时传 `.empty`。
+    /// 取消语义：分段检查 Task.isCancelled（去重/打分/打散各阶段），
+    /// 取消后及时停 CPU 并返回 []；调用方（后台发布）以取消标记 +
+    /// 发布代次丢弃结果，未取消时结果语义与旧实现完全一致。
     static func rank(
         candidates: [SearchBookItem],
         profile: UserTasteProfile?,
@@ -50,15 +53,29 @@ enum BookRankingEngine {
         weights: BookRankingWeights = .default,
         lanes: [String: RecommendationLane] = [:],
         quota: RecommendationMixQuota = .default,
+        /// explore 榜单召回命中的书（feedbackKey 集合）：计入热门通道配额，
+        /// 理由标注榜单来源；跨源去重后按书名+作者仍可命中。
+        rankingKeys: Set<String> = [],
         now: Date = Date()
     ) -> [RecommendedBook] {
+        guard !Task.isCancelled else { return [] }
         let personalized = profile.map { !$0.isEmpty } ?? false
         let maxGenre = max(1.0, profile?.genreWeights.values.max() ?? 1.0)
         let maxAuthor = max(1.0, profile?.authorWeights.values.max() ?? 1.0)
         let maxMedia = max(1.0, profile?.mediaWeights.values.max() ?? 1.0)
         let topTitle = profile?.representativeTitles.first
 
-        let scored: [RecommendedBook] = deduplicated(candidates)
+        // 筛选前置（语义不变）：已读/画像排除与按书名「不感兴趣」只依赖归一化
+        // 书名，同书跨源全组一致，可在去重合并前整组剔除，省掉合并开销。
+        // 媒体与按 id 的不感兴趣不能前置到去重之前：同书多源媒介可不同，
+        // 现行语义以去重胜者（合并补齐分类/简介后）的媒介与 id 为准，
+        // 先按单条过滤会改变入选集合；故这两项紧跟去重、在题材匹配与
+        // 打分之前生效（见下两道 filter），无关候选不进打分/打散/配额。
+        let prefiltered = prefilteredCandidates(
+            candidates, excludedTitles: excludedTitles, dismissedIDs: dismissedIDs
+        )
+        guard !Task.isCancelled else { return [] }
+        let eligible = deduplicated(prefiltered)
             .map { (item: $0, kind: RecommendationMediaResolver.kind(for: $0, runtimeType: runtimeKinds[$0.id])) }
             .filter { mediaFilter.matches($0.kind) }
             .filter { entry in
@@ -69,74 +86,126 @@ enum BookRankingEngine {
                 if dismissedIDs.contains(title) { return false }
                 return true
             }
-            .map { entry in
-                let item = entry.item
-                let kind = entry.kind
-                let genreMatches = BookRecommendationGenre.match(category: item.category, description: item.desc)
-                let genre = genreMatches.first?.name
-                var score = 0.0
-                var reason = String(localized: "来自全源热门榜单")
+        guard !Task.isCancelled else { return [] }
+        // 打分是主成本（逐条题材匹配）：显式循环每 128 条查一次取消，
+        // 新发布取代旧计算时旧任务及时停，不再整池算完才被丢弃。
+        var scoredUnsorted: [RecommendedBook] = []
+        scoredUnsorted.reserveCapacity(eligible.count)
+        for (index, entry) in eligible.enumerated() {
+            if index % 128 == 0, Task.isCancelled { return [] }
+            let item = entry.item
+            let kind = entry.kind
+            let genreMatches = BookRecommendationGenre.match(category: item.category, description: item.desc)
+            let genre = genreMatches.first?.name
+            var score = 0.0
+            var reason = String(localized: "来自全源热门榜单")
+            var hasPersonalizedReason = false
 
-                if personalized, let profile {
-                    var genreHit = 0.0
-                    var authorHit = 0.0
-                    // 多标签：各题材按置信度加权求和，封顶为单题材满分，避免标签堆叠刷分。
-                    var weightedGenre = 0.0
-                    for match in genreMatches {
-                        if let weight = profile.genreWeights[match.name] {
-                            weightedGenre += match.confidence * (weight / maxGenre)
-                        }
+            if personalized, let profile {
+                var genreHit = 0.0
+                var authorHit = 0.0
+                // 多标签：各题材按置信度加权求和，封顶为单题材满分，避免标签堆叠刷分。
+                var weightedGenre = 0.0
+                for match in genreMatches {
+                    if let weight = profile.genreWeights[match.name] {
+                        weightedGenre += match.confidence * (weight / maxGenre)
                     }
-                    genreHit = min(1.0, weightedGenre)
-                    score += genreHit * weights.genre
-                    if let author = item.author, let weight = profile.authorWeights[author] {
-                        authorHit = weight / maxAuthor
-                        score += authorHit * weights.author
-                    }
-                    if let mediaKey = mediaKey(for: kind), let weight = profile.mediaWeights[mediaKey] {
-                        score += (weight / maxMedia) * weights.media
-                    }
-                    if genreHit > 0.15, let topTitle, let genre {
-                        reason = String(localized: "与你常读的《\(topTitle)》同题材 · \(genre)")
-                    } else if authorHit > 0.15, let topTitle {
-                        reason = String(localized: "你读过《\(topTitle)》作者的作品")
-                    } else if let genre {
-                        reason = String(localized: "探索新题材 · \(genre)")
-                    }
+                }
+                genreHit = min(1.0, weightedGenre)
+                score += genreHit * weights.genre
+                if let author = item.author, let weight = profile.authorWeights[author] {
+                    authorHit = weight / maxAuthor
+                    score += authorHit * weights.author
+                }
+                if let mediaKey = mediaKey(for: kind), let weight = profile.mediaWeights[mediaKey] {
+                    score += (weight / maxMedia) * weights.media
+                }
+                if genreHit > 0.15, let topTitle, let genre {
+                    reason = String(localized: "与你常读的《\(topTitle)》同题材 · \(genre)")
+                    hasPersonalizedReason = true
+                } else if authorHit > 0.15, let topTitle {
+                    reason = String(localized: "你读过《\(topTitle)》作者的作品")
+                    hasPersonalizedReason = true
                 } else if let genre {
-                    reason = String(localized: "热门 · \(genre)")
+                    reason = String(localized: "探索新题材 · \(genre)")
                 }
-
-                // 热度与来源数提供稳定基线；探索扰动让「换一批」有可见变化，但不压过口味信号。
-                score += log1p(Double(max(0, item.weight))) * weights.heat
-                score += log1p(Double(max(1, item.originCount))) * weights.originCount
-                score += stableJitter(item.id, seed: seed) * (personalized ? weights.jitterPersonalized : weights.jitterPlain)
-                // 质量与新鲜度：完整元数据、正常连载 / 完结、字数适中的书优先，低质聚合条目自然沉底。
-                score += qualityScore(item) * weights.quality
-                score += freshnessScore(item) * weights.freshness
-                if let sourceScore = feedback.sourceScores[item.sourceID] {
-                    score += Double(max(-5, min(5, sourceScore))) * weights.sourceScore
-                }
-                // 曝光衰减与负反馈疲劳：只在授权个性化后有数据，未授权时 feedback 为空、恒为 0。
-                score -= exposurePenalty(item, feedback: feedback, weights: weights, now: now)
-                score -= negativePenalty(item, genre: genre, feedback: feedback, weights: weights, now: now)
-
-                if item.originCount > 1 {
-                    reason += String(localized: " · \(item.originCount) 个书源可读")
-                }
-                return RecommendedBook(item: item, score: score, reason: reason, genre: genre, mediaKind: kind)
+            } else if let genre {
+                reason = String(localized: "热门 · \(genre)")
             }
-            .sorted { $0.score > $1.score }
+            // 榜单召回来源标注：只替换通用热门理由，个性化理由（同题材/同作者）优先保留。
+            if rankingKeys.contains(feedbackKey(for: item)), !hasPersonalizedReason {
+                reason = genre.map { String(localized: "书源榜单 · \($0)") }
+                    ?? String(localized: "书源榜单")
+            }
+
+            // 热度与来源数提供稳定基线；探索扰动让「换一批」有可见变化，但不压过口味信号。
+            score += log1p(Double(max(0, item.weight))) * weights.heat
+            score += log1p(Double(max(1, item.originCount))) * weights.originCount
+            score += stableJitter(item.id, seed: seed) * (personalized ? weights.jitterPersonalized : weights.jitterPlain)
+            // 质量与新鲜度：完整元数据、正常连载 / 完结、字数适中的书优先，低质聚合条目自然沉底。
+            score += qualityScore(item) * weights.quality
+            score += freshnessScore(item) * weights.freshness
+            if let sourceScore = feedback.sourceScores[item.sourceID] {
+                score += Double(max(-5, min(5, sourceScore))) * weights.sourceScore
+            }
+            // 曝光衰减与负反馈疲劳：只在授权个性化后有数据，未授权时 feedback 为空、恒为 0。
+            score -= exposurePenalty(item, feedback: feedback, weights: weights, now: now)
+            score -= negativePenalty(item, genre: genre, feedback: feedback, weights: weights, now: now)
+
+            if item.originCount > 1 {
+                reason += String(localized: " · \(item.originCount) 个书源可读")
+            }
+            scoredUnsorted.append(
+                RecommendedBook(item: item, score: score, reason: reason, genre: genre, mediaKind: kind)
+            )
+        }
+        guard !Task.isCancelled else { return [] }
+        let scored = scoredUnsorted.sorted { $0.score > $1.score }
 
         let diversified = applyDiversityDecay(scored, weights: weights)
+        guard !Task.isCancelled else { return [] }
+
+        // 候选池封顶再打散：selectScattered 每选一本都要扫一遍 pending，
+        // 池子随书源数涨到数千时是 O(limit × 池) 的主线程开销；
+        // 只保留头部数倍于展示量的候选（配额时另保每通道头部，探索位不被挤掉）。
+        let capped = cappedPool(diversified, limit: limit, lanes: lanes)
 
         // 配额混排：有通道信息时先取较大池再按 50/30/20 配额选入并交错，
         // 探索位理由标注「换个口味」；无通道信息时保持原排序语义。
+        let result: [RecommendedBook]
         if !lanes.isEmpty {
-            let pool = selectScattered(diversified, limit: min(diversified.count, limit * 2))
-            return applyQuotaMix(pool, lanes: lanes, quota: quota, limit: limit)
+            let pool = selectScattered(capped, limit: min(capped.count, limit * 2))
+            guard !Task.isCancelled else { return [] }
+            result = applyQuotaMix(pool, lanes: lanes, quota: quota, limit: limit)
+        } else {
+            result = selectScattered(capped, limit: limit)
         }
-        return selectScattered(diversified, limit: limit)
+        return Task.isCancelled ? [] : result
+    }
+
+    /// 打散前的候选池封顶：头部 `limit × 8` 本足够打散与补位；
+    /// 有通道信息时再并入每通道头部 `limit` 本，保证配额探索位不被高分通道挤出池外。
+    /// 保持原排序顺序（按 diversified 下标归并），不改变相对名次语义。
+    static func cappedPool(
+        _ diversified: [RecommendedBook],
+        limit: Int,
+        lanes: [String: RecommendationLane]
+    ) -> [RecommendedBook] {
+        let headCount = max(limit, limit * 8)
+        guard diversified.count > headCount else { return diversified }
+        var keep = Set(diversified.prefix(headCount).map(\.item.id))
+        if !lanes.isEmpty {
+            var perLane: [RecommendationLane: Int] = [:]
+            for entry in diversified {
+                let lane = lanes[entry.item.id] ?? .popular
+                let taken = perLane[lane] ?? 0
+                if taken < limit {
+                    keep.insert(entry.item.id)
+                    perLane[lane] = taken + 1
+                }
+            }
+        }
+        return diversified.filter { keep.contains($0.item.id) }
     }
 
     /// 多样性打散：同一题材连续不超过 2 本，避免整页被单一题材刷屏；同时保证不重复、不丢候选。
@@ -155,6 +224,8 @@ enum BookRankingEngine {
         var lastGenre = ""
         var streak = 0
         while result.count < limit, !pending.isEmpty {
+            // 取消检查点：返回已选部分，rank 阶段检查会统一转 []。
+            if Task.isCancelled { return result }
             let slots = min(limit - result.count, pending.count)
             var remaining: [String: Int] = [:]
             for candidate in pending { remaining[candidate.genre ?? "", default: 0] += 1 }
@@ -342,13 +413,30 @@ enum BookRankingEngine {
         normalized(item.bookName) + "\u{1F}" + normalized(item.author ?? "")
     }
 
+    /// 去重前的安全前置过滤：只剔除「归一化书名命中排除集或不感兴趣集」的条目。
+    /// 同书跨源书名归一化一致，整组同进同退，与去重后按书名过滤结果等价；
+    /// 无排除集时原样返回，不多扫一遍。internal 供等价性单测直接构造。
+    static func prefilteredCandidates(
+        _ candidates: [SearchBookItem],
+        excludedTitles: Set<String>,
+        dismissedIDs: Set<String>
+    ) -> [SearchBookItem] {
+        guard !excludedTitles.isEmpty || !dismissedIDs.isEmpty else { return candidates }
+        return candidates.filter { item in
+            let title = normalized(item.bookName)
+            return !excludedTitles.contains(title) && !dismissedIDs.contains(title)
+        }
+    }
+
     // MARK: - 同书跨源去重
 
     /// 同名同作者只保留一条：优先元数据完整、书源权重高者，合并 origins 与缺失字段。
     private static func deduplicated(_ candidates: [SearchBookItem]) -> [SearchBookItem] {
         var best: [String: SearchBookItem] = [:]
         var order: [String] = []
-        for item in candidates {
+        for (index, item) in candidates.enumerated() {
+            // 取消检查点：返回空由 rank 的阶段检查统一转 []。
+            if index % 256 == 0, Task.isCancelled { return [] }
             let key = feedbackKey(for: item)
             guard let existing = best[key] else {
                 best[key] = item
@@ -391,7 +479,9 @@ enum BookRankingEngine {
             status: fill(item.status, other.status),
             lastChapterTitle: fill(item.lastChapterTitle, other.lastChapterTitle),
             wordCount: fill(item.wordCount, other.wordCount),
-            origins: Array(Set(item.origins + other.origins)).sorted(),
+            // origins 只用于 originCount 热度信号；同书被上千源命中时无界合并
+            // 会让每次去重都做大集合排序，封顶后热度量级不变。
+            origins: Array(Set(item.origins + other.origins).prefix(64)).sorted(),
             infoHtml: item.infoHtml
         )
     }

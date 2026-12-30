@@ -47,20 +47,22 @@ enum BookRecommendationPreference {
         profileVersion += 1
         BookTasteProfileStore.clear()
         RecommendationFeedbackStore.clear()
+        // feed 快照含个性化理由，一键清除时同步删除，不让旧 feed 复活。
+        RecommendationFeedSnapshotStore.clear()
     }
 }
 
 // MARK: - 推荐反馈（曝光 / 点击 / 负反馈，全部端侧）
 
 /// 单本书的曝光记录：键为归一化书名 + 作者，跨书源同一本书共享一条。
-struct RecommendationExposure: Codable, Equatable {
+struct RecommendationExposure: Codable, Equatable, Sendable {
     var count: Int = 0
     var lastExposedAt: Date = Date()
     var clicked: Bool = false
 }
 
 /// 排序引擎消费的反馈快照：曝光衰减、作者 / 题材级负权重（反馈疲劳）、书源评分。
-struct RecommendationFeedback: Equatable {
+struct RecommendationFeedback: Equatable, Sendable {
     var exposures: [String: RecommendationExposure] = [:]
     /// 作者 → 最近一次「不感兴趣」时间，30 天内降权并随时间衰减。
     var negativeAuthors: [String: Date] = [:]
@@ -148,7 +150,7 @@ enum RecommendationFeedbackStore {
 // MARK: - 端侧用户画像
 
 /// 用户口味画像：只保存聚合后的题材 / 作者 / 媒介权重与代表性书名，不保存阅读正文或逐条轨迹。
-struct UserTasteProfile: Codable, Equatable {
+struct UserTasteProfile: Codable, Equatable, Sendable {
     var genreWeights: [String: Double] = [:]
     var authorWeights: [String: Double] = [:]
     var mediaWeights: [String: Double] = [:]
@@ -158,6 +160,9 @@ struct UserTasteProfile: Codable, Equatable {
     var recentBookTitles: [String] = []
     var updatedAt: Date = Date()
     var version: Int = 0
+    /// 构建输入指纹（RecommendationProfileFingerprint）：未变时复用已存画像不重算。
+    /// 可选字段兼容旧版本已存 JSON（缺键解码为 nil，触发一次重算后补齐）。
+    var fingerprint: String? = nil
 
     var isEmpty: Bool {
         genreWeights.isEmpty && authorWeights.isEmpty && mediaWeights.isEmpty && recentBookTitles.isEmpty
@@ -213,19 +218,36 @@ enum BookRecommendationGenre {
 
     /// 多标签匹配：分类字段命中权重 1.0，简介命中降权 0.3（简介噪声大），
     /// 置信度封顶 1.0，低于 0.3 的弱命中丢弃；按置信度降序返回。
+    /// 匹配结果缓存：流式重排会对同一批候选反复匹配，缓存后只算首次。
+    /// 键为分类 + 简介头部，容量封顶防无界增长。
+    private static let matchCacheLock = NSLock()
+    private static var matchCache: [String: [(name: String, confidence: Double)]] = [:]
+
     static func match(category: String?, description: String? = nil) -> [(name: String, confidence: Double)] {
         let categoryText = (category ?? "").lowercased()
-        let descriptionText = (description ?? "").lowercased()
+        // 简介只看头部：题材信号集中在开头，逐候选对全文做 70+ 次 contains
+        // 是候选池变大时排序的主成本之一；截断不改变弱命中量级。
+        let descriptionText = String((description ?? "").prefix(240)).lowercased()
         guard !categoryText.isEmpty || !descriptionText.isEmpty else { return [] }
+        let cacheKey = categoryText + "\u{1F}" + descriptionText
+        matchCacheLock.lock()
+        if let cached = matchCache[cacheKey] {
+            matchCacheLock.unlock()
+            return cached
+        }
+        matchCacheLock.unlock()
         var results: [(name: String, confidence: Double)] = []
         for entry in all {
             var score = 0.0
             for keyword in entry.keywords {
-                let needle = keyword.lowercased()
-                if categoryText.contains(needle) {
+                // 关键词均为小写中文常量，无需逐次 lowercased。
+                if categoryText.contains(keyword) {
                     score += 1.0
-                } else if descriptionText.contains(needle) {
+                    // 分类命中已满置信度，该题材无需再扫简介。
+                    if score >= 1.0 { break }
+                } else if descriptionText.contains(keyword) {
                     score += 0.3
+                    if score >= 1.0 { break }
                 }
             }
             let confidence = min(1.0, score)
@@ -233,14 +255,19 @@ enum BookRecommendationGenre {
                 results.append((entry.name, confidence))
             }
         }
-        return results.sorted { $0.confidence > $1.confidence }
+        let sorted = results.sorted { $0.confidence > $1.confidence }
+        matchCacheLock.lock()
+        if matchCache.count >= 4096 { matchCache.removeAll(keepingCapacity: true) }
+        matchCache[cacheKey] = sorted
+        matchCacheLock.unlock()
+        return sorted
     }
 
 }
 
 // MARK: - 推荐结果
 
-struct RecommendedBook: Identifiable, Equatable {
+struct RecommendedBook: Identifiable, Equatable, Sendable {
     let item: SearchBookItem
     let score: Double
     /// 可解释理由，直接展示在书籍卡片下方。
@@ -250,11 +277,22 @@ struct RecommendedBook: Identifiable, Equatable {
     let mediaKind: RecommendationMediaKind
 
     var id: String { item.id }
-    var mediaLabel: String { RecommendationMediaResolver.label(mediaKind) }
+
+    /// 展示相等：除分数外，行/hero 展示与点击/不感兴趣动作依赖的字段全等。
+    /// 分数不展示，流式重排只改分数时行视图与整表发布都可跳过，避免整表抖动；
+    /// `detailRequestUrl` / `infoHtml` 不在 `SearchBookItem.==` 内，但详情打开依赖，须单独比。
+    func isDisplayEqual(to other: RecommendedBook) -> Bool {
+        item == other.item
+            && item.detailRequestUrl == other.item.detailRequestUrl
+            && item.infoHtml == other.item.infoHtml
+            && reason == other.reason
+            && genre == other.genre
+            && mediaKind == other.mediaKind
+    }
 }
 
 /// 排序时的筛选维度：全部 / 按媒介（文字 / 漫画 / 听书）。
-enum RecommendationMediaFilter: String, CaseIterable, Identifiable {
+enum RecommendationMediaFilter: String, CaseIterable, Identifiable, Sendable {
     case all = "全部"
     case text = "文字"
     case comic = "漫画"

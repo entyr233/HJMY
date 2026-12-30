@@ -4,7 +4,7 @@ import Combine
 import UIKit
 #endif
 
-/// 「推荐」独立页面：全源搜索推荐 + 高清封面补全 + 沉浸式轮播。
+/// 「推荐」独立页面：全源搜索推荐 + 主题背景 + 轮播。
 /// 所有计算都在本机完成；未授权个性化时自动降级为全源热门推荐。
 struct RecommendedBooksPage: View {
     @ObservedObject var viewModel: RecommendationFeedViewModel
@@ -15,10 +15,9 @@ struct RecommendedBooksPage: View {
     var bottomSafeAreaInset: CGFloat = 0
     var topContentInset: CGFloat = 0
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    /// 用书籍 id 记住当前轮播项：结果重排 / 封面补全后不会因为下标错位而跳动。
+    /// 用书籍 id 记住当前轮播项：结果重排后不会因为下标错位而跳动。
     @State private var heroID: String?
     // 自动轮播暂停状态机：任一条件成立即暂停，手动交互后延迟恢复。
     /// GestureState 在手势结束或被系统取消时自动复位，按压暂停不会卡死。
@@ -30,12 +29,18 @@ struct RecommendedBooksPage: View {
     @State private var heroAutoAdvanceDelay: TimeInterval = RecommendedBooksPage.heroAutoAdvanceInterval
     /// 程序滚动（自动轮播 / 点指示点 / 重排定位）期间忽略偏移回调，避免与用户拖动互相打架。
     @State private var programmaticHeroTargetID: String?
+    /// 首批内容入场：只有第一批 feed 上屏时淡入上浮，后续流式插入/分页
+    /// 放行无动画，避免整表抖动；Reduce Motion 时直接显示。
+    @State private var firstContentEntered = false
+    @State private var hasEnteredFirstContent = false
     @State private var heroOffsetChangeGeneration = 0
 
+    /// 轮播条目数：候选充足时展示 8 本，不足时有多少显示多少，不凑数不重复。
+    static let heroItemCount = 8
     private static let heroAutoAdvanceInterval: TimeInterval = 6.5
     private static let heroResumeDelayAfterInteraction: TimeInterval = 10
     private var accent: Color { DiscoverAppearanceKind.active.accent }
-    private var heroItems: [RecommendedBook] { Array(viewModel.feed.prefix(5)) }
+    private var heroItems: [RecommendedBook] { Array(viewModel.feed.prefix(Self.heroItemCount)) }
     private var currentHero: RecommendedBook? {
         if let heroID, let matched = heroItems.first(where: { $0.id == heroID }) { return matched }
         return heroItems.first
@@ -70,8 +75,10 @@ struct RecommendedBooksPage: View {
     var body: some View {
         GeometryReader { proxy in
             let width = max(1, proxy.size.width)
+            // 背景与书架/发现/统计共用 RootView 的 homeBackdrop 一层
+            // （灯下山水/其余主题画布），本页不再叠自有画布与强调色色雾，
+            // 避免双层底色与其它页不一致。主题入场淡入由首批内容动画承担。
             ZStack(alignment: .top) {
-                pageBackground
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
                         header
@@ -104,8 +111,21 @@ struct RecommendedBooksPage: View {
         .onAppear {
             isPageVisible = true
             isVoiceOverRunning = AppAccessibility.isVoiceOverRunning
+            enterFirstContentIfNeeded()
         }
-        .onDisappear { isPageVisible = false }
+        .onDisappear {
+            isPageVisible = false
+            // 离页取消页面发起的管线，不在后台继续搜索（预取管线除外）。
+            viewModel.pageDidDisappear()
+        }
+        .onChangeCompat(of: scenePhase) { phase in
+            if phase != .active {
+                viewModel.pageDidDisappear()
+            }
+        }
+        .onChangeCompat(of: viewModel.feed.isEmpty) { _ in
+            enterFirstContentIfNeeded()
+        }
         .onChangeCompat(of: viewModel.feed.map(\.id)) { _ in
             viewModel.recordExposures(viewModel.feed)
         }
@@ -114,35 +134,16 @@ struct RecommendedBooksPage: View {
         }
     }
 
-    // MARK: - 背景（当前轮播封面的高清模糊延伸）
-
-    private var pageBackground: some View {
-        ZStack {
-            Color(.systemGroupedBackground)
-            if let cover = RecommendationCoverURL.upscale(currentHero?.item.cover), let url = URL(string: cover) {
-                AsyncImage(url: url) { phase in
-                    if case .success(let image) = phase {
-                        image.resizable().scaledToFill()
-                    } else {
-                        Color.clear
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
-                .blur(radius: 64)
-                .opacity(colorScheme == .dark ? 0.55 : 0.30)
-                .animation(AppMotion.hero, value: currentHero?.id)
-            }
-            LinearGradient(
-                colors: [
-                    Color.black.opacity(colorScheme == .dark ? 0.32 : 0.12),
-                    Color.clear
-                ],
-                startPoint: .top,
-                endPoint: .center
-            )
+    /// 首批 feed 上屏时入场一次；之后 feed 再变化（流式补量、换一批、
+    /// 筛选、分页）不再动画。快照先显时 onAppear 同样触发。
+    private func enterFirstContentIfNeeded() {
+        guard !hasEnteredFirstContent, !viewModel.feed.isEmpty else { return }
+        hasEnteredFirstContent = true
+        if reduceMotion {
+            firstContentEntered = true
+        } else {
+            withAnimation(AppMotion.content) { firstContentEntered = true }
         }
-        .ignoresSafeArea()
     }
 
     // MARK: - 顶栏
@@ -282,25 +283,44 @@ struct RecommendedBooksPage: View {
                 emptyState.padding(.top, 40)
             }
         } else {
-            heroSection
-                .reservesHomeSwipe()
-            if !viewModel.activeKeywords.isEmpty {
-                keywordRow.padding(.horizontal, 16).padding(.top, 10)
-            }
-            if let error = viewModel.lastError {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .lineLimit(2)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-            }
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(viewModel.feed) { entry in
-                    recommendationRow(entry)
+            VStack(alignment: .leading, spacing: 0) {
+                heroSection
+                    .reservesHomeSwipe()
+                if !viewModel.activeKeywords.isEmpty {
+                    keywordRow.padding(.horizontal, 16).padding(.top, 10)
                 }
+                if let error = viewModel.lastError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                }
+                // 分页：首屏一页（20 本），滚到底哨兵放行下一页；hero 8 本
+                // 取自完整 feed、不受分页影响。行 Equatable + 稳定 id，
+                // 流式重排只重绘真正变化的行。
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(viewModel.visibleFeed) { entry in
+                        RecommendationRowView(
+                            entry: entry,
+                            accent: accent,
+                            onSelect: { selected in
+                                viewModel.recordClick(selected)
+                                onSelectBook(selected.item)
+                            },
+                            onDismiss: { viewModel.dismiss($0) }
+                        )
+                        .equatable()
+                    }
+                    if viewModel.hasMoreFeed {
+                        loadMoreSentinel
+                    }
+                }
+                .padding(.top, 6)
             }
-            .padding(.top, 6)
+            .opacity(firstContentEntered ? 1 : 0)
+            .offset(y: firstContentEntered || reduceMotion ? 0 : 8)
         }
     }
 
@@ -315,7 +335,30 @@ struct RecommendedBooksPage: View {
         }
     }
 
-    // MARK: - 轮播（原生横向分页滚动 + 按 id 定位，封面补全 / 重排都不会错位）
+    /// 分页哨兵：滚入视口自动放行下一页，按钮同时给 VoiceOver/手动触发；
+    /// id 随可见条数变化，大屏一页填不满时仍在视口内会继续放行至填满或到底。
+    private var loadMoreSentinel: some View {
+        Button {
+            viewModel.loadMoreFeed()
+        } label: {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(String(localized: "加载更多"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("recommendations.loadMore")
+        .id(viewModel.visibleFeed.count)
+        .onAppear { viewModel.loadMoreFeed() }
+    }
+
+    // MARK: - 轮播（原生横向分页滚动 + 按 id 定位，重排不会错位）
 
     private var heroSection: some View {
         ScrollViewReader { scrollProxy in
@@ -324,16 +367,24 @@ struct RecommendedBooksPage: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 0) {
                             ForEach(Array(heroItems.enumerated()), id: \.element.id) { index, entry in
-                                heroCard(entry)
-                                    .padding(.horizontal, 16)
-                                    .frame(width: max(1, proxy.size.width), height: 312)
-                                    .id(entry.id)
-                                    .background(GeometryReader { pageProxy in
-                                        Color.clear.preference(
-                                            key: HorizontalPageOffsetKey.self,
-                                            value: [index: pageProxy.frame(in: .named("recommendation.hero")).minX]
-                                        )
-                                    })
+                                RecommendationHeroCardView(
+                                    entry: entry,
+                                    accent: accent,
+                                    onSelect: { selected in
+                                        viewModel.recordClick(selected)
+                                        onSelectBook(selected.item)
+                                    }
+                                )
+                                .equatable()
+                                .padding(.horizontal, 16)
+                                .frame(width: max(1, proxy.size.width), height: 312)
+                                .id(entry.id)
+                                .background(GeometryReader { pageProxy in
+                                    Color.clear.preference(
+                                        key: HorizontalPageOffsetKey.self,
+                                        value: [index: pageProxy.frame(in: .named("recommendation.hero")).minX]
+                                    )
+                                })
                             }
                         }
                     }
@@ -386,7 +437,7 @@ struct RecommendedBooksPage: View {
                     Capsule()
                         .fill(index == currentHeroIndex ? accent : Color.secondary.opacity(0.35))
                         .frame(width: index == currentHeroIndex ? 18 : 6, height: 6)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 38, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -398,7 +449,7 @@ struct RecommendedBooksPage: View {
         .animation(AppMotion.standard, value: currentHeroIndex)
     }
 
-    /// 偏移回调：同步当前页（背景模糊图与指示点随之切换），并近似检测用户拖动。
+    /// 偏移回调：同步当前页指示点，并近似检测用户拖动。
     private func handleHeroOffsets(_ offsets: [Int: CGFloat]) {
         guard let nearest = offsets.min(by: { abs($0.value) < abs($1.value) }),
               heroItems.indices.contains(nearest.key) else { return }
@@ -481,177 +532,198 @@ struct RecommendedBooksPage: View {
         scrollHero(to: next.id, with: scrollProxy, animated: true)
     }
 
-    private func heroCard(_ entry: RecommendedBook) -> some View {
-        let pending = isCoverPending(entry)
-        return HStack(alignment: .center, spacing: 16) {
-            ScrapeCoverView(
-                urlString: entry.item.cover,
-                width: 132,
-                height: 188,
-                cornerRadius: 16,
-                isScraping: pending,
-                accent: accent
-            )
-            .shadow(color: .black.opacity(0.35), radius: 16, x: 0, y: 10)
+    // MARK: - Hero 卡片与列表行（Equatable：展示未变的行跳过重绘）
 
-            VStack(alignment: .leading, spacing: 7) {
-                mediaBadge(entry.mediaKind)
-                Text(entry.item.bookName)
-                    .font(.title3.bold())
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.85)
-                    .foregroundStyle(Color.white)
-                if let author = entry.item.author, !author.isEmpty {
-                    Text(author)
-                        .font(.subheadline)
-                        .foregroundStyle(Color.white.opacity(0.86))
-                        .lineLimit(1)
-                }
-                Label(entry.reason, systemImage: "sparkles")
-                    .font(.caption)
-                    .foregroundStyle(Color(red: 1.0, green: 0.89, blue: 0.72))
-                    .lineLimit(2)
-                if let category = entry.item.category, !category.isEmpty {
-                    Text(category)
-                        .font(.caption2)
-                        .foregroundStyle(Color.white.opacity(0.72))
-                        .lineLimit(1)
-                }
-                if let desc = entry.item.desc, !desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(desc)
+    /// 媒介角标：hero 与行共用，扁平色块、无材质无阴影。
+    private struct RecommendationMediaBadge: View, Equatable {
+        let kind: RecommendationMediaKind
+        let accent: Color
+
+        var body: some View {
+            Label(RecommendationMediaResolver.label(kind), systemImage: RecommendationMediaResolver.symbol(kind))
+                .font(.caption2.weight(.medium))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(accent.opacity(0.16)))
+                .foregroundStyle(accent)
+        }
+    }
+
+    /// Hero 大卡：保留封面投影（全页仅 8 张）；Equatable 按展示相等跳过未变卡，
+    /// 闭包不参与比较（捕获的 viewModel/回调在页面生命周期内不变）。
+    private struct RecommendationHeroCardView: View, Equatable {
+        let entry: RecommendedBook
+        let accent: Color
+        let onSelect: (RecommendedBook) -> Void
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.entry.isDisplayEqual(to: rhs.entry) && lhs.accent == rhs.accent
+        }
+
+        var body: some View {
+            HStack(alignment: .center, spacing: 16) {
+                RecommendationCoverView(
+                    sourceID: entry.item.sourceID,
+                    urlString: entry.item.cover,
+                    width: 132,
+                    height: 188,
+                    cornerRadius: 16,
+                    accent: accent
+                )
+                .shadow(color: .black.opacity(0.35), radius: 16, x: 0, y: 10)
+
+                VStack(alignment: .leading, spacing: 7) {
+                    RecommendationMediaBadge(kind: entry.mediaKind, accent: accent)
+                    Text(entry.item.bookName)
+                        .font(.title3.bold())
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                        .foregroundStyle(InkPaper.primaryText)
+                    if let author = entry.item.author, !author.isEmpty {
+                        Text(author)
+                            .font(.subheadline)
+                            .foregroundStyle(InkPaper.secondaryText)
+                            .lineLimit(1)
+                    }
+                    Label(entry.reason, systemImage: "sparkles")
                         .font(.caption)
-                        .foregroundStyle(Color.white.opacity(0.84))
-                        .lineLimit(3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Spacer(minLength: 4)
-                HStack(spacing: 8) {
-                    Button {
-                        AppHaptics.selection()
-                        viewModel.recordClick(entry)
-                        onSelectBook(entry.item)
-                    } label: {
-                        Label(String(localized: "查看详情"), systemImage: "book")
-                            .font(.footnote.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(accent))
-                            .foregroundStyle(Color.white)
-                    }
-                    .buttonStyle(.plain)
-
-                    if !pending {
-                        Text(String(localized: "高清封面"))
+                        .foregroundStyle(accent)
+                        .lineLimit(2)
+                    if let category = entry.item.category, !category.isEmpty {
+                        Text(category)
                             .font(.caption2)
-                            .foregroundStyle(Color.white.opacity(0.78))
+                            .foregroundStyle(InkPaper.tertiaryText)
+                            .lineLimit(1)
+                    }
+                    if let desc = entry.item.desc, !desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(desc)
+                            .font(.caption)
+                            .foregroundStyle(InkPaper.secondaryText)
+                            .lineLimit(3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Spacer(minLength: 4)
+                    HStack(spacing: 8) {
+                        Button {
+                            AppHaptics.selection()
+                            onSelect(entry)
+                        } label: {
+                            Label(String(localized: "查看详情"), systemImage: "book")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(Capsule().fill(accent))
+                                .foregroundStyle(Color.white)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 300)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 300)
     }
 
-    private func isCoverPending(_ entry: RecommendedBook) -> Bool {
-        viewModel.isWorking && !viewModel.scrapedIDs.contains(entry.id)
-    }
+    /// 列表行：无逐行阴影/材质（封面走共享管线且不带投影，角标为扁平色块），
+    /// Equatable 按展示相等跳过未变行；闭包不参与比较（同 hero 说明）。
+    private struct RecommendationRowView: View, Equatable {
+        let entry: RecommendedBook
+        let accent: Color
+        let onSelect: (RecommendedBook) -> Void
+        let onDismiss: (RecommendedBook) -> Void
 
-    // MARK: - 列表行
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.entry.isDisplayEqual(to: rhs.entry) && lhs.accent == rhs.accent
+        }
 
-    private func recommendationRow(_ entry: RecommendedBook) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                AppHaptics.selection()
-                viewModel.recordClick(entry)
-                onSelectBook(entry.item)
-            } label: {
-                HStack(alignment: .top, spacing: 12) {
-                    ScrapeCoverView(
-                        urlString: entry.item.cover,
-                        width: 56,
-                        height: 78,
-                        cornerRadius: 8,
-                        isScraping: isCoverPending(entry),
-                        accent: accent
-                    )
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(entry.item.bookName)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
-                            mediaBadge(entry.mediaKind)
-                        }
-                        if let author = entry.item.author, !author.isEmpty {
-                            Text(author)
+        var body: some View {
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    AppHaptics.selection()
+                    onSelect(entry)
+                } label: {
+                    HStack(alignment: .top, spacing: 12) {
+                        RecommendationCoverView(
+                            sourceID: entry.item.sourceID,
+                            urlString: entry.item.cover,
+                            width: 56,
+                            height: 78,
+                            cornerRadius: 8,
+                            accent: accent
+                        )
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(entry.item.bookName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                                RecommendationMediaBadge(kind: entry.mediaKind, accent: accent)
+                            }
+                            if let author = entry.item.author, !author.isEmpty {
+                                Text(author)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Label(entry.reason, systemImage: "sparkles")
                                 .font(.caption)
+                                .foregroundStyle(accent)
+                                .lineLimit(1)
+                            if let desc = entry.item.desc, !desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Text(desc)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            Text(entry.item.sourceName)
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
-                        Label(entry.reason, systemImage: "sparkles")
-                            .font(.caption)
-                            .foregroundStyle(accent)
-                            .lineLimit(1)
-                        if let desc = entry.item.desc, !desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text(desc)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        Text(entry.item.sourceName)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                Button {
-                    viewModel.dismiss(entry)
-                } label: {
-                    Label(String(localized: "不感兴趣"), systemImage: "xmark.circle")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("recommendations.dismiss")
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 10)
-        }
-    }
 
-    private func mediaBadge(_ kind: RecommendationMediaKind) -> some View {
-        Label(RecommendationMediaResolver.label(kind), systemImage: RecommendationMediaResolver.symbol(kind))
-            .font(.caption2.weight(.medium))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(accent.opacity(0.16)))
-            .foregroundStyle(accent)
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    Button {
+                        onDismiss(entry)
+                    } label: {
+                        Label(String(localized: "不感兴趣"), systemImage: "xmark.circle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("recommendations.dismiss")
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
+            }
+        }
     }
 
     // MARK: - 加载骨架 / 空态
 
+    /// 无快照且加载中的骨架占位：与真实 hero/行同尺寸，主题色块
+    /// （`Color.skin(.tertiaryFill)`）+ 书架占位共用的 `PlaceholderShimmer`
+    /// 一道柔光（单动画，非逐块呼吸）；Reduce Motion 时静止。
     private var loadingSkeleton: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .center, spacing: 16) {
-                RecommendationShimmerBlock(cornerRadius: 16)
+                skeletonBlock(cornerRadius: 16)
                     .frame(width: 132, height: 188)
                 VStack(alignment: .leading, spacing: 10) {
-                    RecommendationShimmerBlock(cornerRadius: 6).frame(width: 60, height: 18)
-                    RecommendationShimmerBlock(cornerRadius: 6).frame(height: 22)
-                    RecommendationShimmerBlock(cornerRadius: 6).frame(width: 120, height: 14)
-                    RecommendationShimmerBlock(cornerRadius: 6).frame(height: 14)
-                    RecommendationShimmerBlock(cornerRadius: 14).frame(width: 108, height: 32)
+                    skeletonBlock(cornerRadius: 6).frame(width: 60, height: 18)
+                    skeletonBlock(cornerRadius: 6).frame(height: 22)
+                    skeletonBlock(cornerRadius: 6).frame(width: 120, height: 14)
+                    skeletonBlock(cornerRadius: 6).frame(height: 14)
+                    skeletonBlock(cornerRadius: 14).frame(width: 108, height: 32)
                 }
             }
             .padding(.horizontal, 16)
@@ -663,16 +735,26 @@ struct RecommendedBooksPage: View {
             }
             ForEach(0..<4, id: \.self) { _ in
                 HStack(alignment: .top, spacing: 12) {
-                    RecommendationShimmerBlock(cornerRadius: 8).frame(width: 56, height: 78)
+                    skeletonBlock(cornerRadius: 8).frame(width: 56, height: 78)
                     VStack(alignment: .leading, spacing: 8) {
-                        RecommendationShimmerBlock(cornerRadius: 6).frame(height: 16)
-                        RecommendationShimmerBlock(cornerRadius: 6).frame(width: 100, height: 12)
-                        RecommendationShimmerBlock(cornerRadius: 6).frame(width: 160, height: 12)
+                        skeletonBlock(cornerRadius: 6).frame(height: 16)
+                        skeletonBlock(cornerRadius: 6).frame(width: 100, height: 12)
+                        skeletonBlock(cornerRadius: 6).frame(width: 160, height: 12)
                     }
                 }
                 .padding(.horizontal, 16)
             }
         }
+        .modifier(PlaceholderShimmer(isAnimated: !reduceMotion))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(String(localized: "正在加载推荐")))
+        .accessibilityIdentifier("recommendations.loadingSkeleton")
+        .allowsHitTesting(false)
+    }
+
+    private func skeletonBlock(cornerRadius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(Color.skin(.tertiaryFill))
     }
 
     private var emptyState: some View {
@@ -725,90 +807,42 @@ struct RecommendedBooksPage: View {
     }
 }
 
-/// 封面视图：高清封面未到位时显示主题渐变占位；到位后淡入落定并显示 HD 角标。
-private struct ScrapeCoverView: View {
+/// 封面适配层：只提供推荐页的主题渐变占位与尺寸，加载/解码/缓存全部复用
+/// 共享封面管线 `DecodedCoverImageView`（与搜索/发现/详情同路）：
+/// 按显示尺寸降采样解码（hero 132×188 与列表 56×78 分档）、内存缓存
+/// （DisplayImageDecoder + RecentCoverImages）、磁盘缓存（CoverStore），
+/// 并支持书源请求头/图片解码与占位图剔除。封面地址已在候选合并时
+/// 经 `RecommendationCoverURL.upscale` 升级，这里不再直加载原图。
+private struct RecommendationCoverView: View {
+    let sourceID: String
     let urlString: String?
     let width: CGFloat
     let height: CGFloat
     let cornerRadius: CGFloat
-    let isScraping: Bool
     let accent: Color
 
     var body: some View {
-        let resolved = RecommendationCoverURL.upscale(urlString)
-        ZStack {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [accent.opacity(0.38), accent.opacity(0.12)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+        DecodedCoverImageView(
+            sourceID: sourceID,
+            coverURL: urlString,
+            width: width,
+            height: height,
+            cornerRadius: cornerRadius
+        ) {
+            ZStack {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [accent.opacity(0.38), accent.opacity(0.12)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
                     )
-                )
-            if let resolved, let url = URL(string: resolved) {
-                AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.55))) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                            .transition(.opacity.combined(with: .scale(scale: 1.04)))
-                    default:
-                        placeholder
-                    }
-                }
-            } else {
-                placeholder
+                Image(systemName: "book.closed.fill")
+                    .font(.system(size: min(width, height) * 0.28))
+                    .foregroundStyle(.white.opacity(0.5))
             }
+            .frame(width: width, height: height)
         }
-        .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .overlay(alignment: .topTrailing) {
-            if !isScraping, resolved != nil {
-                Text("HD")
-                    .font(.system(size: 8, weight: .heavy))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.black.opacity(0.45)))
-                    .foregroundStyle(Color(red: 1.0, green: 0.91, blue: 0.76))
-                    .padding(5)
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if isScraping {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 9, weight: .semibold))
-                    .padding(5)
-                    .background(Circle().fill(.ultraThinMaterial))
-                    .padding(4)
-            }
-        }
-    }
-
-    private var placeholder: some View {
-        ZStack {
-            if isScraping {
-                RecommendationShimmerBlock(cornerRadius: 0)
-            }
-            Image(systemName: "book.closed.fill")
-                .font(.system(size: min(width, height) * 0.28))
-                .foregroundStyle(.white.opacity(0.5))
-        }
-    }
-}
-
-/// 简单呼吸微光占位块：加载与封面补全中的统一视觉。
-private struct RecommendationShimmerBlock: View {
-    var cornerRadius: CGFloat = 8
-    @State private var dim = false
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(Color.secondary.opacity(dim ? 0.16 : 0.30))
-            .onAppear {
-                withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
-                    dim = true
-                }
-            }
     }
 }

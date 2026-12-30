@@ -50,9 +50,9 @@ struct VideoPlayerTopInsetPolicyTests {
     @Test func nonZeroSampleIsAdoptedImmediately() {
         // 非 0 直接采用：让被隐形导航栏撑大的旧值能回落，换到更小安全区的环境不再沿用历史最大值。
         var memory = WindowPortraitInsetMemory()
-        #expect(memory.record(sample(47, at: 0)))
+        #expect(memory.record(sample(47, at: 0)) == true)
         #expect(memory.rememberedTop == 47)
-        #expect(memory.record(sample(59, at: 1)))
+        #expect(memory.record(sample(59, at: 1)) == true)
         #expect(memory.rememberedTop == 59)
     }
 
@@ -60,9 +60,9 @@ struct VideoPlayerTopInsetPolicyTests {
         // 旋转过渡的临时 0：只出现一次、没撑过稳定窗口 → 不动记忆，旋转回来仍按记住值留白。
         var memory = WindowPortraitInsetMemory()
         memory.record(sample(47, at: 0))
-        #expect(!memory.record(sample(0, at: 1)))
+        #expect(memory.record(sample(0, at: 1)) == false)
         #expect(memory.rememberedTop == 47)
-        #expect(!memory.record(sample(47, at: 1.2)))
+        #expect(memory.record(sample(47, at: 1.2)) == false)
         #expect(memory.rememberedTop == 47)
         #expect(VideoFullscreenPolicy.topSafeInset(mode: .inlinePortrait, reported: 0, rememberedPortrait: memory.rememberedTop) == 47)
     }
@@ -72,11 +72,11 @@ struct VideoPlayerTopInsetPolicyTests {
         var memory = WindowPortraitInsetMemory()
         #expect(VideoFullscreenPolicy.topSafeInset(mode: .inlinePortrait, reported: 59, rememberedPortrait: memory.rememberedTop) == 59)
         // 首次上报 0：只记候选，记忆不动。
-        #expect(!memory.record(sample(0, at: 10)))
+        #expect(memory.record(sample(0, at: 10)) == false)
         #expect(VideoFullscreenPolicy.topSafeInset(mode: .inlinePortrait, reported: 0, rememberedPortrait: memory.rememberedTop) == 0)
         // 探针的复核上报（0.6 秒后）：0 已稳定并清掉候选；记忆本就是 0，record 返回 false，
         // 不会再被别的窗口的 59 锁住。
-        #expect(!memory.record(sample(0, at: 10.6)))
+        #expect(memory.record(sample(0, at: 10.6)) == false)
         #expect(memory.zeroCandidateSince == nil)
         #expect(memory.rememberedTop == 0)
         #expect(VideoFullscreenPolicy.topSafeInset(mode: .inlinePortrait, reported: 0, rememberedPortrait: memory.rememberedTop) == 0)
@@ -87,11 +87,11 @@ struct VideoPlayerTopInsetPolicyTests {
         // 刘海机隐藏状态栏造成的假 0 在探针层就补回刘海高度（ScreenCutoutTopInsetCache），
         // 不会以 0 的形式进到这里；这里仍是外接屏 / iPad 分屏的真 0 语义。
         var memory = WindowPortraitInsetMemory()
-        #expect(memory.record(sample(59, at: 0)))
+        #expect(memory.record(sample(59, at: 0)) == true)
         #expect(memory.rememberedTop == 59)
-        #expect(!memory.record(sample(0, at: 1)))
+        #expect(memory.record(sample(0, at: 1)) == false)
         #expect(memory.rememberedTop == 59)
-        #expect(memory.record(sample(0, at: 1.6)))
+        #expect(memory.record(sample(0, at: 1.6)) == true)
         #expect(memory.zeroCandidateSince == nil)
         #expect(memory.rememberedTop == 0)
         #expect(VideoFullscreenPolicy.topSafeInset(mode: .inlinePortrait, reported: 0, rememberedPortrait: memory.rememberedTop) == 0)
@@ -102,7 +102,7 @@ struct VideoPlayerTopInsetPolicyTests {
         var memory = WindowPortraitInsetMemory()
         memory.record(sample(59, at: 0, window: windowA))
         #expect(memory.rememberedTop == 59)
-        #expect(memory.record(sample(0, at: 1, window: windowB)))
+        #expect(memory.record(sample(0, at: 1, window: windowB)) == true)
         #expect(memory.rememberedTop == 0)
         #expect(memory.windowID == windowB)
         #expect(VideoFullscreenPolicy.topSafeInset(mode: .inlinePortrait, reported: 0, rememberedPortrait: memory.rememberedTop) == 0)
@@ -112,13 +112,13 @@ struct VideoPlayerTopInsetPolicyTests {
         // 横屏样本不改竖屏记忆，也不碰已有的 0 候选（否则旋转回竖屏的过渡期会按 0 留白）。
         var memory = WindowPortraitInsetMemory()
         memory.record(sample(47, at: 0))
-        #expect(!memory.record(sample(0, at: 1), countsAsPortrait: false))
+        #expect(memory.record(sample(0, at: 1), countsAsPortrait: false) == false)
         #expect(memory.rememberedTop == 47)
         #expect(memory.zeroCandidateSince == nil)
         // 竖屏先出现一个 0 候选，横屏样本不能把它清掉。
-        #expect(!memory.record(sample(0, at: 2)))
+        #expect(memory.record(sample(0, at: 2)) == false)
         #expect(memory.zeroCandidateSince == 2)
-        #expect(!memory.record(sample(0, at: 2.2), countsAsPortrait: false))
+        #expect(memory.record(sample(0, at: 2.2), countsAsPortrait: false) == false)
         #expect(memory.zeroCandidateSince == 2)
         #expect(memory.rememberedTop == 47)
     }
@@ -130,7 +130,7 @@ struct VideoPlayerTopInsetPolicyTests {
         var memory = WindowPortraitInsetMemory()
         memory.record(sample(59, at: 0, window: windowA))
         #expect(memory.rememberedTop == 59)
-        #expect(memory.record(sample(0, at: 1, window: windowB), countsAsPortrait: false))
+        #expect(memory.record(sample(0, at: 1, window: windowB), countsAsPortrait: false) == true)
         #expect(memory.rememberedTop == 0)
         #expect(memory.windowID == windowB)
         #expect(memory.zeroCandidateSince == nil)
@@ -141,8 +141,8 @@ struct VideoPlayerTopInsetPolicyTests {
         // 还没挂窗 / 尺寸为 0 的采样不算本窗口有效采样：不动记忆。
         var memory = WindowPortraitInsetMemory()
         memory.record(sample(47, at: 0))
-        #expect(!memory.record(sample(0, at: 1, isAttached: false)))
-        #expect(!memory.record(sample(0, at: 2, hasValidBounds: false)))
+        #expect(memory.record(sample(0, at: 1, isAttached: false)) == false)
+        #expect(memory.record(sample(0, at: 2, hasValidBounds: false)) == false)
         #expect(memory.rememberedTop == 47)
     }
 

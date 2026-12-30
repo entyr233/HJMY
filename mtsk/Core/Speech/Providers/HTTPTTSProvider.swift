@@ -90,6 +90,12 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
             .replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
         let remainder = normalized.count % 4
+        if let firstPadding = normalized.firstIndex(of: "=") {
+            let padding = normalized[firstPadding...]
+            guard remainder == 0, padding.count <= 2, padding.allSatisfy({ $0 == "=" }) else {
+                throw TTSServiceError.synthesisFailed("java.setResponseBase64 收到无效的 base64 填充")
+            }
+        }
         if remainder == 1 {
             throw TTSServiceError.synthesisFailed("java.setResponseBase64 收到无效的 base64 音频数据")
         }
@@ -330,7 +336,7 @@ final class HTTPTTSProvider: TTSProvider, @unchecked Sendable {
                 extras: ["loginData": formValues]
             )
             let analyzer = makeAnalyzer()
-            try analyzer.evaluateSourceLogin(from: params)
+            try analyzer.evaluateSourceLogin(from: params, formResult: formValues)
             // login() 里 source.put 的 apikey / preset / style 等变量落盘，供后续合成使用。
             persistSourceVariables(from: getJSRuntime())
             syncCookieManagerCredentialsBackToProfileStore(sourceKey: source.bookSourceUrl)

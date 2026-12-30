@@ -64,6 +64,7 @@ final class ReaderViewportReader {
 
 struct ReaderRendererHost: View {
     let bookID: String
+    let environment: AppEnvironment
     let chapterID: String
     let chapterIndex: Int
     let chapterURL: String
@@ -149,6 +150,7 @@ struct ReaderRendererHost: View {
     var body: some View {
         MTSKUIKitReaderBridgeView(
             bookID: bookID,
+            environment: environment,
             chapterID: chapterID,
             chapterIndex: chapterIndex,
             chapterURL: chapterURL,

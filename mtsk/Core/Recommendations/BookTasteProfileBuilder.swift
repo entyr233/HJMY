@@ -15,6 +15,7 @@ enum BookTasteProfileBuilder {
         candidates: [SearchBookItem],
         engagement: [String: Double] = [:],
         localCategories: [String: String] = [:],
+        fingerprint: String? = nil,
         now: Date = Date()
     ) async -> UserTasteProfile {
         let calendar = Calendar.current
@@ -128,6 +129,7 @@ enum BookTasteProfileBuilder {
         profile.representativeTitles = Array(ranked.prefix(6).map(\.title))
         profile.recentBookTitles = Array(ranked.prefix(40).map { normalizeTitle($0.title) })
 
+        profile.fingerprint = fingerprint
         BookTasteProfileStore.save(profile)
         return profile
     }

@@ -329,8 +329,8 @@ final class NetworkReconnectRecoveryTests: XCTestCase {
                 sourceID: sourceID, bookURL: bookURL, chapterURL: chapterURL,
                 generation: monitor.currentGeneration, policy: policy
             )
-            let deadline = ContinuousClock.now + .seconds(3)
-            while ContinuousClock.now < deadline {
+            let deadline = DispatchTime.now() + .seconds(3)
+            while DispatchTime.now() < deadline {
                 if await runner.totalCalls >= expectedCalls, store.subscriberCount(for: key) >= subscribers {
                     break
                 }

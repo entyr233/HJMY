@@ -94,7 +94,8 @@ struct TTSWebSocketBridgeTests {
             urlSession: .shared
         )
         #expect(result.contains("\"ok\":false"))
-        #expect(result.contains("ws://"))
+        let payload = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any]
+        #expect((payload?["error"] as? String)?.contains("ws://") == true)
     }
 
     @Test func rejectsMalformedRequestJSON() {

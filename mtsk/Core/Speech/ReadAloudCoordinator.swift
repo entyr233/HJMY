@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import os
 
 /// Immutable synthesis plan shared between request construction and cache-key calculation.
 /// Guarantees that cache keys, in-flight deduplication, prefetching, LRU pinning, and wire requests
@@ -20,6 +21,8 @@ actor ReadAloudCoordinator {
     static let maximumPrefetchedSegments = 6
     private let officialGateway: OfficialReaderSpeechGateway
     private let cache: TTSAudioCache
+    /// 协调器诊断日志：只记录代际、计数与枚举，不记录正文、密钥或缓存键。
+    private let logger = Logger(subsystem: "com.mtsk.readaloud", category: "tts.coordinator")
 
     /// 在途合成条目（硬化版）：ID 防 ABA（旧任务晚到的清理不得删除新条目），
     /// sessionGeneration 决定取消边界（只杀旧代际）。
@@ -39,6 +42,7 @@ actor ReadAloudCoordinator {
     private var prefetchTasks: [String: PrefetchEntry] = [:]
     private let targetBufferDuration: TimeInterval
     private let durationInspector: @Sendable (TTSAudioArtifact) -> TimeInterval?
+    private let providerFactory: @Sendable (TTSProviderProfile) -> any TTSProvider
     private let officialServiceConfiguredProvider: @Sendable () -> Bool
     private var rateTracker = SpeechRateBaselineTracker()
     private var suspiciousAudioCount: Int = 0
@@ -54,12 +58,16 @@ actor ReadAloudCoordinator {
         durationInspector: @escaping @Sendable (TTSAudioArtifact) -> TimeInterval? = {
             SpeechAudioAnomalyDetector.measureDuration(of: $0)
         },
+        providerFactory: @escaping @Sendable (TTSProviderProfile) -> any TTSProvider = {
+            TTSProviderFactory.makeProvider(for: $0)
+        },
         officialServiceConfiguredProvider: (@Sendable () -> Bool)? = nil
     ) {
         self.officialGateway = officialGateway
         self.cache = cache
         self.targetBufferDuration = targetBufferDuration
         self.durationInspector = durationInspector
+        self.providerFactory = providerFactory
         self.officialServiceConfiguredProvider = officialServiceConfiguredProvider ?? {
             (officialGateway !== OfficialReaderSpeechGateway.shared) || OfficialReaderSpeechWebsite.isConfigured()
         }
@@ -207,6 +215,7 @@ actor ReadAloudCoordinator {
     ) async throws -> TTSSynthesisOutput {
         // 代际下限：迟到的旧调用直接拒绝，不创建网络请求
         guard sessionGeneration >= minimumAcceptedGeneration else {
+            logger.debug("generationRejected gen=\(sessionGeneration, privacy: .public) floor=\(self.minimumAcceptedGeneration, privacy: .public)")
             throw CancellationError()
         }
 
@@ -223,7 +232,10 @@ actor ReadAloudCoordinator {
         }
 
         let synthesisProfile = try await self.synthesisProfile(profile)
-        guard sessionGeneration >= minimumAcceptedGeneration else { throw CancellationError() }
+        guard sessionGeneration >= minimumAcceptedGeneration else {
+            logger.debug("generationRejectedAfterCatalog gen=\(sessionGeneration, privacy: .public) floor=\(self.minimumAcceptedGeneration, privacy: .public)")
+            throw CancellationError()
+        }
         let plan = Self.synthesisPlan(for: segment, profile: synthesisProfile, provider: provider)
         let cacheKey = plan.cacheKey
 
@@ -236,6 +248,7 @@ actor ReadAloudCoordinator {
                         format: profile.synthesisOptions.format,
                         fileURL: cachedURL
                     )
+                    logger.debug("cacheHit gen=\(sessionGeneration, privacy: .public) readData=true")
                     return .audio(artifact)
                 }
             } else if let size = (try? cachedURL.resourceValues(forKeys: [.fileSizeKey]).fileSize), size > 0 {
@@ -244,6 +257,7 @@ actor ReadAloudCoordinator {
                     format: profile.synthesisOptions.format,
                     fileURL: cachedURL
                 )
+                logger.debug("cacheHit gen=\(sessionGeneration, privacy: .public) readData=false")
                 return .audio(artifact)
             }
         }
@@ -253,6 +267,7 @@ actor ReadAloudCoordinator {
         // 否则新请求复用旧 Task，随后被迟到的 reset 连带取消，Session 卡 preparing。
         if let entry = inFlight[cacheKey] {
             if entry.sessionGeneration == sessionGeneration {
+                logger.debug("inFlightReuse gen=\(sessionGeneration, privacy: .public)")
                 return try await entry.task.value
             }
             if entry.sessionGeneration < sessionGeneration {
@@ -260,8 +275,10 @@ actor ReadAloudCoordinator {
                 if inFlight[cacheKey]?.id == entry.id {
                     inFlight.removeValue(forKey: cacheKey)
                 }
+                logger.debug("inFlightSuperseded gen=\(sessionGeneration, privacy: .public)")
                 // fall through：为当前代际创建新任务
             } else {
+                logger.debug("inFlightStaleRejected gen=\(sessionGeneration, privacy: .public) entryGen=\(entry.sessionGeneration, privacy: .public)")
                 throw CancellationError()
             }
         }
@@ -269,6 +286,7 @@ actor ReadAloudCoordinator {
         // 3. Launch new synthesis task
         let entryID = UUID()
         let inspector = self.durationInspector
+        let taskLogger = self.logger
         let baselineRate = self.rateTracker.observedCharsPerSecond
         let task = Task<TTSSynthesisOutput, Error> { [weak self] in
             defer {
@@ -303,6 +321,7 @@ actor ReadAloudCoordinator {
                     case .severeOutlier:
                         // Bounded automatic fallback (at most 1 retry) to native basic synthesis;
                         // never cache the severe outlier director audio.
+                        taskLogger.warning("anomalyFallbackTriggered gen=\(sessionGeneration, privacy: .public)")
                         await self?.recordAnomalyFallback()
                         var basicSegment = segment
                         basicSegment.directorContext = nil
@@ -339,6 +358,7 @@ actor ReadAloudCoordinator {
         }
 
         inFlight[cacheKey] = InFlightEntry(id: entryID, sessionGeneration: sessionGeneration, task: task)
+        logger.debug("inFlightStart gen=\(sessionGeneration, privacy: .public)")
         return try await task.value
     }
 
@@ -370,7 +390,10 @@ actor ReadAloudCoordinator {
     ) async {
         guard profile.kind != .system || resolvedProfiles != nil else { return }
         // 迟到的旧代际预取直接拒绝（与 loadAudio floor 一致）
-        guard sessionGeneration >= minimumAcceptedGeneration else { return }
+        guard sessionGeneration >= minimumAcceptedGeneration else {
+            logger.debug("prefetchGenerationRejected gen=\(sessionGeneration, privacy: .public) floor=\(self.minimumAcceptedGeneration, privacy: .public)")
+            return
+        }
 
         let startIndex = currentIndex + 1
         guard startIndex < segments.count else { return }
@@ -389,7 +412,7 @@ actor ReadAloudCoordinator {
             if segProfile.isOfficial && !officialServiceConfiguredProvider() { continue }
             let sameService = segProfile == profile || (segProfile.isOfficial && profile.isOfficial)
             let segProvider = resolvedProviders?[seg.id]
-                ?? (sameService ? provider : TTSProviderFactory.makeProvider(for: segProfile))
+                ?? (sameService ? provider : providerFactory(segProfile))
 
             // 预取指纹复用统一合成计划：同一 segment 在不同 profile/音色/最终导演指令下
             // 互不阻塞、互不覆盖；条目绑定调用方代际，reset 只取消旧代际。
@@ -459,14 +482,18 @@ actor ReadAloudCoordinator {
     /// `preservingKeys` 中正在进行的同书后续预取任务直接升代保留，不中断下载。
     func resetGeneration(to sessionGeneration: UInt64, preservingKeys: Set<String> = []) {
         minimumAcceptedGeneration = max(minimumAcceptedGeneration, sessionGeneration)
+        var preservedCount = 0
+        var cancelledCount = 0
         for key in Array(inFlight.keys) {
             guard var entry = inFlight[key] else { continue }
             if preservingKeys.contains(key) {
                 entry.sessionGeneration = max(entry.sessionGeneration, sessionGeneration)
                 inFlight[key] = entry
+                preservedCount += 1
             } else if entry.sessionGeneration < sessionGeneration {
                 entry.task.cancel()
                 inFlight.removeValue(forKey: key)
+                cancelledCount += 1
             }
         }
         for key in Array(prefetchTasks.keys) {
@@ -474,11 +501,14 @@ actor ReadAloudCoordinator {
             if preservingKeys.contains(key) {
                 entry.sessionGeneration = max(entry.sessionGeneration, sessionGeneration)
                 prefetchTasks[key] = entry
+                preservedCount += 1
             } else if entry.sessionGeneration < sessionGeneration {
                 entry.task.cancel()
                 prefetchTasks.removeValue(forKey: key)
+                cancelledCount += 1
             }
         }
+        logger.debug("resetGeneration gen=\(sessionGeneration, privacy: .public) preserved=\(preservedCount, privacy: .public) cancelled=\(cancelledCount, privacy: .public)")
     }
 
     func cancelAllPrefetches() {
@@ -498,6 +528,7 @@ actor ReadAloudCoordinator {
 
     private func recordAnomalyFallback() {
         anomalyFallbackCount += 1
+        logger.warning("anomalyFallback count=\(self.anomalyFallbackCount, privacy: .public)")
     }
 
     // MARK: - Test Hooks
@@ -516,4 +547,31 @@ actor ReadAloudCoordinator {
     func debugAnomalyStats() -> (suspicious: Int, fallbacks: Int) {
         (suspiciousAudioCount, anomalyFallbackCount)
     }
+
+#if DEBUG
+    // MARK: - 测试观测点（仅 Debug 编译，不参与生产逻辑）
+
+    /// 测试用：在途预取任务的可等待完成句柄。
+    /// 由 actor 内部按当前任务快照生成，测试通过 `waitForCompletion()` 等待任务收尾，
+    /// 无需反射私有存储，也不依赖字段名或内存表示。
+    struct DebugPrefetchCompletionHandle: Sendable {
+        private let task: Task<Void, Never>
+
+        fileprivate init(task: Task<Void, Never>) {
+            self.task = task
+        }
+
+        /// 等待该预取任务完全结束（含取消后的收尾与就绪回调派发）；
+        /// 再让出一次主线程执行权，确保任务结束前已排入主线程队列的就绪回调先执行完。
+        func waitForCompletion() async {
+            await task.value
+            await MainActor.run {}
+        }
+    }
+
+    /// 测试用：当前在途预取任务的完成句柄快照（actor 隔离访问）。
+    func debugPrefetchCompletionHandles() -> [DebugPrefetchCompletionHandle] {
+        prefetchTasks.values.map { DebugPrefetchCompletionHandle(task: $0.task) }
+    }
+#endif
 }

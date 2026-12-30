@@ -188,7 +188,8 @@ struct HomeDockConfiguration: Equatable {
         var result = raw.filter { seen.insert($0.id).inserted }
         result += HomeDockItemID.allCases
             .filter { !seen.contains($0) }
-            .map { Entry(id: $0, isEnabled: $0.isDefaultEnabled) }
+            // 旧配置缺少推荐项时先保留原布局，新增入口由一次性迁移决定。
+            .map { Entry(id: $0, isEnabled: $0 != .recommend && $0.isDefaultEnabled) }
         result = result.map { entry in
             var entry = entry
             if entry.id.isAlwaysShown { entry.isEnabled = true }
@@ -351,7 +352,7 @@ enum HomeDockLegacyPreferences {
         }
         let omittedSettings = !rawEntries.contains { $0.id == .settings }
         if omittedSettings,
-           decoded.visibleItems == HomeDockConfiguration.standard.visibleItems,
+           decoded.visibleItems == [.shelf, .discover, .stats, .settings, .search],
            !decoded.isEnabled(.importBooks),
            decoded != .standard {
             return .standard

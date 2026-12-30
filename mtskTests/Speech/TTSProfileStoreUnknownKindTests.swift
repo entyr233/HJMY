@@ -141,7 +141,7 @@ struct TTSProfileStoreUnknownKindTests {
 
         var customMiMo = TTSProviderProfile.defaultMiMo
         customMiMo.name = "我的 MiMo"
-        var objects = try profileObjects([.defaultSystem, customMiMo])
+        var objects = try profileObjects([.defaultSystem, OfficialTTSConfig.profile, customMiMo])
         var future = try #require(objects.first)
         future["id"] = UUID().uuidString
         future["kind"] = "futureProvider"

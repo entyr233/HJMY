@@ -96,6 +96,8 @@ struct SearchBooksResponse {
     let enabledSourceCount: Int
     /// Sources actually scheduled after scope filtering and exclusions.
     let targetSourceCount: Int
+    /// Sources served from the recommendation result cache (no request sent).
+    let cachedSourceCount: Int
 
     init(
         items: [SearchBookItem],
@@ -105,6 +107,7 @@ struct SearchBooksResponse {
         skippedWebViewSourceCount: Int,
         enabledSourceCount: Int = 0,
         targetSourceCount: Int = 0,
+        cachedSourceCount: Int = 0,
         hasMore: Bool? = nil
     ) {
         self.items = items
@@ -115,6 +118,7 @@ struct SearchBooksResponse {
         self.hasMore = hasMore ?? !items.isEmpty
         self.enabledSourceCount = enabledSourceCount
         self.targetSourceCount = targetSourceCount
+        self.cachedSourceCount = cachedSourceCount
     }
 }
 
@@ -204,6 +208,42 @@ enum SearchSchedulingPolicy {
         return false
     }
 
+    /// 推荐等聚合场景的书源采样窗口：源不多时全跑（不牺牲覆盖），
+    /// 源很多时只跑排序靠前的一窗，`offset` 轮换让「换一批」换到不同源；
+    /// WebView 源在窗内封顶（单源成本高、车道只有 2–3 个），空位由普通源补。
+    /// 纯函数供单测锁定上限与轮换语义。
+    static func sampleWindow<Source>(
+        _ ranked: [Source],
+        limit: Int,
+        offset: Int,
+        isWebView: (Source) -> Bool,
+        webViewCap: Int = 8,
+        fullRunThreshold: Int = 120
+    ) -> [Source] {
+        guard limit > 0, ranked.count > fullRunThreshold, ranked.count > limit else { return ranked }
+        let start = ((offset % ranked.count) + ranked.count) % ranked.count
+        let rotated = Array(ranked[start...]) + Array(ranked[..<start])
+        var picked: [Source] = []
+        var webViewCount = 0
+        var deferredWebView: [Source] = []
+        for source in rotated {
+            if picked.count >= limit { break }
+            if isWebView(source) {
+                if webViewCount >= webViewCap {
+                    deferredWebView.append(source)
+                    continue
+                }
+                webViewCount += 1
+            }
+            picked.append(source)
+        }
+        // 普通源不足填满窗口时，用暂缓的 WebView 源补位（仍不超 limit）。
+        for source in deferredWebView where picked.count < limit {
+            picked.append(source)
+        }
+        return picked
+    }
+
     /// 排序：权重 → 用过的次数 → 名字；连续失败到阈值的源（站点管理里已标红）整体排到最后，
     /// 只是晚点轮到，不跳过——要不要停用由用户决定。
     static func rank<Source: SearchRankable>(
@@ -251,7 +291,7 @@ enum SearchKeywordVariant {
 struct SearchBooksUseCase {
     private let environment: AppEnvironment
     private let sourceRepository: SourceRepositoryProtocol
-    private let runner: SourceActionRunning
+    private let workflow: SourceReadingWorkflow
     private let deduplicator: SearchResultDeduplicator
     /// Set by the container; per-search summaries land in exports when present.
     private let appLogger: AppLogger?
@@ -263,6 +303,9 @@ struct SearchBooksUseCase {
     private let mirrorStore: SourceMirrorStore?
     /// 成功请求的耗时记忆：慢源排后面，快源早释放名额。失败/超时不写。
     private let latencyStore: SourceLatencyStore
+    /// 推荐管线专用搜索结果短缓存（关键词+书源，10 分钟 TTL）。
+    /// 仅 execute 传 maxTargetSources 时读写，普通搜索行为不变。
+    private let recommendationResultCache: RecommendationSearchResultCache
 
     init(
         environment: AppEnvironment,
@@ -274,11 +317,12 @@ struct SearchBooksUseCase {
         userDefaults: UserDefaults = .standard,
         healthStore: SourceSearchHealthStore? = nil,
         mirrorStore: SourceMirrorStore? = nil,
-        latencyStore: SourceLatencyStore = .shared
+        latencyStore: SourceLatencyStore = .shared,
+        recommendationResultCache: RecommendationSearchResultCache = .shared
     ) {
         self.environment = environment
         self.sourceRepository = sourceRepository
-        self.runner = runner
+        self.workflow = SourceReadingWorkflow(runner: runner, environment: environment)
         self.deduplicator = deduplicator
         self.appLogger = appLogger
         self.progressRepository = progressRepository
@@ -286,6 +330,7 @@ struct SearchBooksUseCase {
         self.healthStore = healthStore
         self.mirrorStore = mirrorStore
         self.latencyStore = latencyStore
+        self.recommendationResultCache = recommendationResultCache
     }
 
     /// 获取所有启用书源中出现过的可用分组列表
@@ -372,7 +417,11 @@ struct SearchBooksUseCase {
         page: Int = 1,
         observer: SearchProgressObserver = NoOpSearchProgressObserver(),
         excludingSourceIDs: Set<String> = [],
-        publishFirstNonemptyImmediately: Bool = false
+        publishFirstNonemptyImmediately: Bool = false,
+        maxTargetSources: Int? = nil,
+        sourceWindowOffset: Int = 0,
+        maxItemsPerSource: Int? = nil,
+        recallBudget: RecommendationRecallBudget? = nil
     ) async throws -> SearchBooksResponse {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -405,10 +454,59 @@ struct SearchBooksUseCase {
         }
         try Task.checkCancellation()
         let latencies = latencyStore.latencies(for: executionPool.map(\.alias))
-        let rankedSources = SearchSchedulingPolicy.rank(
+        let rankedAll = SearchSchedulingPolicy.rank(
             executionPool, usage: usage, flagged: healthStore?.flaggedAliases() ?? [], latencies: latencies
         )
             .filter { !excludingSourceIDs.contains($0.alias) }
+        // 推荐聚合传 maxTargetSources 时采样一窗源；普通搜索不传、行为不变。
+        // 采样叠加镜像去重（同域名同规则只跑代表 + 实测同后端组）、健康分排序
+        // （成功率/连续失败/延迟，快稳优先）、死源跳过 + 半开探测（每轮至多
+        // 2 个、按上次失败时间轮换）与域名分组轮换，底层仍是 sampleWindow
+        // 的窗口/轮换/WebView 封顶语义。
+        let rankedSources: [SearchSourceCandidate]
+        if let limit = maxTargetSources {
+            let health = healthStore?.healthByAlias() ?? [:]
+            rankedSources = RecommendationSourceSampling.select(
+                rankedAll,
+                limit: limit,
+                offset: sourceWindowOffset,
+                alias: { $0.alias },
+                mirrorKey: { candidate in
+                    RecommendationSourceSampling.mirrorKey(
+                        host: RecommendationSourceSampling.host(of: candidate.bookSourceUrl),
+                        searchActionID: candidate.searchActionID,
+                        ruleEngine: candidate.ruleEngine,
+                        sourceType: candidate.sourceType
+                    )
+                },
+                mirrorGroups: mirrorStore?.groups(among: rankedAll.map(\.alias)) ?? [],
+                groupKey: { candidate in
+                    RecommendationSourceSampling.groupKey(
+                        host: RecommendationSourceSampling.host(of: candidate.bookSourceUrl),
+                        sourceType: candidate.sourceType,
+                        alias: candidate.alias
+                    )
+                },
+                healthScore: { candidate in
+                    let record = health[candidate.alias]
+                    return SourceHealthScore.score(
+                        consecutiveFailures: record?.consecutiveFailures ?? 0,
+                        successRate: record?.successRate,
+                        sampleCount: record?.sampleCount ?? 0,
+                        latencyMs: latencies[candidate.alias]
+                    )
+                },
+                isDead: { candidate in
+                    SourceHealthScore.isDead(
+                        consecutiveFailures: health[candidate.alias]?.consecutiveFailures ?? 0
+                    )
+                },
+                isWebView: { $0.usesWebViewForSearch },
+                lastFailureAt: { health[$0.alias]?.lastFailureAt }
+            )
+        } else {
+            rankedSources = rankedAll
+        }
         if rankedSources.isEmpty {
             // Resume path with nothing left: not an error, just no work.
             guard excludingSourceIDs.isEmpty else {
@@ -424,33 +522,41 @@ struct SearchBooksUseCase {
             }
             throw ReaderError.invalidSource("当前没有可用于搜索的书源")
         }
+        // 两条车道并行：普通源一条（用户配置的并发数），WebView 源一条（webViewLaneLimit()）。
+        // 原来是两批先后跑，WebView 源要等最后一个普通源超时才开始——真机上空等 12–13 秒，
+        // 906 源时第一个 WebView 源排到第 118 秒。
+        // 推荐召回传预算时两条车道合计封顶（每路 8）：四路并行全局峰值约 32，
+        // 不再照抄普通搜索的 32/路；普通搜索不传预算、并发完全不变。
+        let thermalState = ProcessInfo.processInfo.thermalState
+        let httpCandidates = rankedSources.filter { !$0.usesWebViewForSearch }
+        let webViewCandidates = rankedSources.filter { $0.usesWebViewForSearch }
+        let configuredHTTP = SearchSchedulingPolicy.concurrency(
+            configured: environment.maxSearchConcurrency, thermalState: thermalState
+        )
+        let configuredWebView = SearchSchedulingPolicy.concurrency(
+            configured: SearchSchedulingPolicy.webViewLaneLimit(), thermalState: thermalState
+        )
+        let laneLimits = recallBudget?.laneLimits(
+            configuredHTTP: configuredHTTP,
+            configuredWebView: configuredWebView,
+            hasWebViewCandidates: !webViewCandidates.isEmpty
+        ) ?? (http: configuredHTTP, webView: configuredWebView)
+        var lanes: [SearchLane] = isSingleSourceSearch
+            ? [SearchLane(kind: .http, candidates: rankedSources, limit: 1)]
+            : [
+                SearchLane(kind: .http, candidates: httpCandidates, limit: laneLimits.http),
+                SearchLane(kind: .webView, candidates: webViewCandidates, limit: laneLimits.webView)
+            ]
+        let skippedWebViewSourceCount = 0
         if let appLogger {
             await appLogger.log(
-                "search start: keyword=\(trimmed) targets=\(rankedSources.count) concurrency=\(environment.maxSearchConcurrency)"
+                "search start: keyword=\(trimmed) targets=\(rankedSources.count)"
+                    + " concurrency=\(lanes.filter { !$0.sources.isEmpty }.map(\.limit).reduce(0, +))"
                     + " loadSources=\(loadSourcesMs)ms ready=\(elapsedMs())ms",
                 category: .search
             )
         }
         await observer.searchStarted(targetSourceCount: rankedSources.count)
-        // 两条车道并行：普通源一条（用户配置的并发数），WebView 源一条（webViewLaneLimit()）。
-        // 原来是两批先后跑，WebView 源要等最后一个普通源超时才开始——真机上空等 12–13 秒，
-        // 906 源时第一个 WebView 源排到第 118 秒。
-        let thermalState = ProcessInfo.processInfo.thermalState
-        var lanes: [SearchLane] = isSingleSourceSearch
-            ? [SearchLane(kind: .http, candidates: rankedSources, limit: 1)]
-            : [
-                SearchLane(
-                    kind: .http,
-                    candidates: rankedSources.filter { !$0.usesWebViewForSearch },
-                    limit: SearchSchedulingPolicy.concurrency(configured: environment.maxSearchConcurrency, thermalState: thermalState)
-                ),
-                SearchLane(
-                    kind: .webView,
-                    candidates: rankedSources.filter { $0.usesWebViewForSearch },
-                    limit: SearchSchedulingPolicy.concurrency(configured: SearchSchedulingPolicy.webViewLaneLimit(), thermalState: thermalState)
-                )
-            ]
-        let skippedWebViewSourceCount = 0
 
         var accumulatedRawItems: [SearchBookItem] = []
         var allReports: [SourceRunReport] = []
@@ -459,26 +565,89 @@ struct SearchBooksUseCase {
         var firstResultLogged = false
         var didPublishNonemptyResults = false
         var timedOutCount = 0
+        var cachedHitCount = 0
+        var earlyStopReason: String?
+        let earlyStopFlag = SearchEarlyStopFlag()
         var mirrorSignatures: [String: String] = [:]
+        /// 截止时仍在飞且已跑满大半个截止期的慢源（候选 + 已耗时）：
+        /// 任务组 break 后子任务的 [skipped] 结果被丢弃，这里在 break 前
+        /// 登记，组外合成 [slow] 报告记健康账 + 负缓存。候选够量早停
+        /// （sufficient）不登记——那不是慢的证据。
+        var deadlineSlowSources: [(candidate: SearchSourceCandidate, elapsed: TimeInterval)] = []
 
         try await withThrowingTaskGroup(of: SearchExecutionResult.self) { group in
             var nextIndex = 0
+            // 在飞登记（仅推荐预算时）：index → 候选与开跑时刻。
+            // 只在任务组父任务里读写（enqueue/收结果同线程），子任务不碰。
+            var inFlight: [Int: (candidate: SearchSourceCandidate, startedAt: TimeInterval)] = [:]
+
+            func collectDeadlineSlowSources() {
+                guard let recallBudget else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                // 临截止才开跑的源不算慢：至少跑满截止期的 3/4 仍无结果
+                // 才记慢失败，避免补位源被误伤降分。
+                let threshold = recallBudget.deadline * 0.75
+                for entry in inFlight.values {
+                    let elapsed = now - entry.startedAt
+                    if elapsed >= threshold {
+                        deadlineSlowSources.append((entry.candidate, elapsed))
+                    }
+                }
+                inFlight.removeAll()
+            }
 
             func enqueue(lane laneIndex: Int) -> Bool {
                 guard let source = lanes[laneIndex].takeNext() else { return false }
                 let index = nextIndex
                 nextIndex += 1
-                let timeout = SearchSchedulingPolicy.perSourceTimeout(
+                if recallBudget != nil {
+                    inFlight[index] = (source, ProcessInfo.processInfo.systemUptime)
+                }
+                let policyTimeout = SearchSchedulingPolicy.perSourceTimeout(
                     requestTimeout: environment.requestTimeout,
                     isSingleSource: isSingleSourceSearch,
                     usesWebView: lanes[laneIndex].kind == .webView,
                     latencyMs: latencies[source.alias]
                 )
+                // 推荐召回预算收紧单源超时（慢源尾巴不等 10 秒）；普通搜索不传预算不变。
+                let timeout = recallBudget?.cappedTimeout(policyTimeout) ?? policyTimeout
+                // 推荐结果缓存只在采样分支启用；普通搜索（含单源/翻页）不读不写。
+                let resultCache = maxTargetSources != nil && searchPage == 1
+                    ? recommendationResultCache : nil
                 group.addTask {
                     do {
                         try Task.checkCancellation()
+                        if let resultCache,
+                           let cached = resultCache.outcome(
+                               keyword: trimmed, alias: source.alias,
+                               fingerprint: RecommendationSearchResultCache.fingerprint(for: source)
+                           ) {
+                            // 命中免请求（含失败/空结果负缓存）；elapsedMs 0 不写延迟记忆，
+                            // [cached] 标记让健康记账不把命中算作新的成功/失败证据。
+                            return SearchExecutionResult(
+                                index: index,
+                                lane: laneIndex,
+                                items: cached.items,
+                                report: SourceRunReport(
+                                    sourceID: source.alias,
+                                    sourceName: source.name,
+                                    actionID: source.searchActionID,
+                                    success: !cached.isNegative,
+                                    runtimeEngine: "http",
+                                    requestURL: nil,
+                                    resolvedSourceAlias: source.alias,
+                                    message: cached.isNegative ? "[cached-fail]" : "[cached]",
+                                    elapsedMs: 0
+                                ),
+                                timedOut: false
+                            )
+                        }
                         guard let stored = try await sourceRepository.loadSearchSource(source) else {
-                            // 规则解不出来（或刚被停用、删除）：记一条失败，进度照样走完。
+                            // 规则解不出来（或刚被停用、删除）：记一条失败并负缓存，短时不重试。
+                            resultCache?.storeNegative(
+                                keyword: trimmed, alias: source.alias,
+                                fingerprint: RecommendationSearchResultCache.fingerprint(for: source)
+                            )
                             return SearchExecutionResult(
                                 index: index,
                                 lane: laneIndex,
@@ -505,13 +674,56 @@ struct SearchBooksUseCase {
                             resultFilter: resultFilter,
                             timeout: timeout
                         )
+                        if let resultCache {
+                            if success.1.success {
+                                resultCache.store(
+                                    success.0, keyword: trimmed, alias: source.alias,
+                                    fingerprint: RecommendationSearchResultCache.fingerprint(for: source)
+                                )
+                            } else {
+                                // 成功返回但报告为失败（空结果等）同样负缓存，短时不重打。
+                                resultCache.storeNegative(
+                                    keyword: trimmed, alias: source.alias,
+                                    fingerprint: RecommendationSearchResultCache.fingerprint(for: source)
+                                )
+                            }
+                        }
                         try Task.checkCancellation()
                         return SearchExecutionResult(index: index, lane: laneIndex, items: success.0, report: success.1, timedOut: false)
                     } catch is CancellationError {
+                        // 召回预算早停触发的取消不是用户取消：转成跳过结果，
+                        // 让任务组正常收尾并保留已到候选；外部取消照常抛出。
+                        if earlyStopFlag.isTriggered {
+                            return SearchExecutionResult(
+                                index: index,
+                                lane: laneIndex,
+                                items: [],
+                                report: SourceRunReport(
+                                    sourceID: source.alias,
+                                    sourceName: source.name,
+                                    actionID: source.searchActionID,
+                                    success: true,
+                                    runtimeEngine: "http",
+                                    requestURL: nil,
+                                    resolvedSourceAlias: source.alias,
+                                    message: "[skipped] early-stop",
+                                    elapsedMs: 0
+                                ),
+                                timedOut: false
+                            )
+                        }
                         throw CancellationError()
                     } catch {
                         let outcome = SourceExecutionOutcomeClassifier.classify(error)
                         let taggedMessage = SearchSchedulingPolicy.taggedFailureMessage(for: error, outcome: outcome)
+                        // 失败/超时/无结果负缓存（被拦需用户处理登录验证，不缓存）：
+                        // 同关键词短时重复不再把这批源全量重打。
+                        if let resultCache, outcome != .blocked {
+                            resultCache.storeNegative(
+                                keyword: trimmed, alias: source.alias,
+                                fingerprint: RecommendationSearchResultCache.fingerprint(for: source)
+                            )
+                        }
                         return SearchExecutionResult(
                             index: index,
                             lane: laneIndex,
@@ -539,16 +751,63 @@ struct SearchBooksUseCase {
                     guard enqueue(lane: laneIndex) else { break }
                 }
             }
+            // 召回预算截止哨兵：所有在途源都慢时也要到点收尾，
+            // 不能等某个结果回来才检查截止时间。lane = -1 标识哨兵。
+            if let recallBudget {
+                group.addTask {
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(recallBudget.deadline * 1_000_000_000)
+                    )
+                    return SearchExecutionResult(
+                        index: -1,
+                        lane: -1,
+                        items: [],
+                        report: SourceRunReport(
+                            sourceID: "", sourceName: "", actionID: "",
+                            success: true, runtimeEngine: "http", requestURL: nil,
+                            resolvedSourceAlias: "", message: "[skipped] deadline",
+                            elapsedMs: 0
+                        ),
+                        timedOut: false
+                    )
+                }
+            }
 
             while let result = try await group.next() {
+                // 截止哨兵到达：截断慢源尾巴，保留已到候选；
+                // 在飞慢源先登记，组外记 [slow] 健康账。
+                if result.lane == -1 {
+                    earlyStopReason = "deadline"
+                    collectDeadlineSlowSources()
+                    earlyStopFlag.trigger()
+                    group.cancelAll()
+                    break
+                }
+                inFlight[result.index] = nil
                 if result.timedOut { timedOutCount += 1 }
+                if (result.report.message ?? "").hasPrefix("[cached") {
+                    cachedHitCount += 1
+                }
+                let isSkipped = (result.report.message ?? "").hasPrefix("[skipped]")
                 if mirrorStore != nil, !isSingleSourceSearch, searchPage == 1,
                    let signature = SourceMirrorStore.signature(of: result.items) {
                     mirrorSignatures[result.report.sourceID] = signature
                 }
-                let filtered = Self.applyPerSourceFilter(result.items, keyword: trimmed, mode: resultFilter)
+                var filtered = Self.applyPerSourceFilter(result.items, keyword: trimmed, mode: resultFilter)
+                // 聚合推荐只需每源头部结果；封顶避免单源刷屏撑大累积池与去重成本。
+                if let maxItemsPerSource, filtered.count > maxItemsPerSource {
+                    filtered = Array(filtered.prefix(maxItemsPerSource))
+                }
                 accumulatedRawItems.append(contentsOf: filtered)
-                allReports.append(result.report)
+                // 单路候选硬封顶：超出部分不进合并/去重/排序。
+                if let recallBudget, accumulatedRawItems.count > recallBudget.maxItems {
+                    accumulatedRawItems = Array(
+                        accumulatedRawItems.prefix(recallBudget.cappedCount(accumulatedRawItems.count))
+                    )
+                }
+                if !isSkipped {
+                    allReports.append(result.report)
+                }
                 if result.report.success, result.report.elapsedMs > 0 {
                     latencyStore.record(alias: result.report.sourceID, elapsedMs: result.report.elapsedMs)
                 }
@@ -567,8 +826,31 @@ struct SearchBooksUseCase {
                 }
 
                 try Task.checkCancellation()
+                // 召回预算：候选已够或到截止时间即早停，不再补源、不等慢源尾巴；
+                // 全部源已报告时同样收尾（不等截止哨兵）。
+                if let recallBudget,
+                   recallBudget.shouldStop(
+                       elapsed: TimeInterval(elapsedMs()) / 1000,
+                       accumulatedItems: accumulatedRawItems.count
+                   ) {
+                    earlyStopReason = accumulatedRawItems.count >= recallBudget.sufficientItems
+                        ? "sufficient" : "deadline"
+                    if earlyStopReason == "deadline" {
+                        collectDeadlineSlowSources()
+                    }
+                    earlyStopFlag.trigger()
+                    group.cancelAll()
+                    break
+                }
+                if recallBudget != nil, allReports.count >= rankedSources.count {
+                    earlyStopFlag.trigger()
+                    group.cancelAll()
+                    break
+                }
                 // 谁空出名额就补谁的车道，两条车道互不等待。
-                _ = enqueue(lane: result.lane)
+                if !isSkipped {
+                    _ = enqueue(lane: result.lane)
+                }
                 let now = ProcessInfo.processInfo.systemUptime
                 // Merge at the producer: UI throttling alone still performs
                 // a full dedup/sort for every source in a burst.
@@ -592,6 +874,39 @@ struct SearchBooksUseCase {
             }
         }
         try Task.checkCancellation()
+
+        // 截止慢源记账：合成 [slow] 失败报告进 allReports，健康记账
+        // （连续计数 + 成功率）与日志口径与普通失败一致、消息可区分；
+        // 同步负缓存，同关键词短时不重打。截止后刚成功并已入正缓存的
+        // 源不误伤（子任务在取消检查前已写缓存）。
+        if !deadlineSlowSources.isEmpty {
+            let resultCache = maxTargetSources != nil && searchPage == 1
+                ? recommendationResultCache : nil
+            for slow in deadlineSlowSources {
+                let fingerprint = RecommendationSearchResultCache.fingerprint(for: slow.candidate)
+                if let resultCache,
+                   let cached = resultCache.outcome(
+                       keyword: trimmed, alias: slow.candidate.alias, fingerprint: fingerprint
+                   ), !cached.isNegative, !cached.items.isEmpty {
+                    continue
+                }
+                resultCache?.storeNegative(
+                    keyword: trimmed, alias: slow.candidate.alias, fingerprint: fingerprint
+                )
+                timedOutCount += 1
+                allReports.append(SourceRunReport(
+                    sourceID: slow.candidate.alias,
+                    sourceName: slow.candidate.name,
+                    actionID: slow.candidate.searchActionID,
+                    success: false,
+                    runtimeEngine: "http",
+                    requestURL: nil,
+                    resolvedSourceAlias: slow.candidate.alias,
+                    message: "[slow] deadline",
+                    elapsedMs: Int(slow.elapsed * 1000)
+                ))
+            }
+        }
 
         let finalDeduplicated = deduplicator.mergeSearchResults(
             accumulatedRawItems,
@@ -628,6 +943,9 @@ struct SearchBooksUseCase {
             var summary = "search finish: keyword=\(trimmed) targets=\(rankedSources.count) items=\(finalDeduplicated.count) total=\(elapsedMs())ms"
                 + " lanes=" + lanes.map { "\($0.kind.rawValue):\($0.sources.count)/\($0.limit)" }.joined(separator: ",")
                 + " timedOut=\(timedOutCount) empty=\(emptyCount)"
+            if let earlyStopReason {
+                summary += " earlyStop=\(earlyStopReason) slow=\(deadlineSlowSources.count)"
+            }
             if !failedReports.isEmpty {
                 summary += " failed=\(failedReports.count)"
             }
@@ -656,6 +974,7 @@ struct SearchBooksUseCase {
             skippedWebViewSourceCount: skippedWebViewSourceCount,
             enabledSourceCount: enabledSources.count,
             targetSourceCount: rankedSources.count,
+            cachedSourceCount: cachedHitCount,
             hasMore: hasMore
         )
     }
@@ -701,27 +1020,10 @@ struct SearchBooksUseCase {
         usesXBSKeywordPrefilter: Bool,
         timeout: TimeInterval
     ) async throws -> ([SearchBookItem], SourceRunReport) {
-        let runner = self.runner
+        let workflow = self.workflow
         return try await withSearchSourceTimeout(seconds: timeout) {
-            // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission 注释），
-            // 旧系统通过普通参数传递过滤策略，避免触发 TaskLocal 写操作。
-            if #available(iOS 17.0, *) {
-                return try await XBSSearchKeywordFilter.$isEnabled.withValue(usesXBSKeywordPrefilter) {
-                    try await runner.runSearch(
-                        source: source,
-                        keyword: keyword,
-                        page: page,
-                        usesXBSKeywordPrefilter: usesXBSKeywordPrefilter
-                    )
-                }
-            } else {
-                return try await runner.runSearch(
-                    source: source,
-                    keyword: keyword,
-                    page: page,
-                    usesXBSKeywordPrefilter: usesXBSKeywordPrefilter
-                )
-            }
+            try await workflow.search(source: source, keyword: keyword, page: page,
+                                      usesXBSKeywordPrefilter: usesXBSKeywordPrefilter)
         }
     }
 
@@ -931,6 +1233,25 @@ extension SearchResultDeduplicator {
             }
         }
         return exact + partial
+    }
+}
+
+/// 召回预算早停标记：区分「预算截断触发的取消」与外部取消，
+/// 前者转成跳过结果保留已到候选，后者照常抛出。
+private final class SearchEarlyStopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var triggered = false
+
+    var isTriggered: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return triggered
+    }
+
+    func trigger() {
+        lock.lock()
+        triggered = true
+        lock.unlock()
     }
 }
 
@@ -1178,20 +1499,20 @@ enum SourceCheckMode: String, Codable, Hashable, Sendable, CaseIterable, Identif
 
 struct SourceCheckService {
     private let sourceRepository: SourceRepositoryProtocol
-    private let runner: SourceActionRunning
+    private let workflow: SourceReadingWorkflow
     private let defaultKeyword: String
     private let timeout: TimeInterval
     private let options: SourceCheckOptions
 
     init(
         sourceRepository: SourceRepositoryProtocol,
-        runner: SourceActionRunning,
+        workflow: SourceReadingWorkflow,
         defaultKeyword: String = "我的",
         timeout: TimeInterval = 180,
         options: SourceCheckOptions = SourceCheckOptions()
     ) {
         self.sourceRepository = sourceRepository
-        self.runner = runner
+        self.workflow = workflow
         self.defaultKeyword = defaultKeyword
         self.timeout = timeout
         self.options = options
@@ -1239,6 +1560,19 @@ struct SourceCheckService {
             )
             lastTick = now
             lock.unlock()
+        }
+
+        /// 拒绝访问会抛错，调用方只有在成功返回后才记录正常阶段。
+        /// 在这里记录真正中断的阶段，不保存登录地址等请求信息。
+        func run<T>(_ stage: String, _ operation: () async throws -> T) async throws -> T {
+            do {
+                return try await operation()
+            } catch {
+                if !Task.isCancelled, SourceExecutionOutcomeClassifier.classify(error) == .blocked {
+                    report(stage: stage, outcome: .blocked, message: "访问受限")
+                }
+                throw error
+            }
         }
 
         func snapshot() -> [SourceCheckStageReport] {
@@ -1375,7 +1709,6 @@ struct SourceCheckService {
             return try await checkQuickFlow(source: source, collector: collector)
         }
         let keyword = checkKeyword(for: source)
-        let normalized = source.normalized
         var failureGroups: [String] = []
         // Reading samples one flow: search when the source can search,
         // otherwise discovery. Full runs both (honoring custom toggles).
@@ -1385,7 +1718,9 @@ struct SourceCheckService {
 
         if runSearchFlow {
             if canSearch {
-                let searchOutput = try await runner.runSearch(source: normalized, keyword: keyword, page: 1)
+                let searchOutput = try await collector.run("search") {
+                    try await workflow.probeSearch(source: source, keyword: keyword)
+                }
                 try Task.checkCancellation()
                 if let searchItem = searchOutput.0.first {
                     collector.report(stage: "search", outcome: .success)
@@ -1415,15 +1750,11 @@ struct SourceCheckService {
                 failureGroups.append("发现规则为空")
                 collector.report(stage: "discovery", outcome: .fail, message: "发现规则为空")
             } else {
-                let discoveryOutput = try await runner.runBookWorld(
-                    source: normalized,
-                    category: discoveryAction.category,
-                    filterKey: nil,
-                    filterValue: nil,
-                    extraFilters: [:],
-                    actionOverride: discoveryAction.action,
-                    pageIndex: 1
-                )
+                let discoveryOutput = try await collector.run("discovery") {
+                    try await workflow.probeDiscovery(
+                        source: source, category: discoveryAction.category, action: discoveryAction.action
+                    )
+                }
                 try Task.checkCancellation()
                 if let discoveryItem = discoveryOutput.0.first {
                     collector.report(stage: "discovery", outcome: .success)
@@ -1469,9 +1800,10 @@ struct SourceCheckService {
         collector: SourceCheckStageCollector
     ) async throws -> SourceCheckResult {
         let keyword = checkKeyword(for: source)
-        let normalized = source.normalized
         if hasSearchRule(source) {
-            let output = try await runner.runSearch(source: normalized, keyword: keyword, page: 1)
+            let output = try await collector.run("search") {
+                try await workflow.probeSearch(source: source, keyword: keyword)
+            }
             try Task.checkCancellation()
             if output.0.first != nil {
                 collector.report(stage: "search", outcome: .success)
@@ -1484,15 +1816,11 @@ struct SourceCheckService {
             collector.report(stage: "discovery", outcome: .fail, message: "发现规则为空")
             return failureResult(source: source, keyword: keyword, group: "发现规则为空", stages: collector.snapshot())
         }
-        let output = try await runner.runBookWorld(
-            source: normalized,
-            category: discoveryAction.category,
-            filterKey: nil,
-            filterValue: nil,
-            extraFilters: [:],
-            actionOverride: discoveryAction.action,
-            pageIndex: 1
-        )
+        let output = try await collector.run("discovery") {
+            try await workflow.probeDiscovery(
+                source: source, category: discoveryAction.category, action: discoveryAction.action
+            )
+        }
         try Task.checkCancellation()
         if output.0.first != nil {
             collector.report(stage: "discovery", outcome: .success)
@@ -1539,89 +1867,28 @@ struct SourceCheckService {
         guard options.checkInfo else {
             return []
         }
-        let normalized = source.normalized
-        let searchBookContext = SourceProbeBookContext.search(item)
-        let detailOutput = try await runner.runBookDetail(
-            source: normalized,
-            inputURL: item.detailUrl,
-            book: searchBookContext
-        )
-        try Task.checkCancellation()
-        collector.report(stage: "\(stagePrefix).detail", outcome: .success)
-
-        guard options.checkCategory, !isFileSource(source) else {
-            return []
+        let probe = try await collector.run("\(stagePrefix).detail") {
+            try await workflow.probeDetail(source: source, url: item.detailUrl, item: item)
         }
-
-        let detail = detailOutput.0
-        let chapterListURL = (detail.chapterListUrl ?? detail.url ?? item.detailUrl)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !chapterListURL.isEmpty else {
+        collector.report(stage: "\(stagePrefix).detail", outcome: .success)
+        guard options.checkCategory, !isFileSource(source) else { return [] }
+        guard !probe.catalog.url.isEmpty else {
             collector.report(stage: "\(stagePrefix).chapterList", outcome: .fail, message: "目录 URL 为空")
             return ["\(groupPrefix)目录失效"]
         }
 
-        let bookContext = SourceProbeBookContext.catalog(searchBookContext, detail: detail, chapterListURL: chapterListURL)
-        let chapterOutput = try await runner.runChapterList(
-            source: normalized,
-            inputURL: chapterListURL,
-            book: bookContext,
-            runPreUpdateJs: true
-        )
-        try Task.checkCancellation()
-        let readableChapters = chapterOutput.0.filter { !$0.isVolume }
-        guard let firstChapter = readableChapters.first else {
+        let (chapters, _) = try await collector.run("\(stagePrefix).chapterList") {
+            try await workflow.probeCatalog(source: source, context: probe.catalog)
+        }
+        guard let request = probe.catalog.firstRequest(in: chapters) else {
             collector.report(stage: "\(stagePrefix).chapterList", outcome: .fail, message: "目录为空")
             return ["\(groupPrefix)目录失效"]
         }
-        collector.report(stage: "\(stagePrefix).chapterList", outcome: .success, message: "chapters=\(readableChapters.count)")
-
-        guard options.checkContent else {
-            return []
+        collector.report(stage: "\(stagePrefix).chapterList", outcome: .success, message: "chapters=\(chapters.count)")
+        guard options.checkContent else { return [] }
+        let (_, readable) = try await collector.run("\(stagePrefix).chapterContent") {
+            try await workflow.probeChapter(source: source, context: probe.catalog, request: request)
         }
-
-        let nextChapterURL = readableChapters.dropFirst().first?.url ?? firstChapter.url
-        let runtimeKind = await BookRuntimeKindStore.shared.automaticSourceType(
-            sourceID: source.alias, urls: [item.detailUrl, detail.url, chapterListURL]
-        )
-        let itemKind = (item.sourceType ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        // 列表解析时按书声明的类型可能是别名或数字，统一与 BookSourceKind 对齐后再参与探测。
-        let declaredItemKind: String? = {
-            guard !itemKind.isEmpty else { return nil }
-            let normalized = normalizedSourceType(itemKind)
-            guard isKnownCanonicalSourceType(normalized) else { return nil }
-            return BookSourceKind(stringValue: normalized).stringValue
-        }()
-        let kind = runtimeKind ?? declaredItemKind ?? normalized.sourceType.lowercased()
-        try Task.checkCancellation()
-        // iOS 16.0–16.3 TaskLocal.withValue 崩溃（详见 SourcePipelineAdmission 注释）。
-        // 老系统跳过：正文按默认 decodeInlineImages（true）解析，漫画封面探测行为略有差异但不崩。
-        let runChapterContentForProbe: () async throws -> (ChapterContentModel, SourceRunReport) = {
-            try await runner.runChapterContent(
-                source: normalized,
-                inputURL: firstChapter.url,
-                maxPageCount: 2,
-                nextChapterURL: nextChapterURL,
-                chapterTitle: firstChapter.title,
-                book: bookContext,
-                chapterVariables: firstChapter.ruleVariables
-            )
-        }
-        let contentOutput: (ChapterContentModel, SourceRunReport)
-        if #available(iOS 17.0, *) {
-            contentOutput = try await ChapterContentManifestOptions.$decodeInlineImages.withValue(kind != "comic") {
-                try await runChapterContentForProbe()
-            }
-        } else {
-            contentOutput = try await runChapterContentForProbe()
-        }
-        try Task.checkCancellation()
-        let readable = Self.isProbeChapterContentReadable(
-            contentOutput.0,
-            report: contentOutput.1,
-            chapterURL: firstChapter.url,
-            expectedKind: kind
-        )
         guard readable else {
             collector.report(stage: "\(stagePrefix).chapterContent", outcome: .fail, message: "正文为空或不可读")
             return ["\(groupPrefix)正文失效"]
@@ -1629,51 +1896,6 @@ struct SourceCheckService {
         collector.report(stage: "\(stagePrefix).chapterContent", outcome: .success)
 
         return []
-    }
-
-    static func isProbeChapterContentReadable(
-        _ content: ChapterContentModel,
-        report: SourceRunReport? = nil,
-        chapterURL: String,
-        expectedKind: String
-    ) -> Bool {
-        let normalizedKind = expectedKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch normalizedKind {
-        case "audio", "video":
-            let url = URL(string: content.cleanContent.trimmingCharacters(in: .whitespacesAndNewlines))
-            return ["http", "https"].contains(url?.scheme?.lowercased() ?? "") && url?.host?.isEmpty == false
-        case "comic":
-            if case .success(let images) = ComicImageListExtractor.extract(
-                from: content.rawContent, chapterURL: content.finalURL ?? chapterURL
-            ) {
-                return !images.isEmpty
-            }
-            return false
-        default:
-            if ReadingDataHealth.isReadableChapterContent(content, requestedURL: chapterURL) {
-                return true
-            }
-            guard let detected = BookContentModeDetector.detect(
-                content: content,
-                chapterURL: chapterURL,
-                report: report
-            ) else {
-                return false
-            }
-            switch detected {
-            case .audio, .video:
-                return true
-            case .comic:
-                if case .success(let images) = ComicImageListExtractor.extract(
-                    from: content.rawContent, chapterURL: content.finalURL ?? chapterURL
-                ) {
-                    return !images.isEmpty
-                }
-                return false
-            case .text, .file:
-                return false
-            }
-        }
     }
 
     private func hasSearchRule(_ source: StoredSource) -> Bool {
@@ -1750,21 +1972,16 @@ struct SourceCheckService {
         error: Error? = nil,
         stages: [SourceCheckStageReport] = []
     ) -> SourceCheckResult {
-        let outcome: SourceCheckOutcome
-        switch error as? ReaderError {
-        case .sourceBlocked?, .sourceAccessDenied?:
-            outcome = .blocked
-        default:
-            outcome = SourceCheckOutcome(executionOutcome: SourceExecutionOutcomeClassifier.classify(error ?? ReaderError.parserFailure(group)))
-        }
+        let outcome = SourceCheckOutcome(executionOutcome:
+            SourceExecutionOutcomeClassifier.classify(error ?? ReaderError.parserFailure(group)))
         return SourceCheckResult(
             sourceAlias: source.alias,
             sourceName: source.source.sourceName,
             keyword: keyword,
             outcome: outcome,
-            failureGroup: group,
+            failureGroup: outcome == .blocked ? "访问受限" : group,
             stages: stages.isEmpty
-                ? [SourceCheckStageReport(stage: "check", outcome: .fail, message: error?.localizedDescription ?? group)]
+                ? [SourceCheckStageReport(stage: "check", outcome: outcome, message: error?.localizedDescription ?? group)]
                 : stages
         )
     }

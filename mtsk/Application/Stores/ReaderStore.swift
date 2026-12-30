@@ -2047,6 +2047,8 @@ final class ReaderStore: ObservableObject {
         chapterReviewsMessage = nil
         isLoadingChapterReviews = true
         chapterReviewsKey = key
+        let book = readerBookReviewMetadata
+        let next = nextChapterURL(after: chapter)
         chapterReviewsTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -2054,7 +2056,8 @@ final class ReaderStore: ObservableObject {
                     sourceID: chapter.sourceID,
                     chapterURL: chapter.url,
                     title: chapter.title,
-                    nextChapterURL: self.nextChapterURL(after: chapter)
+                    nextChapterURL: next,
+                    book: book, chapterVariables: chapter.ruleVariables, chapterIndex: chapter.index
                 ).0
                 guard !Task.isCancelled else { return }
                 self.chapterReviews = reviews
@@ -2774,11 +2777,11 @@ final class ReaderStore: ObservableObject {
                    prefix.count > chapters.count,
                    expectedLoadGeneration.map({ isCurrentChapterLoad($0) }) != false,
                    let matched = prefix.first(where: { chaptersRepresentSameChapter($0, currentChapter) }) {
-                    let visibleID = chapters.indices.contains(pageWindowCenterChapterIndex)
-                        ? chapters[pageWindowCenterChapterIndex].id : currentChapter.id
+                    let visibleChapter = chapters.indices.contains(pageWindowCenterChapterIndex)
+                        ? chapters[pageWindowCenterChapterIndex] : currentChapter
                     catalogSnapshot = prefixCatalog
                     currentChapter = matched
-                    reconcileChapterSlots(visibleChapterID: visibleID)
+                    reconcileChapterSlots(visibleChapter: visibleChapter)
                     openingTrace?.mark("catalogNeighborPrefixReady", count: prefix.count)
                     catalogNotice = "当前章节已就绪，正在后台补全目录。"
                     schedulePrefetchIfNeeded(around: chapterIndex)
@@ -2790,8 +2793,8 @@ final class ReaderStore: ObservableObject {
             let loadedCatalog = try await ChapterCatalogSnapshot.prepare(chapters: loaded)
             try Task.checkCancellation()
             guard bookID == expectedBookID, currentChapter.sourceID == expectedSourceID else { return false }
-            let visibleID = chapters.indices.contains(pageWindowCenterChapterIndex)
-                ? chapters[pageWindowCenterChapterIndex].id : currentChapter.id
+            let visibleChapter = chapters.indices.contains(pageWindowCenterChapterIndex)
+                ? chapters[pageWindowCenterChapterIndex] : currentChapter
             if let expectedLoadGeneration,
                !isCurrentChapterLoad(expectedLoadGeneration) {
                 return false
@@ -2837,7 +2840,7 @@ final class ReaderStore: ObservableObject {
                 guard bookID == expectedBookID, currentChapter.sourceID == expectedSourceID else { return false }
                 initialCatalogNeedsRefresh = complete?.isEmpty != false
             } else { initialCatalogNeedsRefresh = false }
-            reconcileChapterSlots(visibleChapterID: visibleID)
+            reconcileChapterSlots(visibleChapter: visibleChapter)
             openingTrace?.mark("catalogReconciled", count: loaded.count)
             catalogNotice = initialCatalogNeedsRefresh ? "当前章节已就绪，目录尚未完整加载。" :
                 (hasUsableCatalog ? nil : "目录暂未完整加载，可先继续阅读当前章节。")
@@ -2864,17 +2867,39 @@ final class ReaderStore: ObservableObject {
     }
 
     /// A prefix can acquire volume rows or lose duplicate URLs at finalization.
-    /// Keep cached text attached to chapter identity when array positions move.
-    private func reconcileChapterSlots(visibleChapterID: String) {
-        let indices = catalogSnapshot.firstOffsetByID
+    /// Keep cached text attached to chapter identity when array positions move,
+    /// falling back to canonical chapter URL matching when legacy caches carried
+    /// a different `bookUrl`.
+    private func reconciledCatalogIndex(chapterID: String, chapterURL: String, sourceID: String) -> Int? {
+        if let index = catalogSnapshot.firstOffsetByID[chapterID] {
+            return index
+        }
+        guard let matched = catalogSnapshot.firstURLMatch(chapterURL),
+              matched.sourceID == sourceID else {
+            return nil
+        }
+        return catalogSnapshot.firstOffsetByID[matched.id]
+    }
+
+    private func reconcileChapterSlots(visibleChapter: ChapterItem) {
         var remapped: [Int: ReaderChapterContentSlot] = [:]
         for slot in pageWindowSlots.values {
-            guard let index = indices[slot.chapterID] else { continue }
-            remapped[index] = makeContentSlot(for: chapters[index], content: slot.content)
+            guard let index = reconciledCatalogIndex(
+                chapterID: slot.chapterID,
+                chapterURL: slot.chapterURL,
+                sourceID: slot.content.sourceID
+            ) else { continue }
+            let chapter = chapters[index]
+            remapped[index] = makeContentSlot(for: chapter, content: slot.content)
+            automaticPrefetchAttemptedKeys.insert(contentCacheKey(for: chapter))
         }
         pageWindowSlots = remapped
         if let content { currentChapterSlot = makeContentSlot(for: currentChapter, content: content) }
-        pageWindowCenterChapterIndex = indices[visibleChapterID] ?? chapterIndex
+        pageWindowCenterChapterIndex = reconciledCatalogIndex(
+            chapterID: visibleChapter.id,
+            chapterURL: visibleChapter.url,
+            sourceID: visibleChapter.sourceID
+        ) ?? chapterIndex
         previousChapterSlot = readableChapterIndex(before: chapterIndex).flatMap { remapped[$0] }
         nextChapterSlot = readableChapterIndex(after: chapterIndex).flatMap { remapped[$0] }
         refreshAdjacentPageCandidates()
@@ -3578,12 +3603,7 @@ final class ReaderStore: ObservableObject {
             "name": title,
             "title": title
         ]
-        if let chapterBase = Self.trimmedNonEmptyString(chapter.baseUrl) ?? Self.trimmedNonEmptyString(chapter.detailUrl) {
-            context["chapterBaseUrl"] = chapterBase
-        }
-        if let chapterBookUrl = chapter.contentCacheBookURL(fallback: bookURL) {
-            context["bookUrl"] = chapterBookUrl
-        }
+        chapter.applyChapterURLs(to: &context, fallback: bookURL)
         if let author = Self.trimmedNonEmptyString(overrideBookAuthor) ?? Self.trimmedNonEmptyString(bookAuthor) {
             context["author"] = author
         }

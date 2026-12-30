@@ -52,11 +52,13 @@ struct ReadingDataHealthTests {
             bookID: "src::https://example.com/book/123",
             bookTitle: "测试作品",
             author: "作者",
-            coverURL: nil,
-            coverLocalPath: nil,
+            coverURL: "",
+            coverLocalPath: "",
             chapterURL: "https://example.com/chapter/456",
             chapterTitle: "第10集",
             offset: 120,
+            createdAt: .distantPast,
+            updatedAt: .distantPast,
             isInBookshelf: true
         )
         #expect(!ReadingDataHealth.needsProgressRepair(validProgress))
@@ -65,11 +67,13 @@ struct ReadingDataHealthTests {
             bookID: "src::https://example.com/book/123",
             bookTitle: "测试作品",
             author: "作者",
-            coverURL: nil,
-            coverLocalPath: nil,
+            coverURL: "",
+            coverLocalPath: "",
             chapterURL: "https://example.com/book/123",
             chapterTitle: "测试作品",
             offset: 0,
+            createdAt: .distantPast,
+            updatedAt: .distantPast,
             isInBookshelf: true
         )
         #expect(ReadingDataHealth.needsProgressRepair(brokenRootProgress))

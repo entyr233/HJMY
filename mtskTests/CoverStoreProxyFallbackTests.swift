@@ -83,12 +83,18 @@ struct CoverStoreProxyFallbackTests {
     private static let proxyURL = "https://images.weserv.nl/?url=https%3A%2F%2Fwww.alicesw.homes%2Fapi%2Fv1%2Fmedia%2Fabc&output=jpg&w=400"
     private static let directURL = "https://www.alicesw.homes/api/v1/media/abc"
 
-    private func makeStore() -> (CoverStore, URL) {
+    private func makeStore(
+        maxDiskBytes: Int64 = CoverCachePolicy.maxDiskBytes,
+        maxDownloadBytes: Int = CoverCachePolicy.maxDownloadBytes
+    ) -> (CoverStore, URL) {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubURLProtocol.self]
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("cover-store-test-\(UUID().uuidString)", isDirectory: true)
-        return (CoverStore(directoryURL: dir, session: URLSession(configuration: config)), dir)
+        return (CoverStore(
+            directoryURL: dir, session: URLSession(configuration: config),
+            maxDiskBytes: maxDiskBytes, maxDownloadBytes: maxDownloadBytes
+        ), dir)
     }
 
     @Test func proxyFailureFallsBackToDirectAndKeepsImageSniffAndCacheKey() async throws {
@@ -241,7 +247,14 @@ struct CoverStoreProxyFallbackTests {
             )
         }
         let a = Task { await store.cacheCoverIfNeeded(remoteURLString: Self.directURL) }
-        try await Task.sleep(nanoseconds: 80_000_000)
+        // 先等请求真的进入 URLProtocol 再取消：若请求还没 startLoading 就被取消，
+        // 它可能在后面的 reset 之后才补记一条，重试后的请求数会被误算成 2。
+        var waitTicks = 0
+        while StubURLProtocol.requests().isEmpty && waitTicks < 100 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+            waitTicks += 1
+        }
+        #expect(StubURLProtocol.requests().count == 1)
         a.cancel()
         #expect(await a.value == nil)
         #expect(await store.cachedPath(forRemoteURL: Self.directURL) == nil)
@@ -264,5 +277,72 @@ struct CoverStoreProxyFallbackTests {
         #expect(CoverRequestReference.directImageURL(from: "https://example.com/a.jpg") == nil)
         #expect(CoverRequestReference.directImageURL(from: "https://images.weserv.nl/?w=400") == nil)
         #expect(CoverRequestReference.directImageURL(from: "https://images.weserv.nl/?url=javascript%3Aalert(1)") == nil)
+    }
+    @Test func oversizedDownloadIsRejectedAndNegativeCached() async throws {
+        let (store, dir) = makeStore(maxDownloadBytes: 64)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let big = Self.jpeg + Data(count: 256)
+        StubURLProtocol.reset { _ in
+            StubResponse(status: 200, headers: ["Content-Type": "image/jpeg"], body: big)
+        }
+        let path = await store.cacheCoverIfNeeded(remoteURLString: Self.directURL)
+        #expect(path == nil, "超体积上限拒绝落盘")
+        #expect(await store.cachedPath(forRemoteURL: Self.directURL) == nil)
+        #expect(await store.cacheFileCount() == 0)
+        // 永久失败负缓存：TTL 内不重下同一大图。
+        let again = await store.cacheCoverIfNeeded(remoteURLString: Self.directURL)
+        #expect(again == nil)
+        #expect(StubURLProtocol.requests().count == 1)
+    }
+
+    @Test func discardUndecodableDeletesFileAndBlocksRedownload() async throws {
+        let (store, dir) = makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        StubURLProtocol.reset { _ in
+            StubResponse(status: 200, headers: ["Content-Type": "image/jpeg"], body: Self.jpeg)
+        }
+        let path = try #require(await store.cacheCoverIfNeeded(remoteURLString: Self.directURL))
+        await store.discardUndecodableCover(atPath: path)
+        #expect(!FileManager.default.fileExists(atPath: path), "坏文件删除")
+        #expect(await store.cachedPath(forRemoteURL: Self.directURL) == nil)
+        // 负缓存期内不重下；非缓存目录路径永不删除。
+        let again = await store.cacheCoverIfNeeded(remoteURLString: Self.directURL)
+        #expect(again == nil)
+        #expect(StubURLProtocol.requests().count == 1)
+        let outside = dir.deletingLastPathComponent()
+            .appendingPathComponent("outside-\(UUID().uuidString).jpg")
+        try Self.jpeg.write(to: outside)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        await store.discardUndecodableCover(atPath: outside.path)
+        #expect(FileManager.default.fileExists(atPath: outside.path))
+    }
+
+    @Test func pruneEvictsLeastRecentlyUsedOverDiskCap() async throws {
+        let (store, dir) = makeStore(maxDiskBytes: 100)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // a 最旧且最大，b/c 较新；总量 170 > 上限 100，淘汰 a 后 70 ≤ 90 停。
+        let files: [(String, Int, TimeInterval)] = [
+            ("a.img", 100, -10 * 86_400), ("b.img", 60, -5 * 86_400), ("c.img", 10, -86_400)
+        ]
+        for (name, size, age) in files {
+            let url = dir.appendingPathComponent(name)
+            try Data(count: size).write(to: url)
+            let date = Date().addingTimeInterval(age)
+            try FileManager.default.setAttributes(
+                [.modificationDate: date], ofItemAtPath: url.path)
+            var values = URLResourceValues()
+            values.contentAccessDate = date
+            var mutableURL = url
+            try? mutableURL.setResourceValues(values)
+        }
+        await store.pruneCacheNow()
+        #expect(!FileManager.default.fileExists(
+            atPath: dir.appendingPathComponent("a.img").path))
+        #expect(FileManager.default.fileExists(
+            atPath: dir.appendingPathComponent("b.img").path))
+        #expect(FileManager.default.fileExists(
+            atPath: dir.appendingPathComponent("c.img").path))
+        #expect(await store.cacheSizeInBytes() == 70)
     }
 }

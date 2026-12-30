@@ -33,25 +33,23 @@ struct CloudBackupPage: View {
     @State private var isChildPageActive = false
     @State private var webDAVRouteID: UUID?
     @State private var paywallFeature: PremiumFeature?
+    @State private var pendingPaywallAction: (@MainActor () async -> Void)?
     @State private var webDAVAccessTask: Task<Void, Never>?
     @State private var restoreReportAlert: LocalBackupRestoreReport?
     @State private var hubNoticeMessage: String?
+    @State private var isICloudExpanded = false
+    @State private var isWebDAVExpanded = false
+    @State private var isRunningInlineICloudBackup = false
+    @State private var isAuthorizingInlineWebDAVBackup = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isWebDAVUploadBusy: Bool {
+        isAuthorizingInlineWebDAVBackup || viewModel.isUploadingWebDAVBackup
+    }
 
     private struct ConfigImportSheetItem: Identifiable {
         let url: URL
         var id: String { url.path }
-    }
-
-    private var showsExportProBadge: Bool {
-        !container.entitlementStore.isUnlocked(.backupExport)
-    }
-
-    private var showsICloudProBadge: Bool {
-        !container.entitlementStore.isUnlocked(.iCloudBackup)
-    }
-
-    private var showsWebDAVProBadge: Bool {
-        !container.entitlementStore.isUnlocked(.webDAVAutoSync)
     }
 
     private var coordinator: LocalBackupCoordinator {
@@ -60,14 +58,13 @@ struct CloudBackupPage: View {
 
     var body: some View {
         List {
-            localBackupSection
-            cloudBackupSection
+            localBackupSection.inkListRowSurface()
+            cloudBackupSection.inkListRowSurface()
             CloudReadingSyncSection()
                 .disabled(viewModel.isSyncingBackup)
-            resetSection
+            resetSection.inkListRowSurface()
         }
         .appSettingsSurface()
-        .tint(XiangseStyle.accent)
         .navigationTitle("备份与同步")
         .navigationBarTitleDisplayMode(.inline)
         .immersiveNavigationBarCompat()
@@ -86,9 +83,11 @@ struct CloudBackupPage: View {
                 isActive: $isChildPageActive
             )
         }
-        .premiumPaywallSheet(feature: $paywallFeature) { unlocked in
-            if unlocked == .webDAVAutoSync {
-                webDAVRouteID = UUID()
+        .premiumPaywallSheet(feature: $paywallFeature) { _ in
+            let action = pendingPaywallAction
+            pendingPaywallAction = nil
+            if let action {
+                Task { @MainActor in await action() }
             }
         }
         .onChangeCompat(of: webDAVEndpoint) { endpoint in
@@ -96,6 +95,15 @@ struct CloudBackupPage: View {
         }
         .onChangeCompat(of: webDAVUsername) { username in
             handleWebDAVTargetFieldChange(endpoint: webDAVEndpoint, username: username, isEndpoint: false)
+        }
+        .onChangeCompat(of: iCloudAutomatic) { enabled in
+            ICloudBackupScheduler.shared.schedule()
+            if enabled {
+                Task { _ = await container.iCloudBackupController.automaticBackupIfNeeded() }
+            }
+        }
+        .onChangeCompat(of: iCloudIntervalHours) { _ in
+            ICloudBackupScheduler.shared.schedule()
         }
         .onChangeCompat(of: webDAVAutoSync) { _ in
             webDAVCredentialState.handleAutoSyncToggle()
@@ -205,7 +213,8 @@ struct CloudBackupPage: View {
                 BackupHubNavigationRow(
                     systemImage: "square.and.arrow.up",
                     title: String(localized: "导出备份"),
-                    showsProBadge: showsExportProBadge
+                    proFeature: .backupExport,
+                    premiumGate: container.premiumGate
                 )
             }
             .buttonStyle(AppRowHighlightButtonStyle())
@@ -227,35 +236,134 @@ struct CloudBackupPage: View {
     }
 
     private var cloudBackupSection: some View {
-        Section {
-            NavigationLink {
-                ICloudBackupDetailView(controller: container.iCloudBackupController)
-                    .onAppear { isChildPageActive = true }
-                    .onDisappear { isChildPageActive = false }
+        let currentWebDAVConfig = webDAVCredentialState.configuration(endpoint: webDAVEndpoint, username: webDAVUsername)
+        return Section {
+            Button {
+                AppHaptics.light()
+                withAnimation(reduceMotion ? nil : AppMotion.fast) {
+                    isICloudExpanded.toggle()
+                }
+                if isICloudExpanded && container.iCloudBackupController.store.accountID == nil {
+                    Task { await container.iCloudBackupController.refresh() }
+                }
             } label: {
                 ICloudBackupHubRow(
                     store: container.iCloudBackupController.store,
                     automatic: iCloudAutomatic,
                     intervalHours: iCloudIntervalHours,
-                    showsProBadge: showsICloudProBadge
+                    premiumGate: container.premiumGate,
+                    isExpanded: isICloudExpanded
                 )
             }
+            .buttonStyle(AppRowHighlightButtonStyle())
             .accessibilityIdentifier("backup.hub.icloud")
 
+            if isICloudExpanded {
+                Toggle("自动备份", isOn: Binding(
+                    get: { iCloudAutomatic },
+                    set: { enabled in
+                        if !enabled {
+                            iCloudAutomatic = false
+                            return
+                        }
+                        runInlineICloudProAction { iCloudAutomatic = true }
+                    }
+                ))
+                .accessibilityIdentifier("icloud.backup.automatic")
+
+                if iCloudAutomatic {
+                    Picker("备份间隔", selection: $iCloudIntervalHours) {
+                        Text("6 小时").tag(6)
+                        Text("每天").tag(24)
+                        Text("每 3 天").tag(72)
+                    }
+                }
+
+                Button {
+                    runInlineICloudBackupNow()
+                } label: {
+                    HStack {
+                        Text(isRunningInlineICloudBackup ? "正在备份到 iCloud…" : "立即备份到 iCloud")
+                        Spacer()
+                        if isRunningInlineICloudBackup { ProgressView().scaleEffect(0.8) }
+                    }
+                }
+                .disabled(isRunningInlineICloudBackup || container.iCloudBackupController.isWorking)
+
+                NavigationLink {
+                    ICloudBackupDetailView(controller: container.iCloudBackupController)
+                        .onAppear { isChildPageActive = true }
+                        .onDisappear { isChildPageActive = false }
+                } label: {
+                    Text("查看备份记录与范围")
+                        .foregroundStyle(Color.skin(.secondaryText))
+                }
+            }
+
             Button {
-                openWebDAVBackup()
+                AppHaptics.light()
+                withAnimation(reduceMotion ? nil : AppMotion.fast) {
+                    isWebDAVExpanded.toggle()
+                }
             } label: {
                 BackupHubNavigationRow(
                     systemImage: "externaldrive",
                     title: String(localized: "WebDAV 备份"),
                     subtitle: webDAVSummaryText,
-                    showsProBadge: showsWebDAVProBadge,
-                    showsDisclosureIndicator: true,
+                    trailingText: isWebDAVExpanded ? String(localized: "收起") : String(localized: "展开"),
+                    proFeature: .webDAVAutoSync,
+                    premiumGate: container.premiumGate,
+                    showsDisclosureIndicator: false,
                     subtitleIsWarning: !viewModel.webDAVRetryQueue.isEmpty
                 )
             }
             .buttonStyle(AppRowHighlightButtonStyle())
             .accessibilityIdentifier("backup.hub.webdav")
+
+            if isWebDAVExpanded {
+                if currentWebDAVConfig.isUsable {
+                    Toggle("自动备份", isOn: Binding(
+                        get: { webDAVAutoSync },
+                        set: { enabled in
+                            if !enabled {
+                                webDAVAutoSync = false
+                                return
+                            }
+                            runInlineWebDAVProAction { webDAVAutoSync = true }
+                        }
+                    ))
+                    .accessibilityIdentifier("webdav.backup.autoSync")
+
+                    if webDAVAutoSync {
+                        Stepper("备份间隔 \(webDAVAutoSyncIntervalHours) 小时", value: $webDAVAutoSyncIntervalHours, in: 1...168)
+                    }
+
+                    Button {
+                        runInlineWebDAVBackupNow(configuration: currentWebDAVConfig)
+                    } label: {
+                        HStack {
+                            Text(isWebDAVUploadBusy ? "正在上传到 WebDAV…" : "立即备份到 WebDAV")
+                            Spacer()
+                            if isWebDAVUploadBusy { ProgressView().scaleEffect(0.8) }
+                        }
+                    }
+                    .disabled(isAuthorizingInlineWebDAVBackup || viewModel.isSyncingBackup)
+                }
+
+                Button {
+                    openWebDAVBackup()
+                } label: {
+                    HStack {
+                        Text(currentWebDAVConfig.isUsable ? "服务器配置与备份记录" : "配置 WebDAV 服务器")
+                            .foregroundStyle(Color.skin(.secondaryText))
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .appChromeFont(size: 13, weight: .semibold)
+                            .foregroundStyle(Color.skin(.tertiaryText))
+                    }
+                }
+                .buttonStyle(AppRowHighlightButtonStyle())
+            }
         } header: {
             Text("云端备份")
         }
@@ -329,6 +437,84 @@ struct CloudBackupPage: View {
         )
     }
 
+    private func runInlineICloudProAction(_ action: @escaping @MainActor () async throws -> Void) {
+        Task { @MainActor in
+            do {
+                try await container.premiumGate.requireResolved(.iCloudBackup)
+                try await action()
+            } catch is CancellationError {
+            } catch let required as PremiumRequiredError {
+                pendingPaywallAction = {
+                    do { try await action() } catch { hubNoticeMessage = error.localizedDescription }
+                }
+                paywallFeature = required.feature
+            } catch {
+                hubNoticeMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func runInlineICloudBackupNow() {
+        guard !isRunningInlineICloudBackup else { return }
+        runInlineICloudProAction {
+            isRunningInlineICloudBackup = true
+            defer { isRunningInlineICloudBackup = false }
+            try await container.iCloudBackupController.backup()
+            if let message = container.iCloudBackupController.message, !message.isEmpty {
+                hubNoticeMessage = message
+            }
+        }
+    }
+
+    private func runInlineWebDAVProAction(_ action: @escaping @MainActor () async -> Void) {
+        Task { @MainActor in
+            do {
+                try await container.premiumGate.requireResolved(.webDAVAutoSync)
+                await action()
+            } catch is CancellationError {
+            } catch let required as PremiumRequiredError {
+                pendingPaywallAction = action
+                paywallFeature = required.feature
+            } catch {
+                hubNoticeMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func runInlineWebDAVBackupNow(configuration: WebDAVBackupConfiguration) {
+        guard !isAuthorizingInlineWebDAVBackup, !viewModel.isSyncingBackup else { return }
+        isAuthorizingInlineWebDAVBackup = true
+        Task { @MainActor in
+            let authorized: Bool
+            do {
+                try await container.premiumGate.requireResolved(.webDAVAutoSync)
+                authorized = true
+            } catch is CancellationError {
+                authorized = false
+            } catch let required as PremiumRequiredError {
+                pendingPaywallAction = {
+                    await performInlineWebDAVUpload(configuration: configuration)
+                }
+                paywallFeature = required.feature
+                authorized = false
+            } catch {
+                hubNoticeMessage = error.localizedDescription
+                authorized = false
+            }
+            isAuthorizingInlineWebDAVBackup = false
+            guard authorized else { return }
+            await performInlineWebDAVUpload(configuration: configuration)
+        }
+    }
+
+    private func performInlineWebDAVUpload(configuration: WebDAVBackupConfiguration) async {
+        guard !viewModel.isSyncingBackup else { return }
+        let succeeded = await viewModel.uploadBackupToWebDAV(configuration: configuration)
+        if succeeded {
+            webDAVCredentialState.commitConfirmedPassword(for: configuration)
+        }
+    }
+
     private func openWebDAVBackup() {
         webDAVAccessTask?.cancel()
         let gate = container.premiumGate
@@ -337,6 +523,7 @@ struct CloudBackupPage: View {
             return
         }
         if gate.resolvedAccess(to: .webDAVAutoSync) == false {
+            pendingPaywallAction = { webDAVRouteID = UUID() }
             paywallFeature = .webDAVAutoSync
             return
         }
@@ -348,6 +535,7 @@ struct CloudBackupPage: View {
             } catch is CancellationError {
                 return
             } catch let required as PremiumRequiredError {
+                pendingPaywallAction = { webDAVRouteID = UUID() }
                 paywallFeature = required.feature
             } catch {
                 hubNoticeMessage = error.localizedDescription
@@ -397,7 +585,8 @@ private struct ICloudBackupHubRow: View {
     @ObservedObject var store: ICloudBackupStore
     let automatic: Bool
     let intervalHours: Int
-    let showsProBadge: Bool
+    let premiumGate: PremiumGate
+    var isExpanded: Bool = false
 
     private var summaryText: String {
         let modeText: String = automatic
@@ -426,7 +615,9 @@ private struct ICloudBackupHubRow: View {
             systemImage: "icloud",
             title: String(localized: "iCloud 备份"),
             subtitle: summaryText,
-            showsProBadge: showsProBadge,
+            trailingText: isExpanded ? String(localized: "收起") : String(localized: "展开"),
+            proFeature: .iCloudBackup,
+            premiumGate: premiumGate,
             showsDisclosureIndicator: false
         )
     }

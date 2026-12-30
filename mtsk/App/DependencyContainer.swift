@@ -27,6 +27,7 @@ final class DependencyContainer: ObservableObject {
     func configureReadAloudSession(_ session: ReadAloudSessionStore) {
         session.diagnosticLogger = logger
         session.artworkLoader = playbackArtworkLoader
+        session.configureProviderEnvironment(environment)
         session.configureResumePersistence(
             progressRepository: readAloudProgressRepository,
             promoteToBookshelf: { [weak self] context, chapter in
@@ -56,6 +57,7 @@ final class DependencyContainer: ObservableObject {
 
     let comicManifestRepository: SQLiteComicManifestRepository
     let comicReadingProgressRepository: SQLiteComicReadingProgressRepository
+    let downloadStateRepository: SQLiteDownloadStateRepository
     let bookExtraRepository: SQLiteBookExtraRepository
     let bookmarkRepository: SQLiteBookmarkRepository
     let bookAnnotationRepository: SQLiteBookAnnotationRepository
@@ -109,8 +111,19 @@ final class DependencyContainer: ObservableObject {
                 return LANOnlineReading(
                     cache: self.cacheRepository,
                     progress: self.progressRepository,
+                    sourceRepository: self.sourceRepository,
+                    coverStore: self.coverStore,
                     fetchList: self.fetchChapterListUseCase,
                     fetchContent: self.fetchChapterContentUseCase
+                )
+            },
+            makeComicReading: { [weak self] online in
+                guard let self else { return nil }
+                return LANComicReading(
+                    online: online,
+                    assembly: self.comicChapterAssembly,
+                    pipeline: self.comicImagePipeline,
+                    comicProgress: self.comicReadingProgressRepository
                 )
             },
             premiumGate: premiumGate
@@ -275,6 +288,10 @@ final class DependencyContainer: ObservableObject {
                 self?.sourceScriptToastCenter.post(request)
             }
         }
+        // 前台已有登录弹窗时禁止脚本同步验证强抢顶层 VC 呈现。
+        runtime.canPresentVerificationBrowser = { [weak self] in
+            self?.sourceAuthCoordinator.isPrompting != true
+        }
         return runtime
     }()
 
@@ -384,7 +401,7 @@ final class DependencyContainer: ObservableObject {
     ///
     /// 引擎的期限比规则脚本长得多：JS 源的 search / getChapters 等函数里自己发网络请求，
     /// 整个函数都在脚本内执行。各用例有自己的整体超时，取消也会一路传到这里。
-    lazy var jsSourceAwareRunner: SourceActionRunning = {
+    lazy var jsSourceAwareRunner: JSSourceActionRunner = {
         // 声明式链路先过准入闸门：它的规则脚本在调用线程上同步跑，不限并发会占满协作线程池
         // （搜索/换源卡死的根因，见 docs/KERNEL_MIGRATION_AND_HANG_AUDIT_2026-10-24.md）。
         // JS 源不进闸门——它们在 JSSourceExecution 的专用队列上执行。
@@ -468,10 +485,15 @@ final class DependencyContainer: ObservableObject {
         )
     }()
 
+    private lazy var sourceProbeWorkflow = SourceReadingWorkflow(
+        runner: jsSourceAwareRunner, environment: environment, cacheRepository: cacheRepository,
+        contentCleaner: contentCleaner
+    )
+
     lazy var sourceCheckService: SourceCheckService = {
         SourceCheckService(
             sourceRepository: sourceRepository,
-            runner: jsSourceAwareRunner,
+            workflow: sourceProbeWorkflow,
             timeout: 60
         )
     }()
@@ -479,7 +501,7 @@ final class DependencyContainer: ObservableObject {
     lazy var sourceCheckQuickService: SourceCheckService = {
         SourceCheckService(
             sourceRepository: sourceRepository,
-            runner: jsSourceAwareRunner,
+            workflow: sourceProbeWorkflow,
             defaultKeyword: "我的",
             timeout: 25,
             options: SourceCheckOptions(mode: .quick)
@@ -489,7 +511,7 @@ final class DependencyContainer: ObservableObject {
     lazy var sourceCheckReadingService: SourceCheckService = {
         SourceCheckService(
             sourceRepository: sourceRepository,
-            runner: jsSourceAwareRunner,
+            workflow: sourceProbeWorkflow,
             timeout: 45,
             options: SourceCheckOptions(mode: .reading)
         )
@@ -573,6 +595,31 @@ final class DependencyContainer: ObservableObject {
         ComicOfflineManager(pipeline: comicImagePipeline)
     }()
 
+    /// 漫画章节装配（清单 + 图片源包）：原生阅读、局域网阅读与下载管理共用同一份实现，
+    /// 鉴权作用域算法只有这里一处，换源或 Cookie 变化时三处同时跟随。
+    lazy var comicChapterAssembly = ComicChapterAssembly(
+        sourceRepository: sourceRepository,
+        cookieManager: cookieManager,
+        fetchComicChapter: fetchComicChapterUseCase
+    )
+
+    /// 下载管理：书架抽屉「下载管理」与单本详情「更多 → 下载管理」共用的应用层服务。
+    lazy var downloadManagement: DownloadManagementService = {
+        DownloadManagementService(
+            cache: cacheRepository,
+            progress: progressRepository,
+            sources: sourceRepository,
+            manifestRepository: comicManifestRepository,
+            stateRepository: downloadStateRepository,
+            fetchDetail: fetchBookDetailUseCase,
+            fetchCatalog: fetchChapterListUseCase,
+            fetchContent: fetchChapterContentUseCase,
+            assembly: comicChapterAssembly,
+            pipeline: comicImagePipeline,
+            offline: comicOfflineManager
+        )
+    }()
+
     /// manga PR-2：漫画章节清单获取（复用正文抓取，解析期关闭内联图片解码）。
     lazy var fetchComicChapterUseCase: FetchComicChapterUseCase = {
         FetchComicChapterUseCase(
@@ -615,7 +662,7 @@ final class DependencyContainer: ObservableObject {
     lazy var replaySourceWorkflowUseCase: ReplaySourceWorkflowUseCase = {
         ReplaySourceWorkflowUseCase(
             sourceRepository: sourceRepository,
-            runner: jsSourceAwareRunner
+            workflow: sourceProbeWorkflow
         )
     }()
 
@@ -624,7 +671,7 @@ final class DependencyContainer: ObservableObject {
             port: 1123,
             logger: logger,
             repository: sourceRepository,
-            runner: jsSourceAwareRunner
+            workflow: sourceProbeWorkflow
         )
     }()
 
@@ -676,6 +723,7 @@ final class DependencyContainer: ObservableObject {
         self.readAloudProgressRepository = SQLiteReadAloudProgressRepository(database: database)
         self.comicManifestRepository = SQLiteComicManifestRepository(database: database)
         self.comicReadingProgressRepository = SQLiteComicReadingProgressRepository(database: database, didSaveProgress: progressChanged)
+        self.downloadStateRepository = SQLiteDownloadStateRepository(database: database)
         self.bookExtraRepository = SQLiteBookExtraRepository(database: database)
         self.bookmarkRepository = SQLiteBookmarkRepository(database: database)
         self.bookAnnotationRepository = SQLiteBookAnnotationRepository(database: database, didSave: onReadingDataChange)

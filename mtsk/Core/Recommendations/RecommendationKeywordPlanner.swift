@@ -2,20 +2,20 @@ import Foundation
 
 /// 召回通道：个性化（同题材 / 同作者）/ 热门探索 / 换口味探索。
 /// 对应 in-network 与 out-of-network 的分工：召回求不漏，排序与配额混排求排对。
-enum RecommendationLane: String, Equatable {
+enum RecommendationLane: String, Equatable, Sendable {
     case personalized
     case popular
     case explore
 }
 
 /// 一条召回路线：用哪个关键词、归入哪条通道（决定配额与理由标注）。
-struct RecommendationRecallRoute: Equatable {
+struct RecommendationRecallRoute: Equatable, Sendable {
     let lane: RecommendationLane
     let keyword: String
 }
 
 /// 配额混排比例（个性化 / 热门 / 探索），可调常量；某通道候选不足时由其余通道补位。
-struct RecommendationMixQuota: Equatable {
+struct RecommendationMixQuota: Equatable, Sendable {
     var personalized: Double = 0.5
     var popular: Double = 0.3
     var explore: Double = 0.2
@@ -44,8 +44,8 @@ enum RecommendationColdStartTier: Equatable {
 }
 
 /// 全源搜索推荐的关键词规划：多路召回（个性化 / 热门 / 换口味），「换一批」通过 rotation 轮换。
-/// 书源 explore 榜单为单源用户驱动的发现页通道（ExploreMenuItem 需逐源选菜单），
-/// 与多源聚合搜索的成本模型不匹配，本批不接入，热门路以多题材词轮换近似。
+/// 书源 explore 榜单是另一路召回（计入热门通道配额，见 RecommendationRankingRecall
+/// 与 ViewModel 的榜单召回），不经关键词规划；热门关键词路仍以多题材词轮换覆盖无榜单源。
 enum RecommendationKeywordPlanner {
     /// 热门兜底词池：覆盖主要题材桶，rotation 轮换避免每次同一批。
     static let fallbackKeywords = ["玄幻", "都市", "悬疑", "仙侠", "科幻", "历史", "言情", "军事"]
@@ -68,7 +68,7 @@ enum RecommendationKeywordPlanner {
             if let history = historyKeywords.first {
                 routes.append(RecommendationRecallRoute(lane: .popular, keyword: history))
             }
-            if let explore = exploreGenre(profile: profile, rotation: rotation) {
+            if let explore = exploreGenre(profile: profile, rotation: rotation, excluding: routes) {
                 routes.append(RecommendationRecallRoute(lane: .explore, keyword: explore))
             }
         case .seed:
@@ -84,7 +84,7 @@ enum RecommendationKeywordPlanner {
             if let popular = rotatedFallback(rotation: rotation, count: 1).first {
                 routes.append(RecommendationRecallRoute(lane: .popular, keyword: popular))
             }
-            if let explore = exploreGenre(profile: profile, rotation: rotation) {
+            if let explore = exploreGenre(profile: profile, rotation: rotation, excluding: routes) {
                 routes.append(RecommendationRecallRoute(lane: .explore, keyword: explore))
             }
         case .full:
@@ -103,7 +103,7 @@ enum RecommendationKeywordPlanner {
             if let popular = rotatedFallback(rotation: rotation, count: 1).first {
                 routes.append(RecommendationRecallRoute(lane: .popular, keyword: popular))
             }
-            if let explore = exploreGenre(profile: profile, rotation: rotation) {
+            if let explore = exploreGenre(profile: profile, rotation: rotation, excluding: routes) {
                 routes.append(RecommendationRecallRoute(lane: .explore, keyword: explore))
             }
         }
@@ -123,8 +123,8 @@ enum RecommendationKeywordPlanner {
     }
 
     /// 换口味探索题材：画像未覆盖的题材桶，按 rotation 轮换。
-    private static func exploreGenre(profile: UserTasteProfile?, rotation: Int) -> String? {
-        let known = Set(profile?.genreWeights.keys ?? [:].keys)
+    private static func exploreGenre(profile: UserTasteProfile?, rotation: Int, excluding routes: [RecommendationRecallRoute]) -> String? {
+        let known = Set(profile?.genreWeights.keys ?? [:].keys).union(routes.map { $0.keyword.trimmingCharacters(in: .whitespacesAndNewlines) })
         let pool = BookRecommendationGenre.all.map(\.name).filter { !known.contains($0) }
         guard !pool.isEmpty else { return nil }
         return pool[((rotation % pool.count) + pool.count) % pool.count]

@@ -98,7 +98,7 @@ final class BookRankingEngineTests: XCTestCase {
     func testExposureDecayAndCooldown() {
         let now = Date()
         let stale = makeItem(0, category: "玄幻", weight: 60, bookName: "常曝光", author: "甲")
-        let fresh = makeItem(1, category: "科幻", weight: 50, bookName: "新面孔", author: "乙")
+        let fresh = makeItem(1, category: "科幻", weight: 50, sourceID: "fresh-source", bookName: "新面孔", author: "乙")
         var feedback = RecommendationFeedback.empty
         feedback.exposures[BookRankingEngine.feedbackKey(for: stale)] =
             RecommendationExposure(count: 5, lastExposedAt: now, clicked: false)
@@ -134,7 +134,7 @@ final class BookRankingEngineTests: XCTestCase {
         profile.genreWeights = ["玄幻": 5.0]
         profile.representativeTitles = ["已读书"]
         let disliked = makeItem(0, category: "玄幻", weight: 50, bookName: "同作者新书", author: "讨厌的作者")
-        let other = makeItem(1, category: "玄幻", weight: 50, bookName: "别人新书", author: "其他作者")
+        let other = makeItem(1, category: "玄幻", weight: 50, sourceID: "another-source", bookName: "别人新书", author: "其他作者")
         var feedback = RecommendationFeedback.empty
         feedback.negativeAuthors["讨厌的作者"] = now
 
@@ -381,6 +381,13 @@ final class BookRankingEngineTests: XCTestCase {
         )
         XCTAssertFalse(cold.contains { $0.lane == .personalized })
         XCTAssertTrue(cold.contains { $0.lane == .explore })
+        for rotation in -8...8 {
+            let routes = RecommendationKeywordPlanner.planRoutes(
+                profile: nil, historyKeywords: ["都市"], historyCount: 0, rotation: rotation
+            )
+            XCTAssertTrue(routes.contains { $0.lane == .explore })
+            XCTAssertEqual(Set(routes.map(\.keyword)).count, routes.count)
+        }
 
         var profile = UserTasteProfile()
         profile.genreWeights = ["玄幻": 5.0]
@@ -431,5 +438,251 @@ final class BookRankingEngineTests: XCTestCase {
             candidates: [other, item], profile: profile, excludedTitles: [], dismissedIDs: [], limit: 10
         )
         XCTAssertEqual(result.first?.item.bookName, "同类书")
+    }
+
+    /// 采样窗口：源少全跑不牺牲覆盖；源多时封顶、轮换换窗、WebView 源封顶补位。
+    func testSourceSampleWindowCapsAndRotates() {
+        let few = Array(0..<80)
+        XCTAssertEqual(
+            SearchSchedulingPolicy.sampleWindow(few, limit: 60, offset: 0, isWebView: { _ in false }),
+            few
+        )
+        let many = Array(0..<1000)
+        let first = SearchSchedulingPolicy.sampleWindow(many, limit: 60, offset: 0, isWebView: { $0 % 2 == 0 })
+        XCTAssertEqual(first.count, 60)
+        XCTAssertLessThanOrEqual(first.filter { $0 % 2 == 0 }.count, 8)
+        let rotated = SearchSchedulingPolicy.sampleWindow(many, limit: 60, offset: 60, isWebView: { _ in false })
+        XCTAssertEqual(rotated.count, 60)
+        XCTAssertEqual(rotated.first, 60)
+    }
+
+    /// 大候选池封顶后仍出满 limit、配额探索位保留、打散不回退。
+    func testRankLargePoolKeepsQuotaAndScatter() {
+        var candidates: [SearchBookItem] = []
+        var lanes: [String: RecommendationLane] = [:]
+        let genres = ["玄幻", "科幻", "都市", "悬疑"]
+        for index in 0..<4000 {
+            let item = makeItem(
+                index, category: genres[index % genres.count],
+                weight: 100 - (index % 50), sourceID: "src-\(index % 200)",
+                bookName: "大池书 \(index)", author: "作者 \(index % 300)",
+                desc: "玄幻修真都市爱情悬疑推理的长简介" + String(repeating: "字", count: 200)
+            )
+            candidates.append(item)
+            lanes[item.id] = index % 10 == 0 ? .explore : (index % 3 == 0 ? .personalized : .popular)
+        }
+        let result = BookRankingEngine.rank(
+            candidates: candidates, profile: nil, excludedTitles: [], dismissedIDs: [],
+            limit: 60, lanes: lanes
+        )
+        XCTAssertEqual(result.count, 60)
+        XCTAssertEqual(Set(result.map(\.item.id)).count, 60)
+        XCTAssertTrue(result.contains { $0.reason.hasPrefix("换个口味") })
+    }
+
+    /// 轮播条目数至少 8：候选充足时 feed 头部能取满 8 本且不重复，
+    /// 候选不足时有多少显示多少（prefix 语义，不凑数）。
+    func testHeroItemCountAtLeastEight() {
+        XCTAssertGreaterThanOrEqual(RecommendedBooksPage.heroItemCount, 8)
+        let candidates = (0..<40).map { index in
+            makeItem(index, category: ["玄幻", "科幻", "都市", "悬疑"][index % 4],
+                     bookName: "轮播书 \(index)", author: "作者 \(index)")
+        }
+        let feed = BookRankingEngine.rank(
+            candidates: candidates, profile: nil, excludedTitles: [], dismissedIDs: [], limit: 60
+        )
+        let hero = Array(feed.prefix(RecommendedBooksPage.heroItemCount))
+        XCTAssertEqual(hero.count, RecommendedBooksPage.heroItemCount)
+        XCTAssertEqual(Set(hero.map(\.item.id)).count, hero.count)
+        XCTAssertEqual(Array(feed.prefix(3)).prefix(RecommendedBooksPage.heroItemCount).count, 3)
+    }
+
+    // MARK: - 筛选前置等价性
+
+    private func makeTypedItem(
+        sourceID: String,
+        sourceType: String?,
+        bookName: String,
+        author: String = "作者甲",
+        weight: Int = 10,
+        cover: String? = nil,
+        desc: String? = nil,
+        category: String? = nil
+    ) -> SearchBookItem {
+        SearchBookItem(
+            sourceID: sourceID,
+            sourceName: "测试书源",
+            sourceType: sourceType,
+            weight: weight,
+            bookName: bookName,
+            author: author,
+            detailUrl: "https://example.test/\(sourceID)/\(bookName)",
+            url: nil,
+            cover: cover,
+            desc: desc,
+            category: category,
+            status: "连载",
+            lastChapterTitle: nil,
+            wordCount: nil
+        )
+    }
+
+    /// 前置过滤只剔书名命中的整组；按 id 不感兴趣不在前置阶段误删同书其他源。
+    func testPrefilterOnlyDropsTitleMatches() {
+        let readCopyA = makeTypedItem(sourceID: "a", sourceType: "text", bookName: "已读书")
+        let readCopyB = makeTypedItem(sourceID: "b", sourceType: "text", bookName: "已读书")
+        let kept = makeTypedItem(sourceID: "a", sourceType: "text", bookName: "新书")
+        let dismissedByID = makeTypedItem(sourceID: "c", sourceType: "text", bookName: "被否书")
+        let result = BookRankingEngine.prefilteredCandidates(
+            [readCopyA, readCopyB, kept, dismissedByID],
+            excludedTitles: [BookRankingEngine.normalized("已读书")],
+            dismissedIDs: [dismissedByID.id, BookRankingEngine.normalized("不存在的书")]
+        )
+        XCTAssertEqual(result.map(\.id), [kept.id, dismissedByID.id])
+        let untouched = BookRankingEngine.prefilteredCandidates(
+            [kept], excludedTitles: [], dismissedIDs: []
+        )
+        XCTAssertEqual(untouched.count, 1)
+    }
+
+    /// 排除书名与「候选池里根本没有这本书」结果等价（顺序与集合一致）。
+    func testExcludedTitlePrefilterEquivalentToAbsentCandidates() {
+        let pool = (0..<12).map {
+            makeItem($0, category: ["玄幻", "科幻", "都市"][$0 % 3],
+                     bookName: "书 \($0)", author: "作者 \($0)")
+        }
+        let readCopies = (0..<3).map {
+            makeTypedItem(sourceID: "mirror-\($0)", sourceType: "text",
+                          bookName: "书 1", author: "作者 1", weight: 99,
+                          cover: "https://example.test/c.jpg", desc: "简介", category: "玄幻")
+        }
+        let withExcluded = BookRankingEngine.rank(
+            candidates: pool + readCopies, profile: nil,
+            excludedTitles: [BookRankingEngine.normalized("书 1")],
+            dismissedIDs: [], limit: 60
+        )
+        let withoutCandidates = BookRankingEngine.rank(
+            candidates: pool.filter { $0.bookName != "书 1" }, profile: nil,
+            excludedTitles: [], dismissedIDs: [], limit: 60
+        )
+        XCTAssertEqual(withExcluded.map(\.item.id), withoutCandidates.map(\.item.id))
+        XCTAssertFalse(withExcluded.contains { $0.item.bookName == "书 1" })
+    }
+
+    /// 媒体筛选以去重胜者的媒介为准（现行语义锁定）：同书漫画源胜出时
+    /// 文字筛选不展示、漫画筛选展示；文字源胜出时反之，漫画副本不救回。
+    func testMediaFilterUsesDedupWinnerKind() {
+        let comicWinner = makeTypedItem(
+            sourceID: "comic-src", sourceType: "comic", bookName: "双栖书", weight: 90,
+            cover: "https://example.test/c.jpg", desc: "简介", category: "玄幻"
+        )
+        let textLoser = makeTypedItem(sourceID: "text-src", sourceType: "text", bookName: "双栖书")
+        let asText = BookRankingEngine.rank(
+            candidates: [comicWinner, textLoser], profile: nil,
+            excludedTitles: [], dismissedIDs: [], mediaFilter: .text, limit: 10
+        )
+        XCTAssertTrue(asText.isEmpty, "胜者是漫画时文字筛选不展示")
+        let asComic = BookRankingEngine.rank(
+            candidates: [comicWinner, textLoser], profile: nil,
+            excludedTitles: [], dismissedIDs: [], mediaFilter: .comic, limit: 10
+        )
+        XCTAssertEqual(asComic.first?.item.sourceID, "comic-src")
+        XCTAssertEqual(asComic.first?.mediaKind, .comic)
+
+        let textWinner = makeTypedItem(
+            sourceID: "text-src", sourceType: "text", bookName: "双栖书", weight: 90,
+            cover: "https://example.test/c.jpg", desc: "简介", category: "玄幻"
+        )
+        let comicLoser = makeTypedItem(sourceID: "comic-src", sourceType: "comic", bookName: "双栖书")
+        let textWinsComicFilter = BookRankingEngine.rank(
+            candidates: [textWinner, comicLoser], profile: nil,
+            excludedTitles: [], dismissedIDs: [], mediaFilter: .comic, limit: 10
+        )
+        XCTAssertTrue(textWinsComicFilter.isEmpty, "胜者是文字时漫画副本不救回")
+    }
+
+    /// 媒介判定看合并补齐后的分类：胜者无分类、败者分类为漫画时按漫画计。
+    func testMediaFilterUsesMergedCategory() {
+        let winner = makeTypedItem(
+            sourceID: "a", sourceType: "text", bookName: "补齐书", weight: 90,
+            cover: "https://example.test/c.jpg", desc: "江湖故事", category: nil
+        )
+        let loser = makeTypedItem(
+            sourceID: "b", sourceType: "text", bookName: "补齐书", category: "漫画"
+        )
+        let asComic = BookRankingEngine.rank(
+            candidates: [winner, loser], profile: nil,
+            excludedTitles: [], dismissedIDs: [], mediaFilter: .comic, limit: 10
+        )
+        XCTAssertEqual(asComic.count, 1)
+        XCTAssertEqual(asComic.first?.mediaKind, .comic)
+        let asText = BookRankingEngine.rank(
+            candidates: [winner, loser], profile: nil,
+            excludedTitles: [], dismissedIDs: [], mediaFilter: .text, limit: 10
+        )
+        XCTAssertTrue(asText.isEmpty)
+    }
+
+    /// 按 id 不感兴趣：只否败者副本时书仍展示；否胜者时整书不展示（语义锁定）。
+    func testDismissedIDAppliesToDedupWinner() {
+        let winner = makeTypedItem(
+            sourceID: "a", sourceType: "text", bookName: "被否书", weight: 90,
+            cover: "https://example.test/c.jpg", desc: "简介", category: "玄幻"
+        )
+        let loser = makeTypedItem(sourceID: "b", sourceType: "text", bookName: "被否书")
+        let loserDismissed = BookRankingEngine.rank(
+            candidates: [winner, loser], profile: nil,
+            excludedTitles: [], dismissedIDs: [loser.id], limit: 10
+        )
+        XCTAssertEqual(loserDismissed.count, 1)
+        let winnerDismissed = BookRankingEngine.rank(
+            candidates: [winner, loser], profile: nil,
+            excludedTitles: [], dismissedIDs: [winner.id], limit: 10
+        )
+        XCTAssertTrue(winnerDismissed.isEmpty)
+    }
+
+    /// 各媒体筛选只出对应媒介，全部筛选不出视频（现行语义锁定）。
+    func testMediaFiltersOnlyReturnMatchingKinds() {
+        let pool = [
+            makeTypedItem(sourceID: "t", sourceType: "text", bookName: "文字书", category: "玄幻"),
+            makeTypedItem(sourceID: "c", sourceType: "comic", bookName: "漫画书", category: "玄幻"),
+            makeTypedItem(sourceID: "a", sourceType: "audio", bookName: "听书", category: "玄幻"),
+            makeTypedItem(sourceID: "v", sourceType: "video", bookName: "视频书", category: "玄幻")
+        ]
+        for (filter, kind) in [(RecommendationMediaFilter.text, RecommendationMediaKind.text),
+                               (.comic, .comic), (.audio, .audio)] {
+            let result = BookRankingEngine.rank(
+                candidates: pool, profile: nil, excludedTitles: [], dismissedIDs: [],
+                mediaFilter: filter, limit: 10
+            )
+            XCTAssertEqual(result.map(\.mediaKind), [kind], "筛选 \(filter.rawValue)")
+        }
+        let all = BookRankingEngine.rank(
+            candidates: pool, profile: nil, excludedTitles: [], dismissedIDs: [],
+            mediaFilter: .all, limit: 10
+        )
+        XCTAssertEqual(Set(all.map(\.mediaKind)), [.text, .comic, .audio])
+    }
+
+    /// 已取消的任务里 rank 立即返回空（分段检查点），未取消结果不受影响。
+    func testRankReturnsEmptyWhenTaskCancelled() async {
+        let pool = (0..<50).map { makeItem($0, category: "玄幻") }
+        let task = Task { () -> [RecommendedBook] in
+            // 先睡到被取消，醒来时任务已带取消标记再进 rank。
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            return BookRankingEngine.rank(
+                candidates: pool, profile: nil, excludedTitles: [], dismissedIDs: [],
+                limit: 10
+            )
+        }
+        task.cancel()
+        let cancelled = await task.value
+        XCTAssertTrue(cancelled.isEmpty)
+        let normal = BookRankingEngine.rank(
+            candidates: pool, profile: nil, excludedTitles: [], dismissedIDs: [],
+            limit: 10
+        )
+        XCTAssertEqual(normal.count, 10)
     }
 }

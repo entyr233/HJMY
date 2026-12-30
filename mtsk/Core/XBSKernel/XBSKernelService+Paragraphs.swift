@@ -1,13 +1,8 @@
 import Foundation
 
-/// 用目录项原始信息构造请求，章 ID 全程保留字符串（可能超过 JS 的安全整数范围）。
-struct XBSParagraphChapter: Sendable {
-    let url: String
-    let title: String
-    let index: Int
-    let book: [String: String]
-    let variables: [String: String]
+typealias XBSParagraphChapter = ParagraphReviewChapter
 
+extension ParagraphReviewChapter {
     private static func identifierField(_ value: Any?) -> String? {
         if let string = value as? String {
             let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -38,12 +33,6 @@ struct XBSParagraphChapter: Sendable {
         return identifierField(queryInfo["id"]) ?? ""
     }
 
-    /// 段号及其可选评论数。计数解析仍可只输出逗号段号串，也可以输出数量（见 `entries`）。
-    struct Count: Equatable, Sendable {
-        let index: Int
-        let count: Int?
-    }
-
     /// 兼容三种计数解析输出：`0,2`、`0:8,2:4` / `0=8,2=4`，以及 JSON 对象/数组。
     static func entries(_ string: String) -> [Count] {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -59,8 +48,9 @@ struct XBSParagraphChapter: Sendable {
                 }
             } else if let array = object as? [Any] {
                 for item in array {
-                    if let row = item as? [String: Any],
-                       let index = countValue(row["index"] ?? row["para"] ?? row["paragraph"]), index >= 0 {
+                    if let row = item as? [String: Any] {
+                        guard let index = countValue(row["index"] ?? row["para"] ?? row["paragraph"] ?? row["paraIndex"]),
+                              index >= 0 else { continue }
                         let count = countValue(row["count"] ?? row["total"] ?? row["num"])
                         result.append(Count(index: index, count: count))
                     } else if let index = countValue(item), index >= 0 {
@@ -68,18 +58,36 @@ struct XBSParagraphChapter: Sendable {
                     }
                 }
             }
-            return result.filter { $0.count == nil || $0.count! > 0 }.sorted { $0.index < $1.index }
+            return uniqueEntries(result).sorted { $0.index < $1.index }
         }
         var result: [Count] = []
         for token in trimmed.split(separator: ",") {
             let raw = token.trimmingCharacters(in: .whitespacesAndNewlines)
-            let parts = raw.split(separator: ":", maxSplits: 1)
-            let pair = parts.count == 2 ? parts : raw.split(separator: "=", maxSplits: 1)
-            guard let index = Int(pair[0].trimmingCharacters(in: .whitespacesAndNewlines)), index >= 0 else { continue }
+            let pair = raw.split(maxSplits: 1, omittingEmptySubsequences: false) { $0 == ":" || $0 == "=" }
+            guard let first = pair.first, let index = Int(first.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  index >= 0 else { continue }
             let count = pair.count == 2 ? countValue(String(pair[1])) : nil
             result.append(Count(index: index, count: count))
         }
-        return result.filter { $0.count == nil || $0.count! > 0 }
+        return uniqueEntries(result)
+    }
+
+    /// 同一段只生成一个气泡。保留首次出现的顺序和最大的有效计数，避免重复累加。
+    private static func uniqueEntries(_ entries: [Count]) -> [Count] {
+        var positions: [Int: Int] = [:]
+        var result: [Count] = []
+        for entry in entries {
+            if let count = entry.count, count <= 0 { continue }
+            if let position = positions[entry.index] {
+                if let count = entry.count, count > (result[position].count ?? 0) {
+                    result[position] = entry
+                }
+            } else {
+                positions[entry.index] = result.count
+                result.append(entry)
+            }
+        }
+        return result
     }
 
     static func indexes(_ string: String) -> Set<Int> {
@@ -89,7 +97,7 @@ struct XBSParagraphChapter: Sendable {
     private static func countValue(_ value: Any?) -> Int? {
         guard let value else { return nil }
         if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
-            return number.intValue
+            return Int(number.stringValue)
         }
         if let text = value as? String {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
