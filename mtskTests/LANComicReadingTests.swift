@@ -16,6 +16,7 @@ struct LANComicReadingTests {
     }
 
     /// 页级坐标往返：恢复（章 + 章内比例 → 页序号）与保存（页序号 → 章内比例）必须与原生 LocalComicPages 同一语义。
+    @MainActor
     @Test func localComicPageCoordinatesRoundTrip() throws {
         let pages = Self.samplePages()
         #expect(LANComicReading.localResumePage(pages: pages, chapter: 1, progression: 0) == 0)
@@ -63,12 +64,18 @@ struct LANComicReadingTests {
         #expect(LANComicReading.revision(
             locator: makeLocator(chapterIndex: 0, pageIndex: 2, fraction: 0.5, updatedAt: stamp.addingTimeInterval(1)),
             general: general) != baseRevision)
-        var movedGeneral = general
-        movedGeneral.offset = 3
+        let movedGeneral = ReadingProgressEntry(
+            bookID: general.bookID, bookTitle: general.bookTitle, author: general.author,
+            coverURL: general.coverURL, coverLocalPath: general.coverLocalPath,
+            chapterURL: general.chapterURL, chapterTitle: general.chapterTitle, offset: 3,
+            createdAt: general.createdAt, updatedAt: general.updatedAt,
+            locator: general.locator, isInBookshelf: general.isInBookshelf
+        )
         #expect(LANComicReading.revision(locator: base, general: movedGeneral) != baseRevision)
     }
 
     /// 本地书版本摘要必须包含漫画页内比例：手机端漫画阅读器移动后旧版本提交要被拒绝。
+    @MainActor
     @Test func localRevisionIncludesComicPageOffset() {
         var book = LocalBook(
             id: "comic-book", title: "漫画", author: "作者", format: .epub,

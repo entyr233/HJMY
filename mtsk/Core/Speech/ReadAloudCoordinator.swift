@@ -58,9 +58,7 @@ actor ReadAloudCoordinator {
         durationInspector: @escaping @Sendable (TTSAudioArtifact) -> TimeInterval? = {
             SpeechAudioAnomalyDetector.measureDuration(of: $0)
         },
-        providerFactory: @escaping @Sendable (TTSProviderProfile) -> any TTSProvider = {
-            TTSProviderFactory.makeProvider(for: $0)
-        },
+        providerFactory: @escaping @Sendable (TTSProviderProfile) -> any TTSProvider,
         officialServiceConfiguredProvider: (@Sendable () -> Bool)? = nil
     ) {
         self.officialGateway = officialGateway
