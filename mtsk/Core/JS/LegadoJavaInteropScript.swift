@@ -16,11 +16,17 @@ enum LegadoJavaInteropScript {
     /// Charset/StandardCharsets, URLDecoder, TextUtils, HexUtil, StringBuilder/Buffer,
     /// Collections (LinkedHashMap, TreeMap, Hashtable, Properties, LinkedList, Vector,
     /// Arrays, UUID), reflect.Array, Byte/Integer.
-    /// Combined Batch A + Batch B Java/Rhino interop prelude + Live SwiftSoup bridge.
+    /// Batch B: java.io streams, java.util.zip, HttpURLConnection/HttpsURLConnection,
+    /// okhttp3.Headers/HttpUrl, android.webkit.CookieManager.
+    /// Batch C: java.util.concurrent.TimeUnit, okio.ByteString, okhttp3.MultipartBody,
+    /// javax.crypto.spec.PBEKeySpec.
+    /// Combined Batch A + Batch B + Batch C Java/Rhino interop prelude + Live SwiftSoup bridge.
     static var corePackagesScript: String {
         batchACorePackagesScript
             + "\n"
             + LegadoJavaIOAndNetScript.ioAndNetworkPackagesScript
+            + "\n"
+            + LegadoAndroidCompatScript.androidCompatPackagesScript
             + "\n"
             + LegadoJsoupNativeBridge.script
     }
